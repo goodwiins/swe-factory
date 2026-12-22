@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
@@ -30,6 +31,17 @@ def signer(tmp_path, monkeypatch):
     allowed.write_text("owner " + (private / "owner.pub").read_text())
     monkeypatch.setattr(module, "PRIVATE", private)
     monkeypatch.setattr(module, "ALLOWED", allowed)
+    ledger = tmp_path / "run"
+    ledger.mkdir(mode=0o700)
+    monkeypatch.setattr(module, "LEDGER", ledger)
+    check_output = subprocess.check_output
+
+    def run(command, **kwargs):
+        if command == ["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"]:
+            return b"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa\n"
+        return check_output(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "check_output", run)
     return module
 
 
@@ -69,6 +81,62 @@ def test_concurrent_redemption_has_one_winner(signer, request_data):
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         assert sum(pool.map(consume, range(4))) == 1
+
+
+def test_no_fallback_when_boot_identity_is_missing(signer, request_data, monkeypatch):
+    monkeypatch.setattr(signer.subprocess, "check_output", lambda *args, **kwargs: b"")
+    with pytest.raises(ValueError):
+        signer.issue(request_data, lambda text: True)
+    assert not list(signer.LEDGER.iterdir())
+
+
+def test_only_the_original_boot_can_redeem_even_with_a_full_copy(
+        signer, request_data, monkeypatch, tmp_path):
+    grant = signer.issue(request_data, lambda text: True)
+    # Simulate a second Mac with identical trust files, even a copy of run state.
+    with monkeypatch.context() as m:
+        for name in ("PRIVATE", "LEDGER"):
+            clone = shutil.copytree(getattr(signer, name), tmp_path / "other" / name)
+            m.setattr(signer, name, clone)
+        m.setattr(signer, "boot_session", lambda: "b" * 32)
+        with pytest.raises(ValueError, match="signature"):
+            signer.redeem(request_data, grant)
+    signer.redeem(request_data, grant)
+
+
+def test_lost_response_then_installation_restore_cannot_replay(signer, request_data, tmp_path):
+    grant = signer.issue(request_data, lambda text: True)
+    snapshot = shutil.copytree(signer.PRIVATE, tmp_path / "backup")
+    run_snapshot = shutil.copytree(signer.LEDGER, tmp_path / "run-backup")
+    # The original consumer never sees the result.
+    signer.redeem(request_data, grant)
+    shutil.copytree(snapshot, signer.PRIVATE, dirs_exist_ok=True)
+    with pytest.raises(ValueError, match="redeemed"):
+        signer.redeem(request_data, grant)
+    # A full system restore starts another boot, even on the same Mac.
+    signer.LEDGER = run_snapshot
+    signer.boot_session = lambda: "d" * 32
+    with pytest.raises(ValueError, match="signature"):
+        signer.redeem(request_data, grant)
+
+
+def test_cleanup_only_revokes_stale_grants(signer, request_data, monkeypatch):
+    now = 1000
+    monkeypatch.setattr(signer.time, "time", lambda: now)
+    old = signer.issue(request_data, lambda text: True)
+    now += signer.TTL - 1
+    recent = signer.issue(request_data, lambda text: True)
+    assert len(list(signer.LEDGER.glob("pending-*"))) == 2
+    unrelated = signer.LEDGER / "pending-1-unknown"
+    unrelated.touch()
+    now += 1
+    current = signer.issue(request_data, lambda text: True)
+    assert unrelated.exists()
+    signer.redeem(request_data, recent)
+    signer.redeem(request_data, current)
+    now = old["issued"]  # Even a clock rollback cannot restore a cleaned grant.
+    with pytest.raises(ValueError, match="redeemed"):
+        signer.redeem(request_data, old)
 
 
 def test_explicit_profile_is_checked_and_remains_part_of_the_signed_request(signer, request_data):
@@ -111,7 +179,7 @@ def test_no_signing_after_refusal_or_invalid_request(signer, request_data):
                     dict(request_data, head=None), dict(request_data, extra="unknown")):
         with pytest.raises(ValueError):
             signer.issue(invalid, lambda text: True)
-    assert not list(signer.PRIVATE.glob("pending-*"))
+    assert not list(signer.LEDGER.glob("pending-*"))
 
 
 def test_source_cli_cannot_act_as_the_installed_signer(tmp_path):
@@ -148,7 +216,7 @@ def test_signer_transport_uses_expected_context_and_private_redemption(signer, r
     with pytest.raises(ValueError, match="duplicate"):
         invoke("issue", '{"rev":3,' + json.dumps(request_data)[1:])
     grant = json.loads(invoke("issue", json.dumps(request_data)))
-    pending = signer.PRIVATE / ("pending-" + grant["nonce"])
+    pending = signer.pending(grant["nonce"], grant["issued"])
     assert pending.exists()
     request = json.dumps({"grant": grant, "expected": request_data})
     assert invoke("redeem", request) == ""

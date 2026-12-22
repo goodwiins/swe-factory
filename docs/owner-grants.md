@@ -21,7 +21,8 @@ head, digest of the synthetic shared document and the prompt lines including
 the note digest. The fixture changes the document while keeping the same
 revision, verifies rejection, restores it and redeems once. The fake owner
 check still controls whether the waiver and reopen run. The second command
-also checks parallel redemption with temporary keys and a private ledger.
+also checks concurrent redemption, two simulated Macs with the same keys,
+restoration after a lost reply, and expiry cleanup in a temporary ledger.
 Neither test proves isolation between macOS accounts.
 
 ## Trust boundary
@@ -29,10 +30,10 @@ Neither test proves isolation between macOS accounts.
 The prototype expects an independently installed copy under
 `/private/var/db/swe-factory-owner`. The directory, tool and `allowed_signers`
 must belong to root. The `_factorysign` account alone should have access to
-`private/`, including the `owner` signing key and pending grants. The tool
+`private/`, which holds the `owner` signing key, and a separate pending
+directory at `/private/var/run/swe-factory-owner` (mode 0700). The tool
 checks account, path, ownership, file types and permission bits. The tests
-supply temporary files directly. No account, installer or privilege rule is
-part of this change.
+supply temporary files directly.
 
 * `issue` reads the operation from standard input. It displays escaped JSON on
   the terminal. After confirmation it uses the system
@@ -52,8 +53,29 @@ must authenticate the owner for the exact request and keep credentials and
 the signer account inaccessible to sessions. A user-editable helper can skip
 a check or invent an expected request. Each protected action therefore needs
 an independent consumer that reconstructs and verifies its current inputs
-and performs the action inside the trust boundary. The local pending files
-cover one signer on one Mac. Cross-host redemption, recovery after restoring
-a backup, pending-file retention, edited answer files and direct writes to
-shared state still need review. Both Macs need separate owner installation
-and shadow testing before any enforcement decision.
+and performs the action inside the trust boundary. Edited answer files
+and direct writes to shared state still need review. Both Macs need separate
+owner installation and shadow testing before any enforcement decision.
+
+## One use per grant (GOO-1158)
+
+Grants are local to the issuing Mac and its current boot. The v2 signature
+includes the kernel's `kern.bootsessionuuid`, read independently at issue
+and redemption. A second Mac or a reboot invalidates the signature even if
+all files were copied. A missing boot identity or ledger stops the operation.
+Earlier v1 grants cannot be used.
+
+* Keep the pending directory out of backups and sync. Restoring the signer
+  installation alone cannot replace a consumed file. After a reboot, provision
+  an empty pending directory if needed. Before resuming after a restore, stop
+  the signer and discard any restored pending files. Never roll the running
+  ledger back within the same boot. A snapshot that clones both kernel and
+  ledger state is outside this model.
+* Each confirmed issue removes pending files whose issue time is at least
+  60 seconds old. Cleanup only deletes files. Redemption checks the signed
+  time against the local clock even when no cleanup has run. The system clock
+  and the dedicated signer account must be trusted.
+* If the reply is interrupted, check the actual operation's outcome before
+  authorizing anything else. A completed unlink spends the grant even if
+  nobody received the result. Never recreate the file. If the operation is
+  still needed, request fresh authorization on the intended Mac.

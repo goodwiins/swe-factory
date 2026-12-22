@@ -12,11 +12,13 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 ROOT = Path("/private/var/db/swe-factory-owner")
 PRIVATE = ROOT / "private"
 ALLOWED = ROOT / "allowed_signers"
-NAMESPACE = "swe-factory-resolve-shadow-v1"
+LEDGER = Path("/private/var/run/swe-factory-owner")
+NAMESPACE = "swe-factory-resolve-shadow-v2"
 TTL = 60
 KEYGEN = "/usr/bin/ssh-keygen"
 
@@ -32,6 +34,7 @@ def check_installation():
         (ROOT, 0, stat.S_ISDIR, 0o022), (Path(__file__), 0, stat.S_ISREG, 0o022),
         (ALLOWED, 0, stat.S_ISREG, 0o022), (PRIVATE, uid, stat.S_ISDIR, 0o077),
         (PRIVATE / "owner", uid, stat.S_ISREG, 0o077),
+        (LEDGER, uid, stat.S_ISDIR, 0o077),
     ):
         check_path(path, owner, kind, mask)
 
@@ -69,8 +72,31 @@ def operation(request):
     return text
 
 
+def boot_session():
+    """Use the local kernel identity, never a value from the grant or disk."""
+    raw = subprocess.check_output(
+        ["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], env={}, timeout=5)
+    boot = uuid.UUID(raw.decode("ascii").strip())
+    if not boot.int:
+        raise ValueError("missing boot session")
+    return boot.hex
+
+
 def message(context, nonce, issued):
-    return json.dumps([NAMESPACE, nonce, issued, context], separators=(",", ":")).encode("ascii")
+    fields = [NAMESPACE, boot_session(), nonce, issued, context]
+    return json.dumps(fields, separators=(",", ":")).encode("ascii")
+
+
+def pending(nonce, issued):
+    return LEDGER / f"pending-{issued}-{nonce}"
+
+
+def prune_expired(now):
+    # Only remove. Concurrent redemption or another cleanup can win the unlink.
+    for path in LEDGER.iterdir():
+        match = re.fullmatch(r"pending-([0-9]{1,20})-[0-9a-f]{64}", path.name)
+        if match and now >= int(match[1]) + TTL:
+            path.unlink(missing_ok=True)
 
 
 def issue(request, confirm):
@@ -78,11 +104,12 @@ def issue(request, confirm):
     if not confirm(context):
         raise ValueError("shadow request refused")
     nonce, issued = secrets.token_hex(32), int(time.time())
+    prune_expired(issued)
     signature = subprocess.check_output(
         [KEYGEN, "-q", "-Y", "sign", "-n", NAMESPACE, "-f", PRIVATE / "owner"],
         input=message(context, nonce, issued), env={}, timeout=10)
     # Only the issuer can create a pending grant. Losing it revokes the grant.
-    (PRIVATE / f"pending-{nonce}").touch(mode=0o600, exist_ok=False)
+    pending(nonce, issued).touch(mode=0o600, exist_ok=False)
     return {"nonce": nonce, "issued": issued, "signature": signature.decode("ascii")}
 
 
@@ -106,7 +133,7 @@ def redeem(request, grant):
     if not 0 <= int(time.time()) - issued < TTL:
         raise ValueError("grant expired or dated in the future")
     try:
-        (PRIVATE / f"pending-{nonce}").unlink()
+        pending(nonce, issued).unlink()
     except FileNotFoundError:
         raise ValueError("unknown or already redeemed grant") from None
 
