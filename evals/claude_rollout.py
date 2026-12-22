@@ -43,7 +43,7 @@ def claimed(job, body):
         return False
 
 
-def completed(path, start, end, seen, counts, *, child=False):
+def completed(path, start, end, seen, counts, *, child=False, wait_window=None):
     """Never run commands. Pair a direct foreground request with its own result."""
     pending = {}
     earlier = False
@@ -64,7 +64,11 @@ def completed(path, start, end, seen, counts, *, child=False):
                     or not isinstance(key, str) or not key or data.get("run_in_background")):
                 continue
             cmd = cmd.strip()
-            if child:
+            if CHECK.fullmatch(cmd):
+                kind, job = "check", None
+            elif child:
+                if not wait_window or not wait_window[0] <= when < wait_window[1]:
+                    continue
                 match = CHILD_WAIT.fullmatch(cmd)
                 if not match or int(match[1]) < 30:
                     continue
@@ -73,8 +77,6 @@ def completed(path, start, end, seen, counts, *, child=False):
                 kind, job = "claim", (match["repo"], match["job"])
             elif match := DRAFT.fullmatch(cmd):
                 kind, job = "draft", (match["repo"], match["job"])
-            elif CHECK.fullmatch(cmd):
-                kind, job = "check", None
             elif (match := HELPER.fullmatch(cmd)) and match[1] in INVENTORY:
                 kind, job = "inventory", None
             else:
@@ -90,7 +92,11 @@ def completed(path, start, end, seen, counts, *, child=False):
                 continue
             kind, job, begin, cmd = pending.pop(key)
             body = block.get("content")
-            if earlier and not child:
+            if kind == "check":
+                counts["child_check_results" if child else "parent_check_results"] += 1
+            if kind == "child_wait" and when >= wait_window[1]:
+                counts["unmatched_request_child_wait"] += 1
+            elif earlier and kind != "child_wait":
                 counts["pre_window_session_" + kind] += 1
             elif begin > when or not isinstance(body, str):
                 counts["invalid_or_failed_" + kind] += 1
@@ -127,6 +133,38 @@ def count_slot(body, counts):
         counts["other_slot_results"] += 1
 
 
+def child_files(projects):
+    """Saved builders can outlive a missing or incomplete parent transcript."""
+    for project in sorted(projects.iterdir()):
+        if project.is_symlink() or not project.is_dir():
+            continue
+        for folder in sorted(project.iterdir()):
+            if folder.is_symlink() or not folder.is_dir():
+                continue
+            agents = folder / "subagents"
+            if agents.is_symlink() or not agents.is_dir():
+                continue
+            for path in sorted(agents.glob("agent-*.jsonl")):
+                if not path.is_symlink() and path.is_file() and path.stat().st_nlink == 1:
+                    yield folder.with_name(folder.name + ".jsonl"), path
+
+
+def count_check(begin, finish, body, counts, checks, waits):
+    lines = body.splitlines()
+    ran = RAN.fullmatch(lines[3]) if len(lines) == 4 else None
+    if (ran and lines[0] == "RELATED: GREEN" and lines[1].startswith("LINT: CLEAN")
+            and lines[2].startswith("Report: ")):
+        checks.append(round((finish - begin).total_seconds() * 1000))
+        if ran[1]:
+            waits.append(int(ran[1]))
+    elif ran and lines[0].startswith("RELATED: SKIPPED "):
+        counts["skipped_check_results"] += 1
+    elif len(lines) == 4 and lines[3].startswith("How: reused "):
+        counts["reused_check_results"] += 1
+    else:
+        counts["other_check_results"] += 1
+
+
 def analyze(projects, start, end, version):
     if (not re.fullmatch(r"mixed|[0-9]+\.[0-9]+\.[0-9]+", version) or not start or not end or start >= end
             or projects.is_symlink() or not projects.is_dir()):
@@ -146,17 +184,9 @@ def analyze(projects, start, end, version):
             elif kind == "inventory":
                 inventories[path].append((begin, finish, cmd, len(body.encode("utf-8", "replace"))))
             elif kind == "check":
-                lines = body.splitlines()
-                ran = RAN.fullmatch(lines[3]) if len(lines) == 4 else None
-                if (ran and lines[0] == "RELATED: GREEN" and lines[1].startswith("LINT: CLEAN")
-                        and lines[2].startswith("Report: ")):
-                    checks.append(round((finish - begin).total_seconds() * 1000))
-                    if ran[1]:
-                        waits.append(int(ran[1]))
-                else:
-                    counts["other_check_results"] += 1
+                count_check(begin, finish, body, counts, checks, waits)
 
-    elapsed, repeats, sizes, child_waits = [], [], [], []
+    elapsed, repeats, sizes, pairs = [], [], [], {}
     worker_jobs = Counter(path for rows in claims.values() for path, _ in rows)
     worker_drafts = Counter(path for rows in drafts.values() for path, _, _ in rows)
     counts["successful_claims"] = sum(map(len, claims.values()))
@@ -180,20 +210,27 @@ def analyze(projects, start, end, version):
         calls = [(cmd, size) for a, b, cmd, size in inventories[worker] if begin <= a <= b <= finish]
         repeats.append(len(calls) - len({cmd for cmd, _ in calls}))
         sizes.append(sum(size for _, size in calls))
-        folder = worker.with_suffix("") / "subagents"
-        if folder.parent.is_symlink() or folder.is_symlink() or not folder.is_dir():
-            continue
-        children = [p for p in folder.glob("agent-*.jsonl")
-                    if not p.is_symlink() and p.is_file() and p.stat().st_nlink == 1]
-        if children:
-            child_waits.append(sum(1 for path in children
-                                   for _ in completed(path, begin, finish, seen, counts, child=True)))
+        pairs[worker] = begin, finish
+
+    # Time builder checks across the rollout. Only count long sleeps inside
+    # the matched worker interval and only include pairs with saved children.
+    child_waits = Counter()
+    for worker, path in child_files(projects):
+        window = pairs.get(worker)
+        if window:
+            child_waits.setdefault(worker, 0)
+        for kind, _, begin, finish, _, body in completed(path, start, end, seen, counts,
+                                                         child=True, wait_window=window):
+            if kind == "check":
+                count_check(begin, finish, body, counts, checks, waits)
+            elif kind == "child_wait":
+                child_waits[worker] += 1
 
     return {"declared_version": version, "start": start.isoformat(), "end_exclusive": end.isoformat(),
             "counts": counts, "claim_to_new_draft_receipt_ms": distribution(elapsed),
             "repeated_inventory_commands_per_pair": distribution(repeats),
             "inventory_response_bytes_per_pair": distribution(sizes),
-            "child_waits_per_pair_with_child_files": distribution(child_waits),
+            "child_waits_per_pair_with_child_files": distribution(child_waits.values()),
             "fresh_green_standalone_wall_ms": distribution(checks),
             "reported_standalone_lock_wait_seconds": distribution(waits),
             "backend_lane_and_test_time": "unobserved", "model_and_service_time": "unobserved"}

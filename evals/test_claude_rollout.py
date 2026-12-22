@@ -28,6 +28,8 @@ CLAIM = call(2, "claim Private.2", 'factory: taking the lease handed over on Pri
              '{"id":"Private.2","lease":"mine"}')
 CREATE = 'pr-create Private.2 --title "Private subject"'
 PR = "PR #12 https://github.com/Private/example/pull/12"
+FRESH = "RELATED: GREEN\nLINT: CLEAN 1 python, 0 frontend file(s)\nReport: Private\nHow: ran the checks"
+CHECK = "-related-tests --check Private.2"
 
 
 class RolloutTests(unittest.TestCase):
@@ -105,11 +107,51 @@ class RolloutTests(unittest.TestCase):
         self.assertEqual(report["counts"]["ambiguous_or_reordered_jobs"], 1)
         self.assertEqual(report["claim_to_new_draft_receipt_ms"]["n"], 0)
 
+    def test_standalone_child_results_without_a_worker(self):
+        self.child.write_text(
+            call(3, CHECK, FRESH + "; waited 1s for a running hook")
+            + call(6, CHECK, FRESH.replace("GREEN", "SKIPPED no changes"))
+            + call(8, CHECK, FRESH.replace("ran the checks", "reused the earlier run's report"))
+            + call(10, CHECK, FRESH, error=True)
+            + call(12, CHECK, "Private")
+            + call(14, CHECK, FRESH, background=True)
+            + call(16, CHECK + " | cat", FRESH)
+            + call(18, CHECK.replace("--check", "--check-staged"), FRESH)
+            + call(19, CHECK, FRESH.replace("LINT: CLEAN", "LINT: FINDINGS"))
+            + call(20, CHECK, FRESH, done=False)
+            + call(22, "sleep 60", "")
+            + CLAIM + call(25, CREATE, PR))
+        report = self.report()
+        counts = report["counts"]
+        self.assertEqual(counts["child_check_results"], 6)
+        self.assertEqual(counts["other_check_results"], 2)
+        for name in ("skipped_check_results", "reused_check_results", "invalid_or_failed_check",
+                     "unmatched_request_check"):
+            self.assertEqual(counts[name], 1)
+        self.assertEqual(report["fresh_green_standalone_wall_ms"], dict(n=1, median=1000, p95=1000))
+        self.assertEqual(report["reported_standalone_lock_wait_seconds"]["median"], 1)
+        self.assertEqual(report["claim_to_new_draft_receipt_ms"]["n"], 0)
+        self.assertEqual(report["child_waits_per_pair_with_child_files"]["n"], 0)
+
+    def test_child_check_window_is_independent_of_the_claim_interval(self):
+        echoed = call(6, CHECK, FRESH)
+        self.worker.write_text(CLAIM + echoed + call(13, CREATE, PR))
+        self.child.write_text(echoed + call(8, "sleep 30", "")
+                              + call(15, "sleep 30", "", start=11) + call(17, CHECK, FRESH)
+                              + call(19, "sleep 30", "") + call(49, CHECK, FRESH))
+        self.child.with_name("agent-two.jsonl").write_text(call(0, "waiting", "") + call(26, CHECK, FRESH))
+        self.child.with_name("agent-link.jsonl").symlink_to(self.child)
+        report = self.report()
+        self.assertEqual(report["fresh_green_standalone_wall_ms"]["n"], 2)
+        self.assertEqual(report["counts"]["parent_check_results"], 1)
+        self.assertEqual(report["counts"]["duplicate_requests"], 1)
+        self.assertEqual(report["counts"]["pre_window_session_check"], 1)
+        self.assertEqual(report["counts"]["unmatched_request_check"], 1)
+        self.assertEqual(report["child_waits_per_pair_with_child_files"]["median"], 1)
+
     def test_child_coverage_and_lock_wait(self):
-        fresh = "RELATED: GREEN\nLINT: CLEAN 1 python, 0 frontend file(s)\nReport: Private\nHow: ran the checks"
-        cmd = "-related-tests --check Private.2"
-        self.worker.write_text(CLAIM + call(10, cmd, fresh + "; waited 2s for a running hook", start=4)
-                               + call(13, cmd, fresh.replace("ran the checks", "reused the earlier run"))
+        self.worker.write_text(CLAIM + call(10, CHECK, FRESH + "; waited 2s for a running hook", start=4)
+                               + call(13, CHECK, FRESH.replace("ran the checks", "reused the earlier run"))
                                + call(18, CREATE, PR))
         self.child.symlink_to(self.worker)
         report = self.report()

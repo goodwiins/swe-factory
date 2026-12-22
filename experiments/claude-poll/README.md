@@ -144,12 +144,19 @@ be verified from these blocks alone.
   long foreground sleeps in saved child files using the trace rules above.
   Pairs lacking child files stay out of that distribution. Slot go and no-go
   counts cover the window and can include repeated checks of the same work.
-* **Builder checks.** Separately time direct `factory-related-tests --check`
-  calls with a fresh green result and clean lint. The wall interval includes
-  queueing, hooks and lock time. Summarize explicitly reported rounded hook
-  waits separately. A missing wait line leaves the value unknown. The helper
-  summary cannot identify a full backend run or prove 870 seconds of test
-  execution. Model and service times are also unobserved.
+* **Builder checks.** Count direct foreground `factory-related-tests --check`
+  results separately in parents and saved `subagents/agent-*.jsonl` children.
+  A child can supply a check even without a saved parent or a claim and draft
+  pair. The reader checks each file for earlier tool activity and counts a
+  tool ID at most once across files. Staged checks, shell wrappers, quoted
+  paths and explicit background requests are outside this sample.
+  Only a four-line fresh green receipt with clean lint contributes wall time.
+  Count skipped, reused, failed or invalid, pre-window and other results
+  separately. Requests missing an in-window result have their own count.
+  The wall interval includes queueing, hooks and lock time. Summarize reported
+  rounded hook waits for qualifying checks separately. A missing wait leaves
+  the value unknown. The summary cannot identify a full backend run or prove
+  870 seconds of test execution. Model and service times are also unobserved.
 
 Each distribution reports its own sample count, median and nearest-rank p95.
 An empty sample yields null timings. A zero count can be absent from `counts`.
@@ -167,9 +174,23 @@ claims in these windows lacked a matching new draft receipt.
 
 From December 20 at 20:22:56 to December 22 at 10:00:00 UTC, later releases
 combined had three successful claims, zero matched drafts, four slot go and
-three no-go responses. Neither post-upgrade window had a qualifying standalone
-result. The records cannot establish a speedup, a delivery regression or the
-full backend deadline outcome.
+three no-go responses.
+
+The separate [GOO-1141](https://linear.app/goodwiinz/issue/GOO-1141) builder
+check used only files last modified from December 20 at 08:21:22 up to
+December 22 at 10:00:00 UTC. This additional archive filter excludes files
+updated later, even when some of their records fall inside a window.
+All ten direct standalone results in these windows came from saved children.
+
+| Declared release | Results | Fresh green | Excluded results |
+| --- | ---: | ---: | --- |
+| 0.2.170 | 3 | 1 (19.724 s) | 2 skipped |
+| 0.2.172 | 1 | 0 | 1 failed |
+| Later releases combined | 6 | 0 | 2 skipped, 1 reused, 3 other |
+
+The only qualifying call predates the upgrade and reported no hook wait
+duration. The records cannot establish a speedup, a delivery regression or
+the full backend deadline outcome.
 
 As a format check, the mixed archive from December 6 at 00:00:00 to December
 20 at 08:21:22 UTC contained seven direct new draft receipts. Five jobs had
