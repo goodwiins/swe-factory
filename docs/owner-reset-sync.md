@@ -66,7 +66,9 @@ against temporary plugin roots and homes. They check helper restoration and
 backup, preservation of policy edits, job data and host settings, and a
 read-only `--status` with repairs pending. Tests of the manual modes cover
 terminal refusal, agent markers on both hosts, recovery, rollback and the scope of
-`--force`. Terminal refusal does not exercise an OS authentication prompt.
+`--force`. With each host's agent marker present, refused force and reinstall
+requests leave an edited helper, a policy conflict and pending cleanup untouched.
+Terminal refusal does not exercise an OS authentication prompt.
 
 `./run-tests.sh` creates a disposable home for the runtime tests. The guard
 tests cover broad clears and scoped edits. The verifier, lease store, GC,

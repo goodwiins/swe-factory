@@ -142,6 +142,11 @@ def state_at(claude: Path) -> dict:
     return json.loads((claude / "factory" / ".plugin-sync.json").read_text())
 
 
+def home_files(home: Path) -> dict:
+    return {path: (path.read_bytes(), path.stat().st_mode, path.stat().st_mtime_ns)
+            for path in home.rglob("*") if path.is_file()}
+
+
 def message(res: subprocess.CompletedProcess) -> str:
     out = res.stdout.strip()
     return json.loads(out)["systemMessage"] if out else ""
@@ -298,11 +303,16 @@ def test_force_and_reinstall_refuse_an_agent_session_with_a_terminal(env, flag, 
     home, plugin = env
     f = home / ".claude/factory/policy.md"
     f.write_text("mine\n")
-    run(home, plugin, "--session-start")
+    assert run(home, plugin, "--session-start").returncode == 0
+    # A refused full sync must leave pending repairs and cleanup untouched too.
+    (f.parent / "bin/helper/store.py").write_bytes(b"# local edit")
+    (f.parent / ".policy.md.123.sync-tmp").write_bytes(b"partial")
+    before = home_files(home)
     args = [flag] + ([".claude/factory/policy.md"] if flag == "--force" else [])
     res = run(home, plugin, *args, tty=True, env_extra=marker)
     assert res.returncode == 2 and "terminal" in res.stderr
     assert f.read_text() == "mine\n"
+    assert home_files(home) == before
 
 
 def sync_module():
@@ -435,16 +445,12 @@ def test_status_leaves_repairs_and_cleanup_pending(env) -> None:
     (factory / "bin/helper/store.py").write_bytes(b"# local edit")
     (factory / "bin/factory").chmod(0o644)
 
-    def snapshot():
-        return {path: (path.read_bytes(), path.stat().st_mode, path.stat().st_mtime_ns)
-                for path in home.rglob("*") if path.is_file()}
-
-    before = snapshot()
+    before = home_files(home)
     res = run(home, plugin, "--status")
     assert res.returncode == 0, res.stderr
     assert "unreadable" in res.stdout and "mode fixes: 1" in res.stdout
     assert ".claude/factory/bin/helper/store.py" in res.stdout
-    assert snapshot() == before
+    assert home_files(home) == before
 
 
 @pytest.mark.parametrize(("manifest", "root_var"), [
