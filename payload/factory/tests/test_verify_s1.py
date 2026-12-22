@@ -308,7 +308,14 @@ def test_reopen_clears_the_verify_waiver(vjobs, tmp_path):
     assert "verify_ok" not in d and "verify_shots" not in d
     assert d["verify_pin"] == PIN and d["verify_reproducible"] == "no:" + "5" * 64
     make_job(vjobs, "a", phase="pr-open", pr=6, verify_ok=f"waived:{h}", verify_shots=2)
-    assert call(F.cmd_reopen, "a", ["--to", "approve", "--note", str(note)]) == 0
+    # An ordinary CI failure note cannot stand in for the owner's decision.
+    approve = ["--to", "approve", "--note", str(note)]
+    before = F.load("a")
+    assert call(F.cmd_reopen, "a", approve) == 1
+    assert F.load("a") == before
+    note.write_text("Proceed with the reviewed change.")
+    recorded_note("a", note)
+    assert call(F.cmd_reopen, "a", approve) == 0
     d = F.load("a")  # the code stays: an answer to a [needs decision] PR
     assert d["verify_ok"] == f"waived:{h}" and d["verify_shots"] == 2
 
