@@ -351,3 +351,103 @@ def test_unsigned_optional_change_still_requires_current_pr_pins(checkout, signe
     assert verify(repo, linux, *args, "--full").returncode == 1
     git("update-ref", "refs/remotes/origin/main", "HEAD")
     assert verify(repo, linux, *args).returncode == 1
+
+
+@pytest.fixture
+def live_check(checkout, signer, tmp_path, monkeypatch):
+    repo, git, _ = checkout
+    linux, mac = artifacts(checkout, tmp_path)
+    allowed, sign = signer
+    sign(mac)
+    args = trusted_args(git, linux, allowed) + ["--github-pr", "7"]
+    slug = "goodwiins/swe-factory"
+    head, base = git("rev-parse", "HEAD"), git("rev-parse", "origin/main")
+    pr = dict(number=7, state="open", head=dict(ref="topic", sha=head, repo=dict(full_name=slug)),
+              base=dict(ref="main", sha=base, repo=dict(full_name=slug)))
+    main = dict(ref="refs/heads/main", object=dict(type="commit", sha=base))
+    green = dict(app=dict(id=67), head_sha=head, status="completed", conclusion="success",
+                 pull_requests=[json.loads(json.dumps(pr))])
+    run = dict(green, id=8, name="Travis CI - Pull Request", external_id="42", check_suite=dict(id=11),
+               details_url=f"https://app.travis-ci.com/github/{slug}/builds/42", completed_at="2026-01-02T00:00:00Z")
+    checks = dict(total_count=1, check_runs=[run])
+    suite = dict(green, id=11, repository=dict(full_name=slug), head_branch="topic")
+    routes = {
+        "pulls/7": pr, "git/ref/heads/main": main,
+        f"commits/{head}/check-runs?check_name=Travis%20CI%20-%20Pull%20Request&app_id=67&filter=latest": checks,
+        "check-suites/11": suite,
+    }
+    gh = tmp_path / "gh"
+    gh.write_text(f"""#!{sys.executable} -I
+import json, sys
+from pathlib import Path
+assert sys.argv[1:-1] == ["api", "--hostname", "github.com", "--method", "GET"]
+root = Path(__file__).parent
+assert Path.cwd() != root / "repo"
+assert sys.argv[-1].startswith("repos/{slug}/")
+route = sys.argv[-1].split("/", 3)[3]
+calls = root / "calls"
+prior = calls.read_text().splitlines() if calls.exists() else []
+with calls.open("a") as log:
+    print(route, file=log)
+reply = json.loads((root / "responses").read_text())[prior.count(route)][route]
+print(json.dumps(reply))
+""")
+    gh.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+
+    def check(after=None):
+        (tmp_path / "calls").unlink(missing_ok=True)
+        (tmp_path / "responses").write_text(json.dumps([routes, routes if after is None else after]))
+        return verify(repo, linux, mac, *args)
+
+    return check, routes, linux
+
+
+def test_live_pr_check_reads_twice_around_the_signed_evidence(live_check, tmp_path):
+    check, routes, linux = live_check
+    result = check()
+    assert result.returncode == 0 and "signature verified" in result.stdout, result.stderr
+    assert (tmp_path / "calls").read_text().splitlines() == list(routes) * 2
+    linux.write_text(json.dumps(dict(json.loads(linux.read_text()), branch="different")))
+    result = check()
+    assert result.returncode == 1 and "source branch" in result.stderr
+    assert (tmp_path / "calls").read_text().splitlines() == list(routes)
+
+
+@pytest.mark.parametrize("change", [
+    "closed", "fork", "stale-head", "stale-main", "missing", "multiple", "foreign-app",
+    "wrong-build", "wrong-branch", "no-link", "failed", "in-progress", "rerun",
+])
+def test_live_pr_check_rejects_changed_or_ambiguous_results(live_check, change):
+    check, routes, _ = live_check
+    after = json.loads(json.dumps(routes))
+    pr, main, checks, suite = after.values()
+    run = checks["check_runs"][0]
+    if change == "closed":
+        pr["state"] = "closed"
+    elif change == "fork":
+        pr["head"]["repo"]["full_name"] = "fork/example"
+    elif change == "stale-head":
+        pr["head"]["sha"] = "1" * 40
+    elif change == "stale-main":
+        main["object"]["sha"] = "2" * 40
+    elif change == "missing":
+        checks.clear()
+    elif change == "multiple":
+        checks.update(total_count=2, check_runs=[run, run])
+    elif change == "foreign-app":
+        run["app"]["id"] = 99
+    elif change == "wrong-build":
+        run["external_id"] = "43"
+    elif change == "wrong-branch":
+        suite["head_branch"] = "main"
+    elif change == "no-link":
+        run["pull_requests"] = []
+    elif change == "failed":
+        run["conclusion"] = "failure"
+    elif change == "in-progress":
+        suite["status"] = "in_progress"
+    elif change == "rerun":
+        run["id"] += 1
+    result = check(after)
+    assert result.returncode == 1 and "Traceback" not in result.stderr and not result.stdout

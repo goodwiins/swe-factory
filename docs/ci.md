@@ -129,9 +129,23 @@ python3 -I "$reviewed/check-macos-evidence.py" --allowed-signers "$trust/allowed
 
 Omit the Mac path for an unaffected change. A supplied Mac result always
 requires a signature in this mode. The checker authenticates only the Mac
-record. It does not enroll keys, verify Travis delivery or install a required
-GitHub status. Those steps and a fresh head and base check at merge remain
-external.
+record.
+
+For a read-only GitHub cross-check, add `--github-pr "$pr_number"` to the
+signed command above. Keep all three pins. Use a trusted `gh` installation
+with read access to the PR, refs and checks. Before and after checking the
+artifacts, the checker reads the open PR, current `main` ref and latest
+Travis PR check and suite. It requires the same repository for both branches,
+one successful check from app 67, one matching PR association on both the
+check and suite, and a Linux record naming the source branch and build.
+Missing data, changed pins or a replacement check stop verification.
+Without `--github-pr` the comparison stays offline.
+
+GitHub reports current PR associations. They cannot prove which base the
+Travis job actually tested, which steps ran or where the Linux JSON came
+from. Check the job ID, checkout record and steps against the trusted build
+log. The reads are separate snapshots. Recheck at merge. This command
+neither enrolls signers nor posts or enforces a GitHub status.
 
 Travis runs verification only. Keep the release workflow template inactive.
 Its publisher still expects a CircleCI check on `main`. Follow the current
