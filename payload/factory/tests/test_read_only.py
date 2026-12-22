@@ -264,26 +264,27 @@ def test_read_only_command_writes_nothing(ro_home, argv):
 
 @pytest.mark.parametrize("ci_ready", [False, True], ids=["ci-queued", "ci-passed"])
 def test_review_runner_delay_leaves_another_pr_at_the_same_head_eligible(tmp_path, ci_ready):
-    """Missing local evidence still matters when the PR's hosted CI passed."""
+    """Recording a runner delay never replaces a required review, even with green CI."""
     built = build_home(tmp_path)
     del built["store"]["docs"][J2]["pr_review"]
     head, base = built["heads"][J2], built["base"]
     fields = "number,state,headRefOid,baseRefOid,baseRefName"
     api = f"api repos/{F.GH_REPO}/actions/runs"
-    answers, runs = {}, []
+    gh_map = built["home"] / "gh.json"
+    answers, runs = json.loads(gh_map.read_text()), []
     for pr in (40, 41):
         answers[f"pr view {pr} --repo {F.GH_REPO} --json {fields}"] = json.dumps(dict(
             number=pr, state="OPEN", headRefOid=head, baseRefOid=base, baseRefName=F.BASE_BRANCH))
         run = pr + 100
         result = dict(status="completed", conclusion="success", head_sha=head, run_attempt=1)
-        if pr == 40 and not ci_ready:
+        if pr == 41 and not ci_ready:
             result.update(status="queued", conclusion=None)
         runs.append(dict(result, id=run, event="pull_request", path=f"{F.CI_WORKFLOW}@refs/pull/{pr}/merge"))
         job = dict(result, run_id=run, name=f"checks for {pr}")
         answers[f"{api}/{run}/jobs?per_page=100"] = json.dumps(dict(total_count=1, jobs=[job]))
     answers[f"{api}?head_sha={head}&event=pull_request&per_page=50"] = json.dumps(
         dict(total_count=2, workflow_runs=runs))
-    (built["home"] / "gh.json").write_text(json.dumps(answers))
+    gh_map.write_text(json.dumps(answers))
 
     def context(pr, *, blocked=False):
         args = ["--repo", "nous", "review-blocked" if blocked else "review-context", str(pr), head, base]
@@ -292,17 +293,25 @@ def test_review_runner_delay_leaves_another_pr_at_the_same_head_eligible(tmp_pat
         assert out["calls"] == [] and out["docs"] == built["store"]["docs"]
         return json.loads(out["stdout"])
 
-    first = context(40)
+    def assert_incomplete():
+        out = drive(tmp_path, built, ["--read-only", "evidence", "41"])
+        assert out["code"] == 1 and "no Claude Code review passed" in out["stdout"], (
+            out["code"], out["stdout"], out["stderr"])
+        assert out["calls"] == [] and out["docs"] == built["store"]["docs"]
+
+    first = context(41)
     assert first["retry_after"] is None
-    assert first["run"] == (140 if ci_ready else None)
-    assert first["passed"] == (["checks for 40"] if ci_ready else [])
-    other = context(41)
-    assert other["run"] == 141 and other["passed"] == ["checks for 41"]
+    assert first["run"] == (141 if ci_ready else None)
+    assert first["passed"] == (["checks for 41"] if ci_ready else [])
+    assert_incomplete()
+    other = context(40)
+    assert other["run"] == 140 and other["passed"] == ["checks for 40"]
     assert other["retry_after"] is None
-    delay = context(40, blocked=True)
+    delay = context(41, blocked=True)
     assert delay["reason"] == "runner" and delay["retry_after"] > time.time()
-    assert context(40) == delay
-    assert context(41) == other
+    assert context(41) == delay
+    assert_incomplete()
+    assert context(40) == other
 
 
 def test_read_only_outputs_are_the_reads(ro_home):
