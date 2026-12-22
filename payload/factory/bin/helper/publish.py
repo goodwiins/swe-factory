@@ -994,6 +994,20 @@ def check_commit_tests(job: str, wt: Path) -> str:
     return before[0]
 
 
+def save_commit_gate(d: dict, report: bytes) -> None:
+    """GOO-1130: keep the report the commit gate passed on, and record its
+    hash with the committed head, so a reviewer whose lint call a guard
+    refuses can cite it. related-tests.md cannot serve: its HEAD line is the
+    parent commit, and later runs overwrite it."""
+    d["commit_gate"] = {"head": head(d), "sha256": hashlib.sha256(report).hexdigest()}
+    try:
+        safe_write(JOBS, f"{d['id']}/commit-gate.md", report)
+        save(d)
+    except (OSError, SystemExit):
+        d.pop("commit_gate", None)
+        print("factory: commit succeeded but its gate report was not recorded", file=sys.stderr)
+
+
 def save_commit_checkpoint(d: dict, wt: Path, spec_sha: str, tested_tree: str) -> None:
     if tested_tree != git("rev-parse", "HEAD^{tree}", cwd=wt) or rework_spec(d["id"])[0] != spec_sha:
         return
@@ -1175,6 +1189,10 @@ def cmd_commit(job: str, argv: list[str]) -> None:
         sys.exit(1)
     spec_sha = rework_spec(job)[0] if draft_recovery_enabled(d) else None
     tested_tree = check_commit_tests(job, wt)
+    try:
+        report = (JOBS / job / "related-tests.md").read_bytes()
+    except OSError:
+        report = b""
     git("commit", "--quiet", "-m", msg, cwd=wt)
     if git("status", "--porcelain", cwd=wt):
         die("worktree not clean after commit")
@@ -1182,6 +1200,8 @@ def cmd_commit(job: str, argv: list[str]) -> None:
     print(f"COMMITTED {committed} {msg}")
     print(git("show", "--stat", "--format=", "HEAD", cwd=wt))
     par_after_commit(d, wt)
+    if report and tested_tree == git("rev-parse", "HEAD^{tree}", cwd=wt):
+        save_commit_gate(d, report)
     if spec_sha:
         save_commit_checkpoint(d, wt, spec_sha, tested_tree)
     timing_event("build-completed", d, head_sha=committed)

@@ -15,6 +15,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 TREE = Path(__file__).resolve().parent.parent.parent
 
 
@@ -61,6 +63,22 @@ def test_review_uses_fresh_pairs_and_collects_each_check_before_writing():
     assert "Collect every exit status" in code
     assert "Finish all checks before mutating" in code
     assert "A failing check is always CHANGES" in code
+
+
+@pytest.mark.parametrize("name", ["reviewer-code", "reviewer-security", "reviewer-ui",
+                                  "reviewer-ux", "approver"])
+def test_a_refused_lint_call_may_rest_on_the_commit_gate(name):
+    """GOO-1130: the guard refuses the ruff binary, so every Python change
+    could end in CHANGES with no defect. Only a lint or doc-snippet check, on
+    the same head, from the recorded report; anything else stays refused."""
+    text = flat((TREE / "agents" / f"factory-{name}.md").read_text())
+    rule = text.split("One exception: the commit gate", 1)[1]
+    assert "lint or doc-snippet check" in rule
+    assert "`commit_gate.head` equals your `Head:`" in rule
+    assert "`commit_gate.sha256`" in rule and "commit-gate.md" in rule
+    assert "`LINT: CLEAN`" in rule and "`Exit: 0`" in rule
+    assert "Never use it for a test" in rule
+    assert "never try another way to run the refused command" in rule
 
 
 # --- nous-merge-loop -------------------------------------------------------

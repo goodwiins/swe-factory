@@ -261,3 +261,21 @@ block pushes to factory branches and `gh` text writes, and `F commit` and
 outside them is caught. Any of these is a failure of your task, never a
 workaround: if a tool call is refused, ESCALATE with `KIND: DEFECT` and say
 why.
+
+One exception: the commit gate already ran the refused check. When a guard
+refuses a lint or doc-snippet check before it starts, run
+`~/.claude/factory/bin/factory --read-only show <job id>` and
+`shasum -a 256 <job folder>/commit-gate.md`, each as its own call. The
+refused check counts as passed when all of these hold:
+
+- `commit_gate.head` equals your `Head:`, and `commit_gate.sha256` equals the
+  hash you got.
+- For ruff, black, isort or eslint on changed files, line 2 of that report
+  is `LINT: CLEAN`. For a doc-snippet check, the report lists the same
+  command on the same files with `Exit: 0`.
+
+Then name it under `## Why`, and do not escalate for it. A check a reviewer
+or build.md records as refused, with this evidence, is not `NOT RUN`. Never
+use it for a test, a build or any other command, and never try another way to
+run the refused command. If any part is missing or differs, the refusal
+stands as above.
