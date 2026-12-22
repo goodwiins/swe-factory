@@ -266,12 +266,24 @@ def test_read_only_command_writes_nothing(ro_home, argv):
 def test_review_runner_delay_leaves_another_pr_at_the_same_head_eligible(tmp_path, ci_ready):
     """Recording a runner delay never replaces a required review, even with green CI."""
     built = build_home(tmp_path)
-    del built["store"]["docs"][J2]["pr_review"]
+    docs = built["store"]["docs"]
+    del docs[J2]["pr_review"]
+    # Both jobs have an approval and both lens reviews on the shared commit.
+    docs[J2]["writers_pin"] = "on"
+    docs[J2]["decision"]["writer"] = "factory-approver"
+    for lens, row in docs[J2]["verdicts"]["1"].items():
+        row["writer"] = f"factory-reviewer-{lens}"
+    docs[J3].update({k: docs[J2][k] for k in ("decision", "verdicts", "lenses_round", "writers_pin")})
     head, base = built["heads"][J2], built["base"]
     fields = "number,state,headRefOid,baseRefOid,baseRefName"
     api = f"api repos/{F.GH_REPO}/actions/runs"
     gh_map = built["home"] / "gh.json"
     answers, runs = json.loads(gh_map.read_text()), []
+    view = f"pr view 40 --repo {F.GH_REPO} --json"
+    answers[f"{view} state"] = json.dumps({"state": "OPEN"})
+    answers[f"{view} headRefOid"] = json.dumps({"headRefOid": head})
+    answers[f"{view} headRefOid,headRefName,files"] = json.dumps(dict(
+        headRefOid=head, headRefName=docs[J3]["branch"], files=[{"path": "backend/x.py"}]))
     for pr in (40, 41):
         answers[f"pr view {pr} --repo {F.GH_REPO} --json {fields}"] = json.dumps(dict(
             number=pr, state="OPEN", headRefOid=head, baseRefOid=base, baseRefName=F.BASE_BRANCH))
@@ -312,6 +324,30 @@ def test_review_runner_delay_leaves_another_pr_at_the_same_head_eligible(tmp_pat
     assert context(41) == delay
     assert_incomplete()
     assert context(40) == other
+
+    # A fresh review of the second PR still needs its own writer. Record it
+    # through the CLI, then carry that shared state into both evidence reads.
+    jobs = built["home"] / ".claude" / "factory" / "jobs"
+    review = jobs / J3 / "pr-review.md"
+    review.write_text(f"VERDICT: PASS\nHEAD: {head}\n\n## Findings\nNone.\n")
+    refused = drive(tmp_path, built, ["pr-review", J3])
+    assert refused["code"] == 2 and "PASS is not recorded" in refused["stderr"]
+    assert refused["calls"] == [] and refused["docs"] == docs
+    assert F.gate_lib().record({"tool_name": "Write", "agent_type": "factory-pr-reviewer",
+                                "agent_id": "r", "session_id": "review-loop",
+                                "tool_input": {"file_path": str(review)}}, jobs.parent)
+    recorded = drive(tmp_path, built, ["pr-review", J3])
+    assert recorded["code"] == 0, recorded["stderr"]
+    assert recorded["calls"] == [["put_doc", docs[J3]["linear"], f"Factory {J3} · pr-review"], ["write", J3]]
+    assert recorded["docs"][J3]["pr_review"] == head
+    assert recorded["docs"][J3]["docs"]["pr-review"]["head"] == head
+    assert recorded["docs"][J2] == docs[J2]
+    built["store"]["docs"] = recorded["docs"]
+    accepted = drive(tmp_path, built, ["--read-only", "evidence", "40"])
+    assert accepted["code"] == 0 and f"EVIDENCE: OK job={J3}" in accepted["stdout"], accepted
+    assert accepted["calls"] == [] and accepted["docs"] == recorded["docs"]
+    assert_incomplete()
+    assert context(41) == delay
 
 
 def test_read_only_outputs_are_the_reads(ro_home):
