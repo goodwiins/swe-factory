@@ -42,8 +42,9 @@ time while the account is logged in. Install a reviewed copy outside the
 working checkout on a dedicated Mac separate from the build machine.
 It needs Homebrew Git, GitHub CLI, Node 24 and
 `gitleaks`, plus `uv` with Python 3.12 and the suite dependencies cached
-for offline use. The account's GitHub CLI needs read access to this private
-repository without an interactive prompt.
+for offline use. The account needs to fetch the repository without an
+interactive prompt. Advisory reporting also requires permission to publish
+commit statuses.
 
 ```sh
 root="$HOME/Library/Application Support/SWEFactoryNightly"
