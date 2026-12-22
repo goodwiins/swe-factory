@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -IS
 """GOO-1116. Inactive signer-side prototype for job-scoped F resolve grants."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,11 +13,13 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 ROOT = Path("/private/var/db/swe-factory-owner")
 PRIVATE = ROOT / "private"
 ALLOWED = ROOT / "allowed_signers"
-NAMESPACE = "swe-factory-resolve-shadow-v1"
+LEDGER = Path("/private/var/run/swe-factory-owner")
+NAMESPACE = "swe-factory-resolve-shadow-v2"
 TTL = 60
 KEYGEN = "/usr/bin/ssh-keygen"
 
@@ -32,6 +35,7 @@ def check_installation():
         (ROOT, 0, stat.S_ISDIR, 0o022), (Path(__file__), 0, stat.S_ISREG, 0o022),
         (ALLOWED, 0, stat.S_ISREG, 0o022), (PRIVATE, uid, stat.S_ISDIR, 0o077),
         (PRIVATE / "owner", uid, stat.S_ISREG, 0o077),
+        (LEDGER, uid, stat.S_ISDIR, 0o077),
     ):
         check_path(path, owner, kind, mask)
 
@@ -69,8 +73,31 @@ def operation(request):
     return text
 
 
+def boot_session():
+    """Use the local kernel identity, never a value from the grant or disk."""
+    raw = subprocess.check_output(
+        ["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], env={}, timeout=5)
+    boot = uuid.UUID(raw.decode("ascii").strip())
+    if not boot.int:
+        raise ValueError("missing boot session")
+    return boot.hex
+
+
 def message(context, nonce, issued):
-    return json.dumps([NAMESPACE, nonce, issued, context], separators=(",", ":")).encode("ascii")
+    fields = [NAMESPACE, boot_session(), nonce, issued, context]
+    return json.dumps(fields, separators=(",", ":")).encode("ascii")
+
+
+def pending(nonce, issued):
+    return LEDGER / f"pending-{issued}-{nonce}"
+
+
+def prune_expired(now):
+    # Only remove. Concurrent redemption or another cleanup can win the unlink.
+    for path in LEDGER.iterdir():
+        match = re.fullmatch(r"pending-([0-9]{1,20})-[0-9a-f]{64}", path.name)
+        if match and now >= int(match[1]) + TTL:
+            path.unlink(missing_ok=True)
 
 
 def issue(request, confirm):
@@ -78,11 +105,12 @@ def issue(request, confirm):
     if not confirm(context):
         raise ValueError("shadow request refused")
     nonce, issued = secrets.token_hex(32), int(time.time())
+    prune_expired(issued)
     signature = subprocess.check_output(
         [KEYGEN, "-q", "-Y", "sign", "-n", NAMESPACE, "-f", PRIVATE / "owner"],
         input=message(context, nonce, issued), env={}, timeout=10)
     # Only the issuer can create a pending grant. Losing it revokes the grant.
-    (PRIVATE / f"pending-{nonce}").touch(mode=0o600, exist_ok=False)
+    pending(nonce, issued).touch(mode=0o600, exist_ok=False)
     return {"nonce": nonce, "issued": issued, "signature": signature.decode("ascii")}
 
 
@@ -106,17 +134,62 @@ def redeem(request, grant):
     if not 0 <= int(time.time()) - issued < TTL:
         raise ValueError("grant expired or dated in the future")
     try:
-        (PRIVATE / f"pending-{nonce}").unlink()
+        pending(nonce, issued).unlink()
     except FileNotFoundError:
         raise ValueError("unknown or already redeemed grant") from None
 
 
 def preview(context):
-    # An independent, freshly authenticated launcher is still required. A
-    # terminal confirmation alone never establishes the identity of a person.
+    digest = hashlib.sha256(context.encode("ascii")).hexdigest()
     with open("/dev/tty", "r+b", buffering=0) as tty:
-        text = f"Shadow resolve request: {context}\nType confirm to sign this preview: ".encode("ascii")
+        text = f"Shadow resolve request: {context}\nSHA-256 {digest}\nType confirm to sign this preview: ".encode("ascii")
         return tty.write(text) == len(text) and tty.readline(10) == b"confirm\n"
+
+
+def console_owner():
+    """The owner runs this installed command directly under sudo, never setuid."""
+    if (sys.platform != "darwin" or not sys.flags.isolated or not sys.flags.no_site
+            or os.getuid() != 0 or os.geteuid() != 0 or Path(__file__) != ROOT / "owner-grant.py"):
+        raise ValueError("requires the installed owner signer launcher")
+    uid = os.stat("/dev/console").st_uid
+    if not uid or os.environ.get("SUDO_UID") != str(uid):
+        raise ValueError("requires the console owner")
+    check_path(ROOT, 0, stat.S_ISDIR, 0o022)
+    for path in (Path(__file__), ROOT / "owner-launch"):
+        check_path(path, 0, stat.S_ISREG, 0o022)
+    return pwd.getpwuid(uid)
+
+
+def authenticate(owner, context):
+    # No auth token, caller-supplied digest, or persistent authorization cache.
+    data = context.encode("ascii")
+    result = subprocess.run(
+        [ROOT / "owner-launch"], input=data, env={}, cwd="/", timeout=TTL,
+        user=owner.pw_uid, group=owner.pw_gid, extra_groups=[], capture_output=True)
+    return result.returncode == 0 and result.stdout == hashlib.sha256(data).hexdigest().encode("ascii")
+
+
+def become_signer():
+    signer = pwd.getpwnam("_factorysign")
+    if not signer.pw_uid:
+        raise ValueError("invalid signer")
+    os.setgroups([])
+    os.setgid(signer.pw_gid)
+    os.setuid(signer.pw_uid)
+    check_installation()
+
+
+def launch(request):
+    owner = console_owner()
+    context = operation(request)
+    if any(arg == "--note" or arg.startswith("--note=") for arg in request["argv"]):
+        if len([line for line in request["details"] if re.fullmatch("note sha256 [0-9a-f]{64}", line)]) != 1:
+            raise ValueError("missing or ambiguous note digest")
+    started = time.monotonic()
+    if not preview(context) or not authenticate(owner, context) or console_owner() != owner:
+        raise ValueError("owner confirmation refused")
+    become_signer()
+    return issue(request, lambda current: current == context and time.monotonic() - started < TTL)
 
 
 def unique_fields(pairs):
@@ -127,15 +200,15 @@ def unique_fields(pairs):
 
 
 def main():
-    check_installation()
     data = sys.stdin.buffer.read(65537)
     if len(data) > 65536:
         raise ValueError("oversized request")
     entry = json.loads(data.decode("utf-8"), object_pairs_hook=unique_fields)
     if sys.argv[1:] == ["issue"]:
-        print(json.dumps(issue(entry, preview)))
+        print(json.dumps(launch(entry)))
     elif (sys.argv[1:] == ["redeem"] and isinstance(entry, dict)
           and set(entry) == {"expected", "grant"}):
+        check_installation()
         redeem(entry["expected"], entry["grant"])
     else:
         raise ValueError("expected issue or redeem and matching JSON input")
