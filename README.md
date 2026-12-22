@@ -499,9 +499,10 @@ here).
 
 ### Moving releases out of PRs
 
-The instructions above apply until cutover. The template and publisher
-still require the disabled CircleCI workflow. Update and test their check
-requirements before attempting cutover. Keep the release workflow in
+The instructions above apply until cutover. The inactive template requires
+the Travis CI GitHub App's successful `Travis CI - Branch` check on the
+current `main` commit. Verify hosted runner capacity with a test-only job
+before activation. Keep the release workflow in
 `tools/release.workflow.yml` so GitHub cannot allocate a runner before
 client migration. Lint it with `actionlint tools/release.workflow.yml`.
 Keep all installed tests in the lock during the transition.
