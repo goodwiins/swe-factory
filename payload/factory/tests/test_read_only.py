@@ -542,6 +542,18 @@ def test_without_the_flag_behaves_as_before(tmp_path, argv):
     (["hostname"], True), (["hostname", "-s"], True), (["hostname", "evil"], False),
     # fix round 3: `describe --dirty` refreshes .git/index; describe is refused
     (["git", "describe", "--dirty", "--always"], False), (["git", "describe", "--tags"], False),
+    # chat-ready reads the signature of a running process: these two forms only
+    (["/usr/bin/codesign", "-dv", "80"], True),
+    (["/usr/bin/codesign", "-v", '-R=anchor apple and identifier "com.apple.zsh"', "80"], True),
+    (["codesign", "-dv", "80"], False), (["/tmp/x/codesign", "-dv", "80"], False),
+    (["/usr/bin/codesign", "-dv", "/tmp/x"], False), (["/usr/bin/codesign", "-dv", "80", "81"], False),
+    (["/usr/bin/codesign", "-dv"], False), (["/usr/bin/codesign", "-dv", "80\n"], False),
+    (["/usr/bin/codesign", "-v", "-R", "/tmp/x", "80"], False),
+    (["/usr/bin/codesign", "-v", "-R=anchor apple", "/tmp/x"], False),
+    (["/usr/bin/codesign", "-s", "-", "/tmp/x"], False),
+    (["/usr/bin/codesign", "-fs", "-", "80"], False),
+    (["/usr/bin/codesign", "--remove-signature", "/tmp/x"], False),
+    (["/usr/bin/codesign", "-d", "--extract-certificates", "80"], False),
 ])
 def test_read_only_subprocess_check(argv, ok):
     assert (F.ro_command_problem(argv, {"GIT_OPTIONAL_LOCKS": "0"}) is None) == ok
@@ -563,6 +575,16 @@ def test_read_only_store_passes_reads_and_refuses_writes(jobs):
                 getattr(ro, name)({"id": J1})
             finally:
                 F.READ_ONLY = False
+
+
+def test_linux_doctor_does_not_launch_the_macos_firewall(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    def unexpected_probe(*args, **kwargs):
+        pytest.fail("Linux has no macOS firewall command")
+
+    monkeypatch.setattr(subprocess, "run", unexpected_probe)
+    assert F.verify_inbound_blocked() is None
 
 
 def test_gql_mutation_is_refused_before_any_request(monkeypatch):

@@ -238,9 +238,12 @@ jobs:
         run: |
           python3 -I .circleci/split-payload-tests.py --shard "$SHARD" \
             --seconds .circleci/payload-test-seconds.json payload/factory/tests > "$RUNNER_TEMP/share"
-          # macOS ships Bash 3.2, which has no mapfile. Test file names have no spaces.
-          # shellcheck disable=SC2046
-          ./run-tests.sh -rs --durations=10 $(cat "$RUNNER_TEMP/share")
+          # Bash 3.2 on macOS has no mapfile.
+          share=()
+          while IFS= read -r file; do
+            share+=("$file")
+          done < "$RUNNER_TEMP/share"
+          ./run-tests.sh -rs --durations=10 "${share[@]}"
 
   # The one check to require in branch protection.
   ci:
