@@ -111,7 +111,7 @@ export FACTORY_SOURCE_REPO="$repo"
         # The verifier can read the managed Python under the test HOME.
         # A venv linked to the operator's runtime cannot start there. Stage
         # only the managed 3.11 used by the live pytest fixtures, leaving
-        # the outer uv run free to select its own test interpreter.
+        # the outer runner free to select its own test interpreter.
         if py="$("$uv" python find --offline --managed-python 3.11 2>/dev/null)"; then
             runtime="$(cd -P "$(dirname "$py")/.." && pwd -P)"
             runtimes="$home/.local/share/uv/python"
@@ -119,15 +119,19 @@ export FACTORY_SOURCE_REPO="$repo"
             cp -R "$runtime" "$runtimes/"
         fi
     fi
+    set -- -q -p no:cacheprovider --continue-on-collection-errors --basetemp="$run/pytest" "$@"
     if [[ -n "$pytest_python" ]]; then
         export UV_PYTHON_INSTALL_DIR="$runtimes"
-        exec "$pytest_python" -m pytest -q -p no:cacheprovider --continue-on-collection-errors \
-          --basetemp="$run/pytest" "$@"
+        exec "$pytest_python" -m pytest "$@"
     fi
 
-    # GOO-1040: the pinned pytest, the same as CI's.
-    exec "$uv" run -q --no-project --with-requirements "$repo/.circleci/test-requirements.txt" \
-      env UV_PYTHON_INSTALL_DIR="$runtimes" \
-      python -m pytest -q -p no:cacheprovider --continue-on-collection-errors \
-      --basetemp="$run/pytest" "$@"
+    # uv run --with-requirements loads pytest from a shared cache entry.
+    # A later child must still import it if that entry disappears.
+    "$uv" venv -q --python "$UV_PYTHON" "$run/test-env"
+    "$uv" pip install -q --python "$run/test-env/bin/python" --link-mode copy \
+      -r "$repo/.circleci/test-requirements.txt"
+    export VIRTUAL_ENV="$run/test-env"
+    export PATH="$VIRTUAL_ENV/bin:$PATH"
+    export UV_PYTHON_INSTALL_DIR="$runtimes"
+    exec "$VIRTUAL_ENV/bin/pytest" "$@"
 )
