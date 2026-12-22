@@ -184,7 +184,7 @@ class Resolve:
         return lines
 
 
-class _ResolveStore:
+class _SignedStore:
     """A single dispatch's shared-state adapter. Other store operations keep their native checks."""
 
     def __init__(self, consumer, expected, confirmed, journal):
@@ -194,14 +194,6 @@ class _ResolveStore:
         self.expected = expected
         self.current = expected["state_sha256"]
         self.signature = confirmed["shadow_signature"]
-        self.waivers = {key: canonical("waived:" + expected["head"] if key in consumer.plan.waivers
-                                       else confirmed.get(key))
-                        for key in (*consumer.engine.WAIVABLE, "waived")}
-        self.round = confirmed.get("round")
-        self.add_security = "security" in consumer.plan.waivers and not consumer.engine.lens_waived(
-            confirmed, "security", expected["head"])
-        self.note_digest = next((line.removeprefix("note sha256 ") for line in expected["details"]
-                                 if line.startswith("note sha256 ")), "")
         self.cache = consumer.engine.write_local
 
     def __getattr__(self, name):
@@ -210,10 +202,10 @@ class _ResolveStore:
     def get(self, job, linear=None):
         target = self.consumer.checkpoint
         if job != target.job or linear not in (None, target.identifier):
-            raise ValueError("unexpected resolve target")
+            raise ValueError("unexpected shared target")
         doc = self.store.get(job, linear=target.identifier)
         if self.store._ids.get(job) != target.attachment or digest(canonical(doc)) != self.current:
-            raise ValueError("unexpected resolve read")
+            raise ValueError("unexpected shared read")
         return doc
 
     def write_local(self, data):
@@ -228,7 +220,7 @@ class _ResolveStore:
     def write(self, doc):
         owner = self.consumer
         engine, target = owner.engine, owner.checkpoint
-        if (engine._OWNER_GRANT["job"] != target.job or engine.STORE is not self
+        if (engine._OWNER_GRANT["job"] != self.grant_job or engine.STORE is not self
                 or engine.sys.argv[1:] != self.expected["argv"]
                 or engine.CTX.REPO_NAME != target.repo or engine.CTX.GH_REPO != target.github
                 or engine.CTX.JOB_URL + target.job != target.url):
@@ -241,26 +233,7 @@ class _ResolveStore:
         # Subsequent native loads include the predecessor's signature.
         if candidate.pop("shadow_signature", None) != self.signature:
             raise ValueError("wrong predecessor signature")
-        head = self.expected["head"]
-        record = candidate.get("resolve") or {}
-        if self.add_security:
-            # The native dispatcher writes the waiver. Permit only its single
-            # new entry, and keep the full record fixed on subsequent saves.
-            entry = (candidate.get("waived") or {}).get("security")
-            if (not engine.lens_waived(candidate, "security", head, self.round)
-                    or set(entry) != {"by", "head", "round", "at"}
-                    or not isinstance(entry["at"], str) or not engine.epoch(entry["at"])):
-                raise ValueError("invalid security waiver")
-            prior = json.loads(self.waivers["waived"]) or {}
-            self.waivers["waived"] = canonical({**prior, "security": entry})
-            self.add_security = False
-        if (not isinstance(record, dict) or candidate.get("phase") not in ("escalated", "approve")
-                or candidate.get("round") != self.round
-                or candidate.get("pushed_head") != head or record.get("head") != head
-                or record.get("waive") != list(owner.plan.waivers)
-                or record.get("note_sha") != self.note_digest
-                or any(canonical(candidate.get(k)) != value for k, value in self.waivers.items())):
-            raise ValueError("unexpected resolve transition")
+        self._validate_change(candidate)
         message = _message(successor, candidate)
         signature = owner.sign_state(message)
         _verify(message, signature, owner.allowed_signers)
@@ -270,8 +243,7 @@ class _ResolveStore:
         before = _read_state(engine, target, owner.reader, owner.allowed_signers, self.store)
         if digest(canonical(before)) != self.current:
             raise ValueError("changed shared predecessor")
-        if any(line not in self.expected["details"] for line in owner.plan.review_lines(engine, candidate)):
-            raise ValueError("security review changed before publication")
+        self._before_publish(candidate)
         new_digest = digest(payload)
         with self.journal.updating(target, self.current, successor, new_digest):
             self._publish(target, successor, payload)
@@ -295,6 +267,48 @@ class _ResolveStore:
         after = _read_state(engine, successor, owner.reader, owner.allowed_signers, self.store)
         if canonical(after) != payload:
             raise ValueError("different signed successor")
+
+
+class _ResolveStore(_SignedStore):
+    def __init__(self, consumer, expected, confirmed, journal):
+        super().__init__(consumer, expected, confirmed, journal)
+        self.grant_job = consumer.plan.target.job
+        self.waivers = {key: canonical("waived:" + expected["head"] if key in consumer.plan.waivers
+                                       else confirmed.get(key))
+                        for key in (*consumer.engine.WAIVABLE, "waived")}
+        self.round = confirmed.get("round")
+        self.add_security = "security" in consumer.plan.waivers and not consumer.engine.lens_waived(
+            confirmed, "security", expected["head"])
+        self.note_digest = next((line.removeprefix("note sha256 ") for line in expected["details"]
+                                 if line.startswith("note sha256 ")), "")
+
+    def _validate_change(self, candidate):
+        owner, engine = self.consumer, self.consumer.engine
+        head = self.expected["head"]
+        record = candidate.get("resolve") or {}
+        if self.add_security:
+            # The native dispatcher writes the waiver. Permit only its single
+            # new entry, and keep the full record fixed on subsequent saves.
+            entry = (candidate.get("waived") or {}).get("security")
+            if (not engine.lens_waived(candidate, "security", head, self.round)
+                    or set(entry) != {"by", "head", "round", "at"}
+                    or not isinstance(entry["at"], str) or not engine.epoch(entry["at"])):
+                raise ValueError("invalid security waiver")
+            prior = json.loads(self.waivers["waived"]) or {}
+            self.waivers["waived"] = canonical({**prior, "security": entry})
+            self.add_security = False
+        if (not isinstance(record, dict) or candidate.get("phase") not in ("escalated", "approve")
+                or candidate.get("round") != self.round
+                or candidate.get("pushed_head") != head or record.get("head") != head
+                or record.get("waive") != list(owner.plan.waivers)
+                or record.get("note_sha") != self.note_digest
+                or any(canonical(candidate.get(k)) != value for k, value in self.waivers.items())):
+            raise ValueError("unexpected resolve transition")
+
+    def _before_publish(self, candidate):
+        owner, engine = self.consumer, self.consumer.engine
+        if any(line not in self.expected["details"] for line in owner.plan.review_lines(engine, candidate)):
+            raise ValueError("security review changed before publication")
 
 
 class ResolveConsumer:

@@ -14,8 +14,12 @@ sys.path.insert(0, str(Path.cwd()))
 from owner_checkpoint import LocalCheckpoint  # noqa: E402
 from owner_consumer import canonical, digest  # noqa: E402
 from owner_consumer import Assignment, Resolve, ResolveConsumer, STATE_NAMESPACE, read_state  # noqa: E402
+from owner_rework import Rework, ReworkComparison  # noqa: E402
 from test_owner_grant import signer  # noqa: F401
 from test_resolve import F, call, changes_on, esc, jobs, prompts, snapshot  # noqa: F401
+
+
+REPAIR_SPEC = b"## Files\n- `tests/example.py`\n\n## Decisions needed\nNone.\n"
 
 
 def sign_state(signer, message, namespace=STATE_NAMESPACE):
@@ -46,6 +50,18 @@ def prepare(esc, jobs, signer, monkeypatch, request):
     prompts(monkeypatch)
     if getattr(request, "param", None) == "security":
         changes_on(jobs, "security")
+        esc.events.clear()
+    if getattr(request, "param", None) in ("repair", "renew"):
+        decision = jobs / "j/decision.md"
+        decision.write_text(decision.read_text().replace("KIND: POLICY", "KIND: DEFECT"))
+        (jobs / "j/spec.md").write_bytes(REPAIR_SPEC)
+        doc = F.load("j")
+        doc["kind"] = "DEFECT"
+        if request.param == "renew":
+            doc["review_rework"] = dict(source="owner-terminal", host=F.host(), at=F.stamp(),
+                                        rounds=1, spec_sha=digest(REPAIR_SPEC), invalidated_at=F.stamp(),
+                                        uses=[{"round": 2, "head": "a" * 40}])
+        F.save(doc)
         esc.events.clear()
     note = jobs / "note.md"
     note.write_text("Synthetic approval.")
@@ -365,3 +381,129 @@ def test_local_changes_cannot_replace_a_signed_security_pass(prepare, jobs):
     review.write_text(review.read_text().replace("PASS", "CHANGES"))
     with pytest.raises(ValueError, match="security CHANGES"):
         consumer.request()
+
+
+def repair_consumer(prepare, monkeypatch, rounds=2):
+    transport = prepare()
+    plan = Rework(transport.plan.target, digest(REPAIR_SPEC), rounds)
+    monkeypatch.setattr(sys, "argv", ["factory", *plan.argv()])
+    pending = {}
+
+    def approve(preview):
+        token = object()
+        pending[token] = preview
+        return token
+
+    def consume(preview, token):
+        if pending.get(token) != preview:
+            return False
+        del pending[token]
+        return True
+
+    return ReworkComparison(F, plan, transport.reader, transport.allowed_signers, consume,
+                            sign_state=transport.sign_state, update=transport.update,
+                            checkpoints=transport.checkpoints), approve
+
+
+@pytest.mark.parametrize("prepare", ["repair", "renew"], indirect=True)
+def test_rework_dispatch_preserves_prior_use(prepare, esc, signer, monkeypatch):
+    consumer, approve = repair_consumer(prepare, monkeypatch)
+    asked = prompts(monkeypatch)
+    preview = consumer.request()
+    prior = esc.get("j").get("review_rework")
+    assert json.loads(preview)["used"] == int(bool(prior))
+    with pytest.raises(ValueError, match="resolve"):
+        signer.operation(json.loads(preview))
+    if prior:
+        exhausted, _ = repair_consumer(prepare, monkeypatch, rounds=1)
+        with pytest.raises(ValueError, match="renew"):
+            exhausted.request()
+        monkeypatch.setattr(sys, "argv", ["factory", *consumer.plan.argv()])
+    token = approve(preview)
+    assert call(consumer.apply, token) == 0
+    assert len(asked) == 1 and asked[0][0] == "factory authorize-rework j 2"
+    assert asked[0][-1] == "spec sha256 " + consumer.plan.spec_sha
+    stored = read_state(F, consumer.checkpoints.load(), consumer.reader, signer.ALLOWED)
+    assert stored == F.read_local("j")["cache"] == esc.get("j")
+    assert stored["phase"] == "escalated" and "answered" not in stored
+    grant = stored["review_rework"]
+    assert grant["rounds"] == 2 and grant["spec_sha"] == consumer.plan.spec_sha
+    assert grant["uses"] == (prior["uses"] if prior else [])
+    if prior:
+        assert grant["renewals"] == [{k: prior[k] for k in ("at", "host", "rounds", "invalidated_at")}]
+    with pytest.raises(ValueError, match="stale"):
+        consumer.apply(token)
+    assert F._OWNER_GRANT["job"] is None and esc.events == ["write"]
+
+
+@pytest.mark.parametrize("prepare", ["renew"], indirect=True)
+@pytest.mark.parametrize("fault,error", [
+    ("argv", "isolated owner"), ("rounds", "missing or spent"), ("prior", "divergent writer"),
+    ("revision", "divergent writer"), ("target", "issue mismatch"), ("terminal", "isolated owner"),
+    ("native", None), ("head", "head changed"), ("spec", "changed agreed spec"),
+    ("projection", "cannot publish documents"), ("uses", "unexpected repair transition"),
+])
+def test_rework_refuses_unapproved_writes(prepare, esc, jobs, monkeypatch, fault, error):
+    consumer, approve = repair_consumer(prepare, monkeypatch)
+    token = approve(consumer.request())
+    if fault == "argv":
+        sys.argv[-1] = "3"
+    elif fault == "rounds":
+        consumer.plan = replace(consumer.plan, rounds=3)
+        sys.argv[-1] = "3"
+    elif fault == "revision":
+        esc.docs["j"]["rev"] += 1
+    elif fault == "prior":
+        esc.docs["j"]["review_rework"]["uses"].clear()
+    elif fault == "target":
+        consumer.reader.page["nodes"][0]["issue"]["project"]["id"] = "other"
+    elif fault == "terminal":
+        monkeypatch.setattr(F, "owner_terminal", lambda: False)
+    elif fault == "native":
+        monkeypatch.setattr(F, "_owner_authenticate", lambda prompt: False)
+    elif fault == "projection":
+        (jobs / "j/build.md").write_text("Unrelated change")
+    elif fault == "uses":
+        save = F.save
+
+        def reset_uses(doc):
+            doc["review_rework"]["uses"].clear()
+            save(doc)
+
+        monkeypatch.setattr(F, "save", reset_uses)
+    else:
+        sign = consumer.sign_state
+
+        def drift(message):
+            if fault == "head":
+                monkeypatch.setattr(F, "pr_head", lambda doc: "d" * 40)
+            else:
+                (jobs / "j/spec.md").write_text("Changed during signing")
+            return sign(message)
+
+        consumer.sign_state = drift
+    before, calls = esc.get("j"), esc.doc_calls
+    original = F.is_owner
+    if fault == "native":
+        assert call(consumer.apply, token) == 1
+    else:
+        with pytest.raises(ValueError, match=error):
+            consumer.apply(token)
+    assert esc.events == [] and esc.get("j") == before and esc.doc_calls == calls
+    assert F.is_owner is original and F.STORE is esc and F._OWNER_GRANT["job"] is None
+
+
+@pytest.mark.parametrize("prepare", ["repair"], indirect=True)
+def test_rework_signing_failure_spends_approval_before_write(prepare, esc, monkeypatch):
+    consumer, approve = repair_consumer(prepare, monkeypatch)
+    token = approve(consumer.request())
+    sign = consumer.sign_state
+    consumer.sign_state = lambda message: "invalid"
+    with pytest.raises(ValueError, match="signature"):
+        consumer.apply(token)
+    consumer.sign_state = sign
+    with pytest.raises(ValueError, match="spent"):
+        consumer.apply(token)
+    assert not esc.events
+    assert call(consumer.apply, approve(consumer.request())) == 0
+    assert esc.events == ["write"]

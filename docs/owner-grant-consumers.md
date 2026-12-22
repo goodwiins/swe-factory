@@ -58,6 +58,32 @@ The digest detects changes after the preview. It cannot prove who wrote
 the review. Review files and their parent directories need independent
 protection. Existing approval and publication requirements still apply.
 
+## Repair authorization comparison
+
+[The isolated comparison](../tools/owner_rework.py) exercises the real
+`authorize-rework JOB TOTAL` dispatcher for a review DEFECT parked on its
+home Mac with a pushed PR. A trusted plan supplies the exact assignment,
+agreed spec digest and requested total. The comparison checks the current
+spec, local and PR heads, signed job and prior consumption against the
+checkpoint. The test approval binds those inputs and the exact command.
+The existing terminal and OS prompt still run before the simulated
+one-use check. The resolve signer cannot issue this approval.
+
+The shared writer checks the complete native repair record, including
+preservation of spent rounds on renewal. It refuses unrelated document
+publication, changed inputs at signing or any other state transition.
+The same receipt, independent read-back and single-host checkpoint rules
+apply. A failed signature spends the test approval. An uncertain update
+also blocks retries pending reconciliation.
+
+This covers granting or renewing the bounded authorization only. It
+doesn't answer or reopen the job, run `cap --repair`, or accept a Linear
+reply as privileged approval. Other stages and jobs without a pushed PR
+remain outside the comparison. The tests simulate separate approval
+storage, the agreed spec source and both head lookups. These require
+independent protection before deployment. No new approval source is
+installed or enabled.
+
 ## Deployment limits
 
 The consumer requires a dedicated single-threaded process. It temporarily
