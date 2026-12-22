@@ -1099,7 +1099,7 @@ def saved_answer_problem(d: dict, *, replacing: bool = False) -> str | None:
         name = f"answers-{k}.md"
         if "answer_sha" in row:
             expected[name] = row["answer_sha"]
-        elif row.get("note") == name:
+        elif row.get("note") == name or row.get("answered"):
             return problem
     try:
         fd = _local_job_fd(d["id"])
@@ -1304,7 +1304,7 @@ def cmd_reopen(job: str, argv: list[str]) -> None:
         next_is("escalate")
         die(f"head {rework_head[:9]} went back for rework once already and came back unchanged; "
             "escalate it instead of reworking it again", 1)
-    saves_answer = note_raw is not None and (to in ("approve", "spec") or answer_note)
+    saves_answer = note_raw is not None and (to in ("approve", "spec") or answer_note or answered)
     if saves_answer:
         if not answered and not needs:
             owner_only("only a current collected reply or an authenticated owner note may be saved as an answer")

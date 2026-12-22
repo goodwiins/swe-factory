@@ -317,7 +317,7 @@ def is_handoff(d: dict) -> bool:
     """A live lease that F handoff passed on from this Mac, waiting for the
     job's own session to claim it."""
     lease = d.get("lease") or {}
-    return (bool(lease.get("handoff")) and lease.get("host") == host()
+    return (d.get("home") in (None, host()) and bool(lease.get("handoff")) and lease.get("host") == host()
             and time.time() < lease_expiry(d))
 
 

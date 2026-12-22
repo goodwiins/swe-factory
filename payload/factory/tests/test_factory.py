@@ -669,9 +669,10 @@ def test_handoff_needs_the_lease_and_an_active_job(jobs, monkeypatch, capsys):
     assert F.STORE.docs["j"]["lease"] is None
 
 
-def test_a_handoff_from_the_other_mac_is_not_taken_here(jobs, monkeypatch, capsys):
+@pytest.mark.parametrize("handoff_host", ["mbp", "mini"])
+def test_a_handoff_from_the_other_mac_is_not_taken_here(jobs, monkeypatch, capsys, handoff_host):
     t = time.time()
-    make_job(jobs, "j", home="mbp", lease={"session": "handoff", "host": "mbp", "since": t,
+    make_job(jobs, "j", home="mbp", lease={"session": "handoff", "host": handoff_host, "since": t,
                                            "beat": t, "expires": t + 900, "handoff": True})
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "J")
     assert call(F.cmd_claim, "j") == 3
@@ -4640,6 +4641,8 @@ def test_escalation_before_review_keeps_its_round(jobs, tmp_path):
     text = (jobs / "j" / "rework-2.md").read_text()
     assert "CI failed: unit tests" in text and "go on" in text
     assert not (jobs / "j" / "rework-3.md").exists()
+    assert (jobs / "j" / "answers-1.md").read_bytes() == note.read_bytes()
+    assert d["reopens"][0]["answer_sha"] == F.file_sha(note)
 
 
 def usage(folder: Path, sid: str, pct: float, resets_at=None, seen_at=None):
@@ -5074,6 +5077,15 @@ def test_reworks_keep_the_ask_and_consumed_answers_clear_it(jobs, monkeypatch, t
     as_owner(monkeypatch)
     assert call(F.cmd_reopen, "j", ["--to", "approve", "--note", str(note)]) == 0
     assert not F.load("j").get("asked_at")
+
+
+def test_missing_historical_rework_answer_cannot_resume(jobs):
+    make_job(jobs, "j", phase="build", reopens=[{
+        "from": "escalated", "to": "build", "note": "rework-1.md", "answered": True}])
+    before = F.load("j")
+    assert call(F.cmd_claim, "j") == 1
+    assert call(F.cmd_set, "j", ["phase=approve"]) == 1
+    assert F.load("j") == before
 
 
 def test_owner_answers_sent_as_rework_reach_the_approver(jobs, tmp_path):
