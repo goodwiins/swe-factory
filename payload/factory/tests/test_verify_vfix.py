@@ -19,7 +19,7 @@
 
 Tests marked `live` skip unless FACTORY_LIVE=1.
 
-Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q test_verify_vfix.py
+Run from the checkout: ./run-tests.sh test_verify_vfix.py
 """
 from __future__ import annotations
 

@@ -101,6 +101,7 @@ def test_real_lock_installs_cleanly_into_an_empty_home(tmp_path: Path) -> None:
     st = json.loads((home / ".claude/factory/.plugin-sync.json").read_text())
     assert st["conflicts"] == [] and st["errors"] == {}
     assert len(st["files"]) == len(lock["files"])
+    assert not (home / ".claude/factory/tests").exists()
 
 
 def test_lock_covers_every_exported_file_and_the_ui() -> None:
@@ -398,7 +399,17 @@ def test_every_tracked_payload_file_has_a_manifest_row() -> None:
     with pytest.raises(SystemExit, match="no MANIFEST.tsv row.*agents/factory-new.md"):
         build["build_lock"]()
     lock = json.loads((REPO / "payload.lock.json").read_text())
-    assert ".claude/factory/tests/test_review_text.py" in {e["dst"] for e in lock["files"]}
+    assert ".claude/factory/tests/test_review_text.py" in lock["retired"]
+
+
+def test_runtime_suite_stays_in_the_checkout() -> None:
+    lock = json.loads((REPO / "payload.lock.json").read_text())
+    for row in manifest_rows():
+        if row["repo_path"].startswith("factory/tests/"):
+            assert row["action"] == "exclude", row
+    for entry in lock["files"]:
+        assert not entry["src"].startswith("payload/factory/tests/")
+        assert not entry["dst"].startswith(".claude/factory/tests/")
 
 
 def test_draft_fixture_stays_excluded_and_unread() -> None:
@@ -453,14 +464,15 @@ def test_rebuilding_one_version_never_records_work_in_progress() -> None:
     assert build["history"](bumped, old) == {".claude/factory/a": ["a" * 64, "b" * 64]}
 
 
-def test_reference_helpers_ship_outside_bin_and_not_executable() -> None:
+def test_reference_helpers_are_retired_and_stay_non_executable_in_source() -> None:
     # GOO-866: three old helper copies installed 0755 into ~/.claude/factory/bin
     # for the parity tests alone, and gh-guard took factory.pre-ro for the helper.
     lock = json.loads((REPO / "payload.lock.json").read_text())
     modes = {e["dst"]: e["mode"] for e in lock["files"]}
     for name in ("factory.pre-ro", "factory.pre-parallel", "factory-up.pre-parallel"):
         assert f".claude/factory/bin/{name}" not in modes
-        assert modes[f".claude/factory/tests/reference/{name}"] == 0o644
+        assert f".claude/factory/tests/reference/{name}" in lock["retired"]
+        assert (REPO / "payload/factory/tests/reference" / name).stat().st_mode & 0o111 == 0
     assert not [d for d in modes if d.startswith(".claude/factory/bin/") and ".pre-" in d]
     assert not (REPO / "export.py").exists()
 

@@ -4,7 +4,7 @@ and policy text (VERIFIER-SPEC.md sections 3, 6.1, 6.4, 6.7, 6.9).
 
 The numbers in the docstrings are the tests of section 9.1.
 
-Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q
+Run from the checkout: ./run-tests.sh test_verify_s1.py
 """
 import datetime as dt
 import hashlib

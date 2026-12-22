@@ -1,6 +1,6 @@
 """Tests for the factory helper (bin/factory) and the gh-guard hook.
 
-Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q
+Run from the checkout: ./run-tests.sh test_factory.py
 """
 import hashlib
 import importlib.machinery

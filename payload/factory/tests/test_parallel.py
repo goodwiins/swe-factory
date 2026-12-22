@@ -13,7 +13,7 @@ differential test runs the same scripted commands through
 `tests/reference/factory.pre-parallel` and the new helper and compares what they print,
 their exit codes, the stored documents and every git call they make.
 
-Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q
+Run from the checkout: ./run-tests.sh test_parallel.py
 """
 from __future__ import annotations
 

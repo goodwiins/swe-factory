@@ -9,7 +9,7 @@ reference is `tests/reference/factory-up.pre-parallel`, the watchdog as it was b
 this layer (md5 65599ce4...): with the mode absent or off, the new watchdog
 must start, prompt and write exactly what the old one does.
 
-Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q
+Run from the checkout: ./run-tests.sh test_up.py
 """
 from __future__ import annotations
 

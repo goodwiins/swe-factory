@@ -450,8 +450,8 @@ so the plugin does not run code from its versioned cache folder. Its
 SessionStart hook (`scripts/factory-sync`) installs `payload/` at the live
 paths listed in `payload.lock.json`. The sync reports hand-edited policy,
 agent and skill documents as conflicts and leaves them in place. Under
-`~/.claude/factory/` it restores shipped files in `bin/`, `lib/`, `tests/`,
-`ui/` and `repos/`, plus `xreview-schema.json`. It backs up local edits under
+`~/.claude/factory/` it restores shipped files in `bin/`, `lib/`, `ui/`
+and `repos/`, plus `xreview-schema.json`. It backs up local edits under
 `~/.claude/factory/.plugin-sync-bak/` before replacing a regular file. If
 the runtime file is a link, the sync replaces the link and leaves its target
 alone. For a full reinstall or rollback, run `factory-sync --reinstall` in
@@ -504,7 +504,7 @@ still require the disabled CircleCI workflow. Update and test their check
 requirements before attempting cutover. Keep the release workflow in
 `tools/release.workflow.yml` so GitHub cannot allocate a runner before
 client migration. Lint it with `actionlint tools/release.workflow.yml`.
-Keep all installed tests in the lock during the transition.
+Keep the history and retired paths for tests shipped by earlier releases.
 
 1. Pick a green, installable commit on `main` as the last versioned source.
    Seed the `release` branch at that commit. In separate test profiles on
@@ -592,7 +592,7 @@ affected tests before committing the merge.
 | `tests/plugin/` | | tests for the sync and the build |
 | `payload/factory/bin/` | `~/.claude/factory/bin/` | the helper `factory`, hooks (`gh-guard`, `linear-guard`, `factory-edit-check`, `factory-related-tests`), `factory-bisect`, `factory-up` (watchdog), `factory-job-session` (one herdr session per job), `statusline-tap`, `sheets.py` |
 | `payload/factory/lib/` | `~/.claude/factory/lib/` | verifier support: pytest plugin, import check, Node network guard, Playwright templates |
-| `payload/factory/tests/` | `~/.claude/factory/tests/` | the test suite and its fixtures |
+| `payload/factory/tests/` | | source tests, fixtures and reference helpers for `./run-tests.sh` |
 | `payload/factory/policy.md`, `payload/factory/xreview-schema.json` | `~/.claude/factory/` | read at run time by the agents and the helper |
 | `payload/docs/` | `~/.claude/factory/*.md` | design docs: VERIFIER-SPEC (current, v1.0, draft), PARALLEL-SPEC/PLAN, LINEAR-STATE-DESIGN, PIPELINE-BRIEF, GAPS |
 | `payload/agents/` | `~/.claude/agents/factory-*.md` | the eight factory agent definitions |
@@ -639,7 +639,22 @@ installed. Columns: `source` (the live path, starting with `~/`),
 - `hooks`: `payload/settings/factory-hooks.json`, the factory hook entries
   and the `statusLine` for a hand install. The plugin's `hooks/hooks.json` is
   generated from it.
-- `exclude`: never shipped; the row records why (state, job data, backups).
+- `exclude`: omitted from the current install. The row records why.
+
+### Runtime tests in the checkout
+
+Claude Code and Codex both call `scripts/factory-sync` at session start.
+Their hooks, setup checks, helper commands and help work without an
+installed test directory. The verifier uses the plugins, network guard
+and templates in `factory/lib/`. The related-tests gate runs tests from
+the job checkout. The guard still recognizes old helper paths under
+`tests/reference/` so it can refuse to run them.
+
+Use `exclude` for every `factory/tests/` row, including new fixtures.
+`./run-tests.sh` copies the suite from source into a temporary home for
+local and CI runs. Editing those tests leaves the release lock unchanged.
+On upgrade, sync removes copies matching past releases and keeps local
+edits. It reports edited files from a previous installation as orphans.
 
 ## Install the hooks by hand (without the plugin)
 
