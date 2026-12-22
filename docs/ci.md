@@ -35,11 +35,12 @@ runner saves JUnit reports and writes `macos-result.json` after both commands
 pass and the sandbox tests actually run. The runner fetches `main` to confirm
 that the supplied base is current.
 
-### Nightly Mac mini verification
+### Nightly verification on a dedicated Mac
 
 The per-user LaunchAgent schedules the ordinary `full` suite for 03:15 local
 time while the account is logged in. Install a reviewed copy outside the
-working checkout. The Mini needs Homebrew Git, GitHub CLI, Node 24 and
+working checkout on a dedicated Mac separate from the build machine.
+It needs Homebrew Git, GitHub CLI, Node 24 and
 `gitleaks`, plus `uv` with Python 3.12 and the suite dependencies cached
 for offline use. The account's GitHub CLI needs read access to this private
 repository without an interactive prompt.
@@ -67,6 +68,14 @@ This is process and file isolation within the account. The runner refuses
 
 Inspect `$root/latest.json` and the timestamped directory it names for
 `status.json`, `run.log`, JUnit reports and passing `macos-result.json`.
+The status records elapsed seconds before reporting and the suite exit
+code when launched. On a zero exit, the runner checks both JUnit reports.
+The runtime and dashboard counts separate executed and skipped cases.
+Verifier counts are a subset of runtime and sandbox probes a subset of
+dashboard. Each of the seven verifier modules Travis omits must execute
+at least one case. All three sandbox denial probes must run. Review
+changes to those lists alongside the installed runner.
+
 A timeout after four hours, a test failure or missing or mismatched evidence
 fails the run. Review old run directories for retention. The template keeps
 results local. To opt in to GitHub reporting, append `--report-status` to

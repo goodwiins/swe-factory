@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import plistlib
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -50,7 +51,12 @@ def fixture(tmp_path, monkeypatch):
     executable(tools / "uv", """
 for arg; do
     case "$arg" in --junitxml=*)
-        echo '<testsuite><testcase name="test_sandbox_denies_fixture"/></testsuite>' > "${arg#*=}" ;;
+        echo '<testsuite>
+          <testcase name="test_sandbox_denies_writes_under_claude_and_config"/>
+          <testcase name="test_sandbox_denies_through_a_symlinked_claude_dir"/>
+          <testcase name="test_sandbox_denies_when_home_is_reached_through_a_symlink"/>
+          <testcase name="test_other"/>
+        </testsuite>' > "${arg#*=}" ;;
     esac
 done
 """)
@@ -74,7 +80,13 @@ done
 [ -n "$TMPDIR" ] && [ "$UV_OFFLINE" = 1 ]
 if git symbolic-ref -q HEAD; then exit 97; fi
 [ "$#" = 1 ]
-echo '<testsuite><testcase name="test_fixture"/></testsuite>' > "${1#*=}"
+{
+    echo '<testsuite><testcase classname="test_factory" name="test_fixture"/>'
+    for mod in min r31 s2 s3 s4 s5 vfix; do
+        echo "<testcase classname='test_verify_$mod' name='test_fixture'/>"
+    done
+    echo '<testcase classname="test_verify_s4" name="test_live"><skipped/></testcase></testsuite>'
+} > "${1#*=}"
 """)
     git("add", ".")
     git("commit", "-m", "source")
@@ -98,6 +110,12 @@ def test_pinned_main_ignores_local_branch_and_working_copy(fixture):
     assert record["result"] == "passed" and record["head_sha"] == head
     assert (Path(record["directory"]) / "macos-result.json").is_file()
     assert not (home / "reports").exists()
+    assert record["exit_code"] == 0 and record["duration_seconds"] >= 0
+    assert record["runtime"] == {"executed": 8, "skipped": 1}
+    assert record["verifier"] == {"executed": 7, "skipped": 1}
+    assert record["sandbox"] == {"executed": 3, "skipped": 0}
+    travis = (CI.parent / ".travis/linux.sh").read_text()
+    assert set(re.findall(r"--ignore=(test_verify_\w+)\.py", travis)) == nightly.MAC_VERIFIERS
 
 
 @pytest.mark.parametrize("replacement", [
@@ -117,6 +135,9 @@ def test_failure_cannot_reuse_success(fixture, replacement, monkeypatch):
     record = latest(home)
     assert record["directory"] != first["directory"]
     assert record["result"] == "failed"
+    assert record["duration_seconds"] >= 0
+    if replacement == "exit 9":
+        assert record["exit_code"] == 9
     assert not (Path(record["directory"]) / "macos-result.json").exists()
     report = (home / "reports").read_text()
     assert "state=failure" in report and git("rev-parse", "HEAD") in report
@@ -146,3 +167,23 @@ def test_live_and_fetch_failures_never_publish(fixture, monkeypatch):
     assert nightly.run(True) == 1
     assert latest(home)["result"] == "failed"
     assert not (home / "reports").exists()
+
+
+@pytest.mark.parametrize("damage", [
+    'rm "$results/runtime.xml"',
+    'echo broken > "$results/runtime.xml"',
+    '''echo "<testsuite><testcase name='test_other'/></testsuite>" > "$results/runtime.xml"''',
+    '''echo "<testsuite><testcase name='test_sandbox_denies_one'/></testsuite>" > "$results/dashboard-sandbox.xml"''',
+    *[f'sed "/test_verify_s2/s@/>@><{tag}/></testcase>@" "$results/runtime.xml" > "$results/bad" '
+      '&& mv "$results/bad" "$results/runtime.xml"' for tag in ("failure", "skipped")],
+])
+def test_green_exit_requires_complete_reports(fixture, damage):
+    nightly, home, source, git = fixture
+    with (source / ".circleci/run-macos-tests.sh").open("a") as script:
+        script.write("\n" + damage + "\n")
+    git("commit", "-am", "incomplete reports")
+    assert nightly.run(True) == 1
+    record = latest(home)
+    assert record["result"] == "failed" and record["exit_code"] == 0
+    assert (Path(record["directory"]) / "invalid-result.json").exists()
+    assert "state=failure" in (home / "reports").read_text()
