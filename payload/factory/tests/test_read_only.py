@@ -262,6 +262,41 @@ def test_read_only_command_writes_nothing(ro_home, argv):
     assert out["docs"] == built["store"]["docs"]
 
 
+def test_review_runner_delay_leaves_another_pr_at_the_same_head_eligible(tmp_path):
+    """Separate CLI calls share the delay, but two PRs sharing a commit do not."""
+    built = build_home(tmp_path)
+    del built["store"]["docs"][J2]["pr_review"]
+    head, base = built["heads"][J2], built["base"]
+    fields = "number,state,headRefOid,baseRefOid,baseRefName"
+    api = f"api repos/{F.GH_REPO}/actions/runs"
+    answers, runs = {}, []
+    for pr in (40, 41):
+        answers[f"pr view {pr} --repo {F.GH_REPO} --json {fields}"] = json.dumps(dict(
+            number=pr, state="OPEN", headRefOid=head, baseRefOid=base, baseRefName=F.BASE_BRANCH))
+        run = pr + 100
+        success = dict(status="completed", conclusion="success", head_sha=head, run_attempt=1)
+        runs.append(dict(success, id=run, event="pull_request", path=f"{F.CI_WORKFLOW}@refs/pull/{pr}/merge"))
+        job = dict(success, run_id=run, name=f"checks for {pr}")
+        answers[f"{api}/{run}/jobs?per_page=100"] = json.dumps(dict(total_count=1, jobs=[job]))
+    answers[f"{api}?head_sha={head}&event=pull_request&per_page=50"] = json.dumps(
+        dict(total_count=2, workflow_runs=runs))
+    (built["home"] / "gh.json").write_text(json.dumps(answers))
+
+    def context(pr, *, blocked=False):
+        args = ["--repo", "nous", "review-blocked" if blocked else "review-context", str(pr), head, base]
+        out = drive(tmp_path, built, [*args, "runner"] if blocked else ["--read-only", *args])
+        assert out["code"] == 0, out["stderr"]
+        assert out["calls"] == [] and out["docs"] == built["store"]["docs"]
+        return json.loads(out["stdout"])
+
+    assert context(40)["passed"] == ["checks for 40"]
+    delay = context(40, blocked=True)
+    assert delay["reason"] == "runner" and delay["retry_after"] > time.time()
+    assert context(40) == delay
+    other = context(41)
+    assert other["retry_after"] is None and other["passed"] == ["checks for 41"]
+
+
 def test_read_only_outputs_are_the_reads(ro_home):
     """The commands still answer: the reads (Linear, gh, git) are allowed."""
     tmp, built = ro_home

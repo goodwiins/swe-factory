@@ -7754,6 +7754,27 @@ def test_review_ci_tracks_only_current_success_and_backs_off(jobs, monkeypatch, 
     assert not capsys.readouterr().out
 
 
+@pytest.mark.parametrize("exit_code,status", [(28, "200"), (0, "503")])
+def test_unconfirmed_upload_stops_after_one_attempt(jobs, monkeypatch, capsys, exit_code, status):
+    make_job(jobs, "j", phase="pr-open")
+    before = F.STORE.get("j")
+    sheet = jobs / "j" / "screenshots" / "sheets" / "sheet-01.png"
+    sheet.parent.mkdir(parents=True)
+    png(sheet, 4, 4, (0, 0, 0))
+    calls = []
+
+    def transport(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, exit_code, status, "failed " + UPLOAD_URL)
+
+    monkeypatch.setattr(F.subprocess, "run", transport)
+    assert call(F.dispatch, ["put-upload", str(sheet), upload_spec()]) == 1
+    output = capsys.readouterr()
+    assert len(calls) == 1 and calls[0][-1] == UPLOAD_URL
+    assert not output.out and "Upload unconfirmed" in output.err and "X-Goog-Signature" not in output.err
+    assert F.STORE.get("j") == before and not F.STORE.comments("GOO-1")
+
+
 def test_regional_upload_long_inline_json_and_stale_retry(jobs, monkeypatch, capsys):
     make_job(jobs, "j")
     sheet = jobs / "j" / "screenshots" / "sheets" / "sheet-01.png"
