@@ -80,14 +80,10 @@ Earlier v1 grants cannot be used.
 
 ## Authenticating a shadow request (GOO-1155)
 
-After [installation and independent review](owner-signer-install.md), the
-console owner can use a separate trusted terminal and a synthetic request.
-Do not grant an agent permission to run either installed tool as another
-account. Do not enable passwordless sudo. No Factory client calls this code.
-
-```sh
-/usr/bin/sudo -k /usr/bin/python3 -IS /private/var/db/swe-factory-owner/owner-grant.py issue < synthetic.json
-```
+Use the [owner-only synthetic check](owner-signer-install.md#owner-only-synthetic-check)
+after installation and independent review. Do not grant an agent permission
+to run either installed tool as another account. Do not enable passwordless
+sudo. No Factory client calls this code.
 
 The root launcher displays the canonical request and its SHA-256 on the
 controlling terminal. Check the repository, job, command, issue, revision,

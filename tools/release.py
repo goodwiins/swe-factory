@@ -6,11 +6,14 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from urllib.parse import quote
 
 LOCK = "payload.lock.json"
 MANIFESTS = (".claude-plugin/plugin.json", ".codex-plugin/plugin.json")
 BASE = "tools/release-base"
 REPO = "goodwiins/swe-factory"
+TRAVIS_APP = 67
+BRANCH_CHECK = "Travis CI - Branch"
 
 
 def git(*args, **kwargs):
@@ -86,20 +89,34 @@ def github(path):
     return json.loads(subprocess.check_output(["gh", "api", f"repos/{REPO}/{path}"]))
 
 
+def verify_travis(source, run_id):
+    # An event can be delayed or rerun. Re-read the latest branch check,
+    # not the PR build or a similarly named check from another app.
+    checks = github(f"commits/{source}/check-runs?check_name={quote(BRANCH_CHECK)}"
+                    f"&app_id={TRAVIS_APP}&filter=latest")
+    require(checks["total_count"] == 1, "Expected exactly one current Travis branch check.")
+    run, = checks["check_runs"]
+    require(run["app"]["id"] == TRAVIS_APP and run["name"] == BRANCH_CHECK and run["id"] == run_id
+            and run["head_sha"] == source and run["status"] == "completed"
+            and run["conclusion"] == "success", "Expected the latest green Travis branch run.")
+    build = run["external_id"]
+    require(isinstance(build, str) and re.fullmatch("[1-9][0-9]*", build)
+            and run["details_url"] == f"https://app.travis-ci.com/github/{REPO}/builds/{build}",
+            "Expected a Travis build for this repository.")
+    suite_id = run["check_suite"]["id"]
+    suite = github(f"check-suites/{suite_id}")
+    require(suite["id"] == suite_id and suite["repository"]["full_name"] == REPO
+            and suite["head_branch"] == "main" and suite["head_sha"] == source
+            and suite["app"]["id"] == TRAVIS_APP and suite["status"] == "completed"
+            and suite["conclusion"] == "success", "Expected a successful Travis suite for this main commit.")
+
+
 def publish(source, candidate, run_id):
     require(git("rev-parse", "HEAD") == candidate and git("rev-parse", "HEAD^") == source,
             "Checkout differs from the tested candidate.")
     version = json.loads(git("show", f"HEAD:{LOCK}"))["version"]
     tag = f"refs/tags/v{version}"
-    checks = github(f"commits/{source}/check-runs?check_name=linux&app_id=18001&filter=latest")
-    require(checks["total_count"] == 1, "Expected exactly one current CircleCI check.")
-    run, = checks["check_runs"]
-    require(run["app"]["id"] == 18001 and run["name"] == "linux" and run["id"] == run_id
-            and run["head_sha"] == source and run["status"] == "completed"
-            and run["conclusion"] == "success", "Expected the latest green CircleCI linux run.")
-    suite = github(f"check-suites/{run['check_suite']['id']}")
-    require(suite["head_branch"] == "main" and suite["head_sha"] == source and
-            suite["app"]["id"] == 18001, "Check suite must be for this main commit.")
+    verify_travis(source, run_id)
     refs = git("ls-remote", "--refs", "origin", "refs/heads/main", "refs/heads/release", tag)
     remote = {name: sha for sha, name in (line.split() for line in refs.splitlines())}
     require(remote["refs/heads/main"] == source, "main advanced during validation.")
