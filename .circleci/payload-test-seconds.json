@@ -32,8 +32,8 @@
   "test_verify_r31.py": 256,
   "test_verify_s1.py": 13,
   "test_verify_s2.py": 406,
-  "test_verify_s3.py": 150,
-  "test_verify_s4.py": 700,
-  "test_verify_s5.py": 130,
-  "test_verify_vfix.py": 150
+  "test_verify_s3.py": 407,
+  "test_verify_s4.py": 312,
+  "test_verify_s5.py": 182,
+  "test_verify_vfix.py": 20
 }
