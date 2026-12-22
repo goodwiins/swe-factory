@@ -1738,6 +1738,45 @@ def test_outside_review_is_local_and_never_becomes_merge_evidence(jobs, monkeypa
     assert call(F.cmd_evidence, "28") == 1
 
 
+@pytest.mark.parametrize("failure", ["short", "error"])
+def test_outside_review_retries_after_incomplete_write(jobs, monkeypatch, failure):
+    import io
+    import sys
+
+    head = "a" * 40
+    review = f"VERDICT: PASS\nHEAD: {head}\n\nFindings.\n".encode()
+    monkeypatch.setattr(F, "_outside_head", lambda pr: head)
+    archive = F.REVIEW_DIR / "outside" / F.CTX.GH_REPO.lower() / "28" / head
+
+    def record():
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(review)))
+        return call(F.dispatch, ["pr-review", "--outside", "28"])
+
+    fdopen = os.fdopen
+
+    def interrupt(fd, mode, *args, **kwargs):
+        stream = fdopen(fd, mode, *args, **kwargs)
+        if mode == "wb":
+            write = stream.write
+
+            def partial(data):
+                n = write(data[:7])
+                if failure == "error":
+                    raise OSError("disk full")
+                return n
+
+            stream.write = partial
+        return stream
+
+    with monkeypatch.context() as broken:
+        broken.setattr(os, "fdopen", interrupt)
+        assert record() == 2
+    assert not list(archive.iterdir())
+    assert record() == 0 and record() == 0
+    saved, = archive.iterdir()
+    assert saved.read_bytes() == review and saved.stat().st_nlink == 1
+
+
 def test_outside_review_rejects_invalid_input_and_links(jobs, monkeypatch, tmp_path):
     import io
     import sys

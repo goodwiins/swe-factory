@@ -172,7 +172,7 @@
     {
       "src": "payload/factory/bin/helper/ci.py",
       "dst": ".claude/factory/bin/helper/ci.py",
-      "sha256": "63a545b678c3a16f3e81c57507e07606e3458d4f0f1a6d356002e881de406003",
+      "sha256": "eb741f70ec6e10cd42efa55cb0a3d827e6480de16b54202122abefd360a14f2f",
       "mode": 420
     },
     {

@@ -1123,6 +1123,27 @@ def _outside_review_head(raw: bytes) -> str | None:
     return None
 
 
+def _save_outside_review(fd: int, name: str, raw: bytes) -> None:
+    """Publish only a complete review, without replacing a concurrent writer."""
+    if _artifact_raw(fd, name, complete=True) == raw:
+        return
+    tmp = f".review-{os.urandom(16).hex()}.tmp"
+    out = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+    try:
+        with os.fdopen(out, "wb") as f:
+            if f.write(raw) != len(raw):
+                raise OSError("short review write")
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.link(tmp, name, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+        except FileExistsError:
+            if _artifact_raw(fd, name, complete=True) != raw:
+                die("outside review archive entry is unreadable or changed")
+    finally:
+        os.unlink(tmp, dir_fd=fd)
+
+
 def cmd_outside_review(pr: str) -> None:
     """Archive stdin for an outside PR. No writer authentication or evidence credit."""
     if not re.fullmatch("[1-9][0-9]*", pr) or sys.stdin.isatty():
@@ -1144,14 +1165,7 @@ def cmd_outside_review(pr: str) -> None:
     try:
         fd = _dir_chain(FACTORY, parts, create=True)
         try:
-            try:
-                out = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=fd)
-            except FileExistsError:
-                if _artifact_raw(fd, name, complete=True) != raw:
-                    die("outside review archive entry is unreadable or changed")
-            else:
-                with os.fdopen(out, "wb") as f:
-                    f.write(raw)
+            _save_outside_review(fd, name, raw)
         finally:
             os.close(fd)
     except OSError:
