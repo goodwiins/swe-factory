@@ -86,8 +86,10 @@ The writer permits only one new use and a one-round increase in the cap.
 It checks the prior uses and reconstructs the new finding count, sites and
 signatures from the current reviews. It rechecks the signed predecessor,
 spec, candidate files, local and PR heads, decision and review bytes after
-signing. With a current checkpoint, retrying the same confirmed spend
-reports the remaining budget without another write.
+signing. A fresh spend also binds the previous round's cross-model review
+or its absence. The native command checks that review for a repeated head.
+With a current checkpoint, retrying the same confirmed spend reports the
+remaining budget without another write or another previous-head check.
 
 The comparison excludes session lease changes, jobs without a pushed PR,
 answering or reopening a job, and treating Linear replies as approvals.

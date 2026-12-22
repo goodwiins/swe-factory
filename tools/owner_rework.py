@@ -7,6 +7,23 @@ import threading
 from owner_consumer import Assignment, _SignedStore, _read_state, canonical, digest
 
 
+def _previous_review(engine, job_fd, rnd):
+    """Pin the optional cross-model review that cap_repair checks before a fresh spend."""
+    name = "review-xmodel.md"
+    try:
+        folder = engine._artifact_round_fd(job_fd, f"round-{rnd - 1}")
+        try:
+            size = os.stat(name, dir_fd=folder, follow_symlinks=False).st_size
+            raw = engine._artifact_raw(folder, name)
+        finally:
+            os.close(folder)
+    except FileNotFoundError:
+        return None
+    if raw is None or len(raw) != size:
+        raise ValueError("incomplete previous cross-model review")
+    return digest(raw)
+
+
 @dataclass(frozen=True)
 class Rework:
     target: Assignment
@@ -83,8 +100,11 @@ class ReworkComparison:
         if (not isinstance(lenses, list) or not isinstance(recorded, dict)
                 or any(not isinstance(recorded.get(lens), dict) for lens in lenses)):
             raise ValueError("missing signed repair reviews")
+        cap = doc.get("max_rounds") or engine.MAX_ROUNDS
         fd = engine._artifact_job_fd(job)
         try:
+            # A confirmed retry returns before the native previous-head check.
+            previous = _previous_review(engine, fd, rnd) if cap == rnd else None
             evidence = [engine._artifact_raw(fd, "decision.md")]
             folder = engine._artifact_round_fd(fd, f"round-{rnd}")
             try:
@@ -107,14 +127,13 @@ class ReworkComparison:
             signatures.add(digest((finding["file"] + "\n" + " ".join(headline.casefold().split())).encode()))
         use = dict(round=rnd, head=head, base=doc["base_sha"], findings=len(engine.dedupe_findings(found)),
                    signatures=sorted(signatures), sites=sorted({f"{f['file']}:{f['line']}" for f in found}))
-        cap = doc.get("max_rounds") or engine.MAX_ROUNDS
         retry = bool(uses and cap == rnd + 1 and {k: v for k, v in uses[-1].items() if k != "at"} == use)
         earlier = [old["round"] for old in (uses[:-1] if retry else uses)]
         if (not retry and (cap != rnd or len(uses) >= plan.rounds)
                 or earlier != sorted(set(earlier)) or any(not 0 < n < rnd for n in earlier)):
             raise ValueError("exhausted repair budget or inconsistent prior rounds")
         return {"argv": ["cap", job, str(rnd), "--repair"], "round": rnd, "use": use, "retry": retry,
-                "files": files, "evidence": [digest(raw) for raw in evidence]}
+                "files": files, "evidence": [digest(raw) for raw in evidence], "previous_xmodel": previous}
 
     def _reconstruct(self, journal, writer, rnd=None):
         target, state = journal.current()

@@ -33,7 +33,11 @@ def prepare_spend(jobs, monkeypatch, case):
                  signatures=["f" * 64], sites=["tests/example.py:2"])
     grant = dict(source="owner-terminal", host=F.host(), at=F.stamp(), spec_sha=digest(REPAIR_SPEC),
                  rounds=1 if case == "exhausted" else 2, uses=[prior])
-    if case == "invalidated":
+    if case == "previous":
+        previous = folder / "round-2/review-xmodel.md"
+        previous.parent.mkdir()
+        previous.write_text(f"VERDICT: PASS\nHEAD: {prior['head']}\nBASE: {prior['base']}\n")
+    elif case == "invalidated":
         grant["invalidated_at"] = F.stamp()
     elif case == "same-round":
         prior["round"] = doc["round"]
@@ -77,7 +81,8 @@ class Reader:
 @pytest.fixture
 def prepare(esc, jobs, signer, monkeypatch, request):
     prompts(monkeypatch)
-    if getattr(request, "param", None) in ("spend", "invalidated", "exhausted", "same-round", "leased"):
+    if getattr(request, "param", None) in (
+            "spend", "previous", "invalidated", "exhausted", "same-round", "leased"):
         prepare_spend(jobs, monkeypatch, request.param)
         esc.events.clear()
     if getattr(request, "param", None) == "security":
@@ -548,8 +553,8 @@ def spend_consumer(prepare, monkeypatch, rounds=2):
     return consumer
 
 
-@pytest.mark.parametrize("prepare", ["spend"], indirect=True)
-def test_repair_spend_and_retry_use_one_round(prepare, esc, signer, monkeypatch, capsys):
+@pytest.mark.parametrize("prepare", ["spend", "previous"], indirect=True)
+def test_repair_spend_and_retry_use_one_round(prepare, jobs, esc, signer, monkeypatch, capsys):
     consumer = spend_consumer(prepare, monkeypatch)
     asked = prompts(monkeypatch)
     before = esc.get("j")
@@ -566,6 +571,10 @@ def test_repair_spend_and_retry_use_one_round(prepare, esc, signer, monkeypatch,
     assert after["rev"] == before["rev"] + 1
     with pytest.raises(ValueError, match="stale"):
         consumer.spend(3)
+    # Native cap returns a confirmed result before checking the prior head again.
+    previous = jobs / "j/round-2/review-xmodel.md"
+    previous.parent.mkdir(exist_ok=True)
+    previous.write_bytes((jobs / "j/round-3/review-xmodel.md").read_bytes())
     retry = spend_consumer(prepare, monkeypatch)
     assert call(retry.spend, 3) == 0
     assert json.loads(capsys.readouterr().out) == reply
@@ -652,6 +661,34 @@ def test_repair_spend_rechecks_after_signing(prepare, jobs, esc, monkeypatch, fa
     with pytest.raises(ValueError):
         consumer.spend(3)
     assert F.STORE is esc and consumer.checkpoints.load() == consumer.plan.target and not esc.events
+
+
+@pytest.mark.parametrize("prepare,change", [
+    ("spend", "appears"), ("previous", "changed"), ("previous", "removed"),
+], indirect=["prepare"])
+def test_repair_spend_rechecks_previous_xmodel(prepare, jobs, esc, monkeypatch, change, capsys):
+    consumer = spend_consumer(prepare, monkeypatch)
+    previous = jobs / "j/round-2/review-xmodel.md"
+    sign = consumer.sign_state
+
+    def drift(message):
+        if change == "appears":
+            previous.parent.mkdir()
+            previous.write_bytes((jobs / "j/round-3/review-xmodel.md").read_bytes())
+        elif change == "changed":
+            previous.write_bytes(previous.read_bytes() + b"Late notes.\n")
+        else:
+            previous.unlink()
+        return sign(message)
+
+    consumer.sign_state = drift
+    with pytest.raises(ValueError, match="repair changed before publication"):
+        consumer.spend(3)
+    if change == "appears":
+        # With those bytes in place before dispatch, native cap refuses the repeated head.
+        assert call(consumer.spend, 3) == 1
+        assert "already went back for a repair" in capsys.readouterr().out
+    assert not esc.events and consumer.checkpoints.load() == consumer.plan.target
 
 
 @pytest.mark.parametrize("prepare", ["spend"], indirect=True)
