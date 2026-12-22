@@ -1107,6 +1107,7 @@ def cmd_wake(job: str) -> None:
             die(f"no room to drive {job} now: {why}", 3)
         # The lease before the worktree is touched: with the lease store on,
         # a refused take (exit 3 or 5) changes nothing here either.
+        check_saved_answers(d)
         take_lease(d, acquire=True)
         timing_event("eligible", d, admitted_from=d.get("lease_generation", 0))
         ensure_worktree(d)
@@ -2472,6 +2473,8 @@ def cmd_diffbase(job: str, option: str = "") -> None:
     `verdicts` (the reviews' BASE line), xreview and the push gate agree.
     Exit 5: the fetch failed; run again later."""
     d = load(job)
+    if option == "--with-head":
+        check_saved_answers(d)
     wt = job_worktree(d)
     git("fetch", "-q", "origin", d["base"].split("/", 1)[-1], cwd=wt, net=True)
     # Resolve both refs once for the combined response. Never store the

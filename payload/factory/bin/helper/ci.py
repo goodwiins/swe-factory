@@ -799,7 +799,12 @@ def cmd_evidence(pr: str) -> tuple[dict, str]:
     first = (job.get("decision") or {}).get("verdict") or ""
     if first != "APPROVE":
         print(f"EVIDENCE: NONE decision is {first or 'missing'}, needs the human"); sys.exit(1)
-    why = provisional_problem(job)
+    why = saved_answer_problem(job) if job.get("home") in (None, host()) else None
+    recorded = any("answer_sha" in row or row.get("note") == f"answers-{k}.md" or row.get("answered")
+                   for k, row in enumerate(job.get("reopens") or [], 1))
+    if recorded and job["decision"].get("answers_sha") != saved_answer_set(job):
+        why = why or "the home Mac has not verified the saved owner answers for this approval"
+    why = why or provisional_problem(job)
     if why:
         print(f"EVIDENCE: NONE {why}"); sys.exit(1)
     res = gh_pr("pr", "view", pr, "--repo", CTX.GH_REPO, "--json", "headRefOid,headRefName,files")

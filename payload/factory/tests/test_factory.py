@@ -2411,6 +2411,52 @@ def recording_run(seen):
     return run
 
 
+def test_saved_answer_checked_at_approval_push_and_evidence(jobs, tmp_path, monkeypatch):
+    """A terminal decision stays bound across preflight and a read on another Mac."""
+    h = "a" * 40
+    make_job(jobs, "j", phase="escalated", kind="SENSITIVE", round=1,
+             lenses_round={"1": ["code", "security"]})
+    folder = jobs / "j"
+    note = tmp_path / "owner.md"
+    note.write_text("Keep the current checks.")
+    saved = folder / "answers-1.md"
+    as_owner(monkeypatch)
+    assert call(F.cmd_reopen, "j", ["--to", "approve", "--note", str(note)]) == 0
+    assert call(F.cmd_claim, "j") == 0
+    (folder / "decision.md").write_text(f"APPROVE\nHEAD: {h}\n")
+    (folder / "round-1").mkdir()
+    for lens in ("code", "security"):
+        (folder / "round-1" / f"review-{lens}.md").write_text(f"VERDICT: PASS\nHEAD: {h}\nBASE: b\n")
+    pushed = []
+    with monkeypatch.context() as m:
+        m.setattr(F, "head", lambda d: h)
+        m.setattr(F, "changed_files", lambda d: ["backend/x.py"])
+        m.setattr(F, "remote_head", lambda d: None)
+        m.setattr(F, "cmd_preflight", lambda *a, **kw: saved.write_text("Changed during preflight"))
+        m.setattr(F.subprocess, "run", recording_run(pushed))
+        assert call(F.cmd_push, "j") == 1 and not pushed
+        assert saved.read_text() == "Changed during preflight"
+        before = F.load("j")
+        assert call(F.cmd_diffbase, "j", "--with-head") == 1
+        assert call(F.cmd_push, "j") == 1 and not pushed
+        assert F.load("j") == before
+        saved.write_bytes(note.read_bytes())
+        m.setattr(F, "cmd_preflight", lambda *a, **kw: None)
+        assert call(F.cmd_push, "j") == 0 and len(pushed) == 1
+
+    F.STORE.docs["j"].update(phase="pr-open", pr=7, pr_review=h)
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(
+        a, 0, json.dumps({"headRefOid": h, "headRefName": "factory/j"}), ""))
+    assert call(F.cmd_evidence, "7") == 0
+    with monkeypatch.context() as m:
+        as_host(m, tmp_path, "other")
+        assert call(F.cmd_evidence, "7") == 0
+        m.setitem(F.STORE.docs["j"]["reopens"][0], "answer_sha", "f" * 64)
+        assert call(F.cmd_evidence, "7") == 1
+    saved.unlink()
+    assert call(F.cmd_evidence, "7") == 1
+
+
 def test_push_needs_approval_on_head_and_untouched_branch(jobs, monkeypatch):
     h = "c" * 40
     make_job(jobs, "j", phase="approve", round=1, lenses_round={"1": ["code", "security"]})
@@ -5048,6 +5094,11 @@ def test_owner_answers_sent_as_rework_reach_the_approver(jobs, tmp_path):
     ci.write_text("CI failed")
     assert call(F.cmd_reopen, "j", ["--to", "build", "--note", str(ci)]) == 0
     assert not (jobs / "j" / "answers-2.md").exists()  # a CI note is no answer
+    # Even a much later approval still reads the first answer.
+    (jobs / "j" / "answers-1.md").write_text("Edited after rework")
+    before = F.load("j")
+    assert call(F.cmd_set, "j", ["phase=approve"]) == 1
+    assert F.load("j") == before
 
 
 def test_owner_waiver_stands_over_a_changes_review(jobs, monkeypatch, capsys):

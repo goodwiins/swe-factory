@@ -169,7 +169,9 @@ starting work that requires them.
 3. Wait for the reviewers, record the actual role model IDs, and run
    `F verdicts`. Follow the shared cap, rework and canary rules. Use a fresh
    independent approver after a passing round. Get a fresh pair first with
-   `F diffbase <id> --with-head`. Preserve every recorded hold.
+   `F diffbase <id> --with-head`. Preserve every recorded hold. If claim or
+   diffbase cannot verify a saved owner answer, stop and report the refusal
+   before resuming or dispatching an approver.
 4. Use the shared preflight, push and draft-PR procedure. All branch publication
    and PR text go through the Factory helper. Discover the connected Linear
    tools for each required read or write and verify the result. On an
