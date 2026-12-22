@@ -17,8 +17,8 @@ from owner_consumer import STATE_NAMESPACE
     "valid", "unsigned", "edited", "wrong-namespace", "stale", "other-write", "job", "url",
     "issue", "issue-id", "identifier", "team", "project", "attachment", "duplicate", "partial",
     "missing-page", "missing-url", "missing-project", "repo", "wrong-key", "newer", "rollback",
-    "unsafe-trust", "same-reader", "unsigned-writer", "wrong-writer-signature", "writer-attachment",
-    "writer-issue", *F.LOCAL_FIELDS,
+    "unsafe-trust", "group-writable-trust", "same-reader", "unsigned-writer", "wrong-writer-signature",
+    "writer-attachment", "writer-issue", *F.LOCAL_FIELDS,
 ])
 def test_shared_state_before_resolve(change, prepare, signer, esc, jobs):
     consumer = prepare()
@@ -73,6 +73,8 @@ def test_shared_state_before_resolve(change, prepare, signer, esc, jobs):
         del page["pageInfo"]
     elif change == "unsafe-trust":
         signer.ALLOWED.chmod(0o666)
+    elif change == "group-writable-trust":
+        signer.ALLOWED.chmod(0o664)
     elif change == "same-reader":
         consumer.reader = F.STORE
     elif change == "writer-attachment":
