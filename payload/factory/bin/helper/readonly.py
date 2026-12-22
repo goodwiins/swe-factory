@@ -249,6 +249,13 @@ def ro_command_problem(argv, env: dict | None = None) -> str | None:
         return "an empty command"
     if tuple(argv) == CODEX_WRITER_VERIFY:  # verify the fixed Codex executable for admission
         return None
+    # chat-ready reads the signature of each process above it, by pid
+    # (signature() in bin/factory-owner-chat). Only its two forms: codesign
+    # also signs files, strips signatures and extracts certificates.
+    if argv[0] == "/usr/bin/codesign" and re.fullmatch(r"[0-9]+", argv[-1]) and (
+            argv[1:-1] == ["-dv"]
+            or (len(argv) == 4 and argv[1] == "-v" and argv[2].startswith("-R=anchor apple "))):
+        return None
     name = os.path.basename(argv[0])
     if name == "git":
         return ro_git_problem(argv[1:], env)
