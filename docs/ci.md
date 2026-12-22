@@ -106,5 +106,9 @@ to the CI config, path policy and checker need owner review because the PR
 supplies the code that produces and checks the evidence.
 
 Travis runs verification only. Keep the release workflow template inactive.
-Its publisher still expects a CircleCI check on `main`. Follow the current
+After [client migration](../README.md#moving-releases-out-of-prs), the
+template accepts only a successful `Travis CI - Branch` check from the
+Travis app (ID 67) on the current `main` commit. The publisher checks the
+latest run, build URL and suite again before updating either ref. A PR
+check cannot publish. Until activation, follow the
 [manual release process](../README.md#releasing).
