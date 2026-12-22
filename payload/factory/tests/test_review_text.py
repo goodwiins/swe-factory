@@ -77,6 +77,9 @@ def test_a_refused_lint_call_may_rest_on_the_commit_gate(name):
     assert "`commit_gate.head` equals your `Head:`" in rule
     assert "`commit_gate.sha256`" in rule and "commit-gate.md" in rule
     assert "`LINT: CLEAN`" in rule and "`Exit: 0`" in rule
+    # a lanes profile prints LINT: CLEAN with no linter run
+    assert "names that tool for every changed file" in rule
+    assert "`- ruff, black, isort: <path>`" in rule and "`LINT: CLEAN` alone is no proof" in rule
     assert "Never use it for a test" in rule
     assert "never try another way to run the refused command" in rule
 

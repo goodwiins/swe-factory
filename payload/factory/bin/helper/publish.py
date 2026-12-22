@@ -967,8 +967,11 @@ def merge_own_paths(wt: Path, merging: str, seen: list[str], mine: set[str]) -> 
     return sorted({p for p in seen if p in mine or p in branch} | (mine - branch))
 
 
-def check_commit_tests(job: str, wt: Path) -> str:
-    """Run related tests with the worktree matching the index."""
+def check_commit_tests(job: str, wt: Path) -> tuple[str, bytes]:
+    """Run related tests with the worktree matching the index: the tested
+    tree, and the report of that run. The report is b"" when the file no
+    longer holds what the run wrote: another run of the job can replace it
+    once the check releases its lock."""
     def snapshot() -> tuple[str, str, str]:
         status = _git_run(["-c", "core.fsmonitor=false", "status", "--porcelain", "-z",
                            "--untracked-files=all", "--no-renames", "--ignore-submodules=none"],
@@ -984,14 +987,25 @@ def check_commit_tests(job: str, wt: Path) -> str:
     try:
         result = subprocess.run(
             [sys.executable, "-I", str(BIN / "factory-related-tests"), "--check-staged", job],
-            cwd=wt, env={**publication_env(), "FACTORY_HOME": str(FACTORY)})
+            cwd=wt, env={**publication_env(), "FACTORY_HOME": str(FACTORY)},
+            stdout=subprocess.PIPE, encoding="utf-8", errors="replace")
     except OSError as err:
         refuse("COMMIT", [f"could not start related tests: {err.strerror or err}"])
+    said = result.stdout or ""
+    print(said, end="", flush=True)
     if result.returncode:
         refuse("COMMIT", [f"related tests failed (exit {result.returncode}); see related-tests.md"])
     if snapshot() != before:
         refuse("COMMIT", ["the worktree or index changed during related tests; review the changes and retry"])
-    return before[0]
+    try:
+        report = (JOBS / job / "related-tests.md").read_bytes()
+    except OSError:
+        report = b""
+    if f"Report-SHA256: {hashlib.sha256(report).hexdigest()}" not in said.splitlines():
+        print("factory: related-tests.md is not the report of this check; not kept for reviewers",
+              file=sys.stderr)
+        report = b""
+    return before[0], report
 
 
 def save_commit_gate(d: dict, report: bytes) -> None:
@@ -1188,11 +1202,7 @@ def cmd_commit(job: str, argv: list[str]) -> None:
         print("COMMIT: REFUSED\n- gitleaks found a secret in the staged changes")
         sys.exit(1)
     spec_sha = rework_spec(job)[0] if draft_recovery_enabled(d) else None
-    tested_tree = check_commit_tests(job, wt)
-    try:
-        report = (JOBS / job / "related-tests.md").read_bytes()
-    except OSError:
-        report = b""
+    tested_tree, report = check_commit_tests(job, wt)
     git("commit", "--quiet", "-m", msg, cwd=wt)
     if git("status", "--porcelain", cwd=wt):
         die("worktree not clean after commit")

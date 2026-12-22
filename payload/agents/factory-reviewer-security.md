@@ -132,8 +132,11 @@ refused check counts as passed when all of these hold:
 - `commit_gate.head` equals your `Head:`, and `commit_gate.sha256` equals the
   hash you got.
 - For ruff, black, isort or eslint on changed files, line 2 of that report
-  is `LINT: CLEAN`. For a doc-snippet check, the report lists the same
-  command on the same files with `Exit: 0`.
+  is `LINT: CLEAN`, and its `## lint` section names that tool for every
+  changed file the refused command covers, as in `- ruff, black, isort: <path>`.
+  `LINT: CLEAN` alone is no proof: the gate also prints it for a repo where it
+  runs no linter. For a doc-snippet check, the report lists the same command
+  on the same files with `Exit: 0`.
 
 Then record it under Notes as `<command>: refused here, passed in the commit
 gate on this head`, and do not make it a finding. Never use it for a test, a
