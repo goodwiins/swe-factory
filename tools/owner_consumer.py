@@ -1,5 +1,5 @@
 """Inactive consumer for one isolated, trusted Factory dispatcher. No CLI or installation."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import os
@@ -54,12 +54,48 @@ class Assignment:
                 "team": {"id": self.team}, "project": {"id": self.project}}
 
 
+def _shared_doc(engine, target, node, prefix):
+    doc = engine.LinearStore._doc(node, prefix)
+    if (not doc or doc != node["metadata"] or doc["id"] != target.job
+            or engine.job_repo(doc) != target.repo or doc.get("linear") != target.identifier
+            or type(doc.get("rev")) is not int or doc["rev"] != target.revision
+            or doc.get("write_token") != target.write_token):
+        raise ValueError("stale or misbound shared state")
+    return doc
+
+
+def _message(target, doc):
+    return canonical([{"id": target.attachment, "url": target.url, "metadata": doc}, target.relation()])
+
+
+def _verify(message, signature, allowed_signers):
+    if not isinstance(signature, str) or not 0 < len(signature) <= 8192:
+        raise ValueError("invalid shared signature")
+    trust = Path(allowed_signers).lstat()
+    if (not stat.S_ISREG(trust.st_mode) or trust.st_nlink != 1 or trust.st_mode & 0o022
+            or trust.st_uid not in (0, os.geteuid())):
+        raise ValueError("unsafe shared state trust file")
+    with tempfile.NamedTemporaryFile() as temp:
+        temp.write(signature.encode("ascii"))
+        temp.flush()
+        result = subprocess.run(
+            ["/usr/bin/ssh-keygen", "-Y", "verify", "-n", STATE_NAMESPACE, "-I", "owner",
+             "-f", allowed_signers, "-s", temp.name], input=message,
+            capture_output=True, timeout=10, env={})
+    if result.returncode:
+        raise ValueError("invalid shared signature")
+
+
 def read_state(engine, target, reader, allowed_signers):
     """Read independently, without caching or accepting an expected document from the caller."""
+    return _read_state(engine, target, reader, allowed_signers, engine.STORE)
+
+
+def _read_state(engine, target, reader, allowed_signers, writer):
     profile = engine.profile_values(target.repo)
     prefix = profile["JOB_URL"]
     if (target.url != prefix + target.job or target.github != profile["GH_REPO"]
-            or reader is engine.STORE):
+            or reader is engine.STORE or reader is writer):
         raise ValueError("wrong job URL or missing independent reader")
     page = reader.gql(LOOKUP, {"u": target.url}).get("attachmentsForURL")
     nodes = engine.LinearStore._attachments(page)
@@ -71,33 +107,10 @@ def read_state(engine, target, reader, allowed_signers):
     if (node["id"] != target.attachment or node.get("url") != target.url
             or relation != target.relation()):
         raise ValueError("attachment or issue mismatch")
-    doc = engine.LinearStore._doc(node, prefix)
-    if (not doc or doc != node["metadata"] or doc["id"] != target.job
-            or engine.job_repo(doc) != target.repo or doc.get("linear") != target.identifier
-            or type(doc.get("rev")) is not int or doc["rev"] != target.revision
-            or doc.get("write_token") != target.write_token):
-        raise ValueError("stale or misbound shared state")
+    doc = _shared_doc(engine, target, node, prefix)
     signature = doc.pop("shadow_signature", None)
-    if not isinstance(signature, str) or not 0 < len(signature) <= 8192:
-        raise ValueError("invalid shared signature")
-    signed = {"id": node["id"], "url": node["url"], "metadata": doc}
-    trust = Path(allowed_signers).lstat()
-    if (not stat.S_ISREG(trust.st_mode) or trust.st_nlink != 1 or trust.st_mode & 0o022
-            or trust.st_uid not in (0, os.geteuid())):
-        raise ValueError("unsafe shared state trust file")
-    with tempfile.NamedTemporaryFile() as temp:
-        temp.write(signature.encode("ascii"))
-        temp.flush()
-        result = subprocess.run(
-            ["/usr/bin/ssh-keygen", "-Y", "verify", "-n", STATE_NAMESPACE, "-I", "owner",
-             "-f", allowed_signers, "-s", temp.name], input=canonical([signed, relation]),
-            capture_output=True, timeout=10, env={})
-    # LinearStore.get retains the signature. Pin the same signed metadata
-    # on both independent reads and in the digest shown for authorization.
+    _verify(_message(target, doc), signature, allowed_signers)
     doc["shadow_signature"] = signature
-    if result.returncode:
-        raise ValueError("invalid shared signature")
-    writer = engine.STORE
     if (canonical(doc) != canonical(writer.get(target.job, linear=target.identifier))
             or writer._ids.get(target.job) != target.attachment
             or writer.issue_id(target.identifier) != target.issue):
@@ -140,15 +153,106 @@ class Resolve:
         return lines
 
 
+class _ResolveStore:
+    """A single dispatch's shared-state adapter. Other store operations keep their native checks."""
+
+    def __init__(self, consumer, expected, confirmed):
+        self.consumer = consumer
+        self.store = consumer.engine.STORE
+        self.expected = expected
+        self.current = expected["state_sha256"]
+        self.signature = confirmed["shadow_signature"]
+        self.waivers = {key: canonical("waived:" + expected["head"] if key in consumer.plan.waivers
+                                       else confirmed.get(key))
+                        for key in (*consumer.engine.WAIVABLE, "waived")}
+        self.note_digest = next((line.removeprefix("note sha256 ") for line in expected["details"]
+                                 if line.startswith("note sha256 ")), "")
+        self.cache = consumer.engine.write_local
+
+    def __getattr__(self, name):
+        return getattr(self.store, name)
+
+    def get(self, job, linear=None):
+        target = self.consumer.checkpoint
+        if job != target.job or linear not in (None, target.identifier):
+            raise ValueError("unexpected resolve target")
+        doc = self.store.get(job, linear=target.identifier)
+        if self.store._ids.get(job) != target.attachment or digest(canonical(doc)) != self.current:
+            raise ValueError("unexpected resolve read")
+        return doc
+
+    def write_local(self, data):
+        # save_shared copies back the new revision and token, but leaves
+        # the old signature in the working copy passed to write_local.
+        data["shadow_signature"] = self.signature
+        shared = {k: v for k, v in data.items() if k not in self.consumer.engine.LOCAL_FIELDS}
+        if digest(canonical(shared)) != self.current:
+            raise ValueError("unconfirmed cache contents")
+        self.cache(data)
+
+    def write(self, doc):
+        owner = self.consumer
+        engine, target = owner.engine, owner.checkpoint
+        if (engine._OWNER_GRANT["job"] != target.job or engine.STORE is not self
+                or engine.sys.argv[1:] != self.expected["argv"]
+                or engine.CTX.REPO_NAME != target.repo or engine.CTX.GH_REPO != target.github
+                or engine.CTX.JOB_URL + target.job != target.url):
+            raise ValueError("wrong shared write context")
+        token = doc.get("write_token")
+        if token == target.write_token:
+            raise ValueError("reused shared write token")
+        successor = replace(target, revision=target.revision + 1, write_token=token)
+        candidate = _shared_doc(engine, successor, {"url": target.url, "metadata": doc}, engine.CTX.JOB_URL)
+        # Subsequent native loads include the predecessor's signature.
+        if candidate.pop("shadow_signature", None) != self.signature:
+            raise ValueError("wrong predecessor signature")
+        head = self.expected["head"]
+        record = candidate.get("resolve") or {}
+        if (not isinstance(record, dict) or candidate.get("phase") not in ("escalated", "approve")
+                or candidate.get("pushed_head") != head or record.get("head") != head
+                or record.get("waive") != list(owner.plan.waivers)
+                or record.get("note_sha") != self.note_digest
+                or any(canonical(candidate.get(k)) != value for k, value in self.waivers.items())):
+            raise ValueError("unexpected resolve transition")
+        message = _message(successor, candidate)
+        signature = owner.sign_state(message)
+        _verify(message, signature, owner.allowed_signers)
+        candidate["shadow_signature"] = signature
+        payload = canonical(candidate)
+        # The signer can take time. Pin both copies again just before the update.
+        before = _read_state(engine, target, owner.reader, owner.allowed_signers, self.store)
+        if digest(canonical(before)) != self.current:
+            raise ValueError("changed shared predecessor")
+        try:
+            receipt = owner.update(target, payload)
+        except engine.LinearTransportError as exc:
+            # save_shared may reconcile this exception by token. A missing
+            # receipt must stop the entire dispatch, even if the write landed.
+            raise ValueError("unconfirmed shared update") from exc
+        if (not isinstance(receipt, dict) or set(receipt) != {"success", "attachment"}
+                or receipt.get("success") is not True
+                or receipt.get("attachment") != {"id": target.attachment, "url": target.url}):
+            raise ValueError("wrong shared update receipt")
+        after = _read_state(engine, successor, owner.reader, owner.allowed_signers, self.store)
+        if canonical(after) != payload:
+            raise ValueError("different signed successor")
+        self.current = digest(payload)
+        self.signature = signature
+        owner.checkpoint = successor
+
+
 class ResolveConsumer:
     """All dependencies belong to the trusted process. Only apply's grant crosses into it."""
 
-    def __init__(self, engine, plan, reader, allowed_signers, redeem):
+    def __init__(self, engine, plan, reader, allowed_signers, redeem, *, sign_state, update):
         self.engine = engine
         self.plan = plan
         self.reader = reader
         self.allowed_signers = allowed_signers
         self.redeem = redeem
+        self.sign_state = sign_state
+        self.update = update
+        self.checkpoint = plan.target
 
     def request(self):
         """Build the exact preview for the signer from independently verified inputs."""
@@ -172,10 +276,11 @@ class ResolveConsumer:
         """Keep the native terminal gate and the grant check inside the same dispatch."""
         runtime, target = self.engine, self.plan.target
         if (threading.active_count() != 1 or runtime._OWNER_GRANT["job"] is not None
+                or target != self.checkpoint or not callable(self.sign_state) or not callable(self.update)
                 or runtime.sys.argv[1:] != self.plan.argv() or not runtime.owner_terminal()):
             raise ValueError("expected an isolated owner resolve command")
         expected = self.request()
-        native = runtime.is_owner
+        native, store, cache = runtime.is_owner, runtime.STORE, runtime.write_local
         spent = False
 
         def guarded(doc, *lines):
@@ -200,9 +305,8 @@ class ResolveConsumer:
                 raise ValueError("unexpected redemption result")
             if self.request() != expected:
                 raise ValueError("resolve changed during redemption")
-            # The signature covers the old revision only. The protected
-            # writer must sign and checkpoint the successor before reuse.
-            del doc["shadow_signature"]
+            runtime.STORE = _ResolveStore(self, expected, doc)
+            runtime.write_local = runtime.STORE.write_local
             spent = True
             return True
 
@@ -214,4 +318,4 @@ class ResolveConsumer:
             if not spent:
                 raise ValueError("resolve did not check the grant")
         finally:
-            runtime.is_owner = native
+            runtime.is_owner, runtime.STORE, runtime.write_local = native, store, cache

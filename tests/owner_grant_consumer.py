@@ -11,17 +11,20 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "plugin"))
 sys.path.insert(0, str(Path.cwd()))
-from owner_consumer import Assignment, Resolve, ResolveConsumer, STATE_NAMESPACE  # noqa: E402
+from owner_consumer import Assignment, Resolve, ResolveConsumer, STATE_NAMESPACE, read_state  # noqa: E402
 from test_owner_grant import signer  # noqa: F401
 from test_resolve import F, call, esc, jobs, prompts, snapshot  # noqa: F401
 
 
+def sign_state(signer, message, namespace=STATE_NAMESPACE):
+    return subprocess.check_output(
+        [signer.KEYGEN, "-q", "-Y", "sign", "-n", namespace, "-f", signer.PRIVATE / "owner"],
+        input=message, env={}, timeout=10).decode("ascii")
+
+
 def sign(signer, node, relation, namespace=STATE_NAMESPACE):
     message = json.dumps([node, relation], sort_keys=True, separators=(",", ":"), allow_nan=False)
-    result = subprocess.check_output(
-        [signer.KEYGEN, "-q", "-Y", "sign", "-n", namespace, "-f", signer.PRIVATE / "owner"],
-        input=message.encode("ascii"), env={}, timeout=10)
-    node["metadata"]["shadow_signature"] = result.decode("ascii")
+    node["metadata"]["shadow_signature"] = sign_state(signer, message.encode("ascii"), namespace)
     return {**node, "issue": relation}
 
 
@@ -57,7 +60,20 @@ def prepare(esc, jobs, signer, monkeypatch):
         esc._ids = {"j": target.attachment}
         plan = Resolve(target, waivers, note if with_note else None, explicit_repo)
         monkeypatch.setattr(sys, "argv", ["factory", *plan.argv()])
-        return ResolveConsumer(F, plan, reader, signer.ALLOWED, signer.redeem)
+
+        def update(previous, payload):
+            assert previous.attachment == "attachment-a" and previous.url == F.CTX.JOB_URL + "j"
+            assert previous.relation() == target.relation()
+            assert previous.revision == esc.docs["j"]["rev"]
+            assert previous.write_token == esc.docs["j"]["write_token"]
+            doc = json.loads(payload)
+            assert not set(F.LOCAL_FIELDS).intersection(doc)
+            esc.write(doc)
+            reader.page["nodes"][0]["metadata"] = deepcopy(doc)
+            return {"success": True, "attachment": {"id": previous.attachment, "url": previous.url}}
+
+        return ResolveConsumer(F, plan, reader, signer.ALLOWED, signer.redeem,
+                               sign_state=lambda data: sign_state(signer, data), update=update)
 
     return make
 
@@ -78,7 +94,10 @@ def test_exact_dispatch_and_waivers(prepare, signer, esc, jobs, waivers, with_no
     assert call(consumer.apply, grant) == 0
     assert esc.events == ["waive", "comment", "answers", "reopen", "label"]
     result = esc.get("j")
-    assert result["phase"] == "approve" and "shadow_signature" not in result
+    assert result["phase"] == "approve" and "shadow_signature" in result
+    assert consumer.checkpoint.revision == consumer.plan.target.revision + 3
+    assert read_state(F, consumer.checkpoint, consumer.reader, signer.ALLOWED) == result
+    assert F.read_local("j")["cache"] == result
     for key in waivers:
         assert result[key] == "waived:" + result["pushed_head"]
     if with_note:
@@ -161,8 +180,9 @@ def test_interrupted_operation_needs_a_new_grant_to_resume(prepare, signer, esc,
     assert call(consumer.apply, grant) == 4
     assert esc.events == ["waive"] and F._OWNER_GRANT["job"] is None
     esc.failing.clear()
-    assert "shadow_signature" not in esc.get("j")
-    consumer = prepare()  # A separately confirmed, re-signed checkpoint.
+    assert consumer.checkpoint.revision == consumer.plan.target.revision + 1
+    assert read_state(F, consumer.checkpoint, consumer.reader, signer.ALLOWED) == esc.get("j")
+    consumer.plan = replace(consumer.plan, target=consumer.checkpoint)
     before = snapshot(esc, jobs)
     with pytest.raises(ValueError, match="signature"):
         consumer.apply(grant)

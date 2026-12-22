@@ -14,11 +14,12 @@ publication checks remain in force.
 ```
 
 A trusted process supplies a frozen assignment and resolve plan, its own
-Factory instance, the trusted public key list, an independent reader and a
-one-use redemption function. The assignment pins the repository profile,
-GitHub repository, job, URL, attachment, issue, team, project, revision
-and write token. Only a grant crosses into `apply`. A requester's copy of
-the job or choice of provider cannot supply these dependencies.
+Factory instance, the trusted public key list, an independent reader, a
+one-use redemption function, a state signer and an attachment updater.
+The assignment pins the repository profile, GitHub repository, job, URL,
+attachment, issue, team, project, revision and write token. Only a grant
+crosses into `apply`. A requester's copy of the job or choice of provider
+cannot supply these dependencies.
 
 `request()` constructs the signer preview from the authenticated document,
 exact command, note digest and current dialog binding. `apply()` checks
@@ -28,7 +29,9 @@ and prompt lines with the request. It calls the original terminal and OS
 gate, re-reads authenticated state, redeems the grant and re-reads again
 before the first protected write. A failed or unconfirmed redemption must
 raise. The signer returns `None` only after consuming the pending record.
-The original owner check is restored even after a refusal or interruption.
+After redemption the consumer installs a scoped store adapter for this
+dispatch. It restores the original store, cache writer and owner check
+even after a refusal or interruption.
 
 [The integration cases](../tests/owner_grant_consumer.py) use temporary
 keys, simulated OS authentication and fake providers. They check the waiver,
@@ -40,16 +43,16 @@ remains. A retry must use the new checkpoint and a fresh grant.
 ## Deployment limits
 
 The consumer requires a dedicated single-threaded process. It temporarily
-wraps that instance's `is_owner` and must never run in a shared interpreter.
+wraps that instance's `is_owner`, `STORE` and `write_local` and must never
+run in a shared interpreter.
 The instance, profile files, local checkout, note directory, trust file,
 reader, checkpoint and signer transport must be independently protected.
 The writer and reader must return identical signed metadata, including
-`shadow_signature`. Before the waiver write the consumer removes that old
-signature from the working copy. The protected writer must sign subsequent
-revisions and advance the trusted checkpoint. The shipping store alone
-does not provide this contract. The source tests
-cannot establish process isolation, protect real credentials or make remote
-writes atomic. Local cache refreshes can occur while loading a job.
+`shadow_signature`. The adapter covers shared metadata updates during
+resolve. It leaves artifact publication, comments and label changes on
+their existing paths. The source tests cannot establish process isolation,
+protect real credentials or make remote writes atomic. Local cache
+refreshes can occur while loading a job.
 Lens waivers, legacy re-asks, label-only recovery and other operations below
 remain outside this consumer.
 
@@ -108,6 +111,36 @@ team and project against the trusted assignment. It verifies the signed
 attachment, revision and write token and compares the entire shared
 document with the writer's current copy. A valid signature alone cannot
 establish freshness.
+
+### Confirming each shared revision
+
+A fresh resolution writes three revisions for the waiver, answer and
+reopen. Each write must name the same assignment, the next revision and a
+different write token. The adapter checks the head, note digest and waivers,
+including unchanged waivers outside the request. It rejects local fields
+and removes the previous signature before asking `sign_state(message)` for
+a detached OpenSSH signature over the same envelope as the reader. It
+verifies the returned signature before publication. The signer receives
+canonical bytes. The consumer receives no private key.
+
+The adapter rechecks the predecessor against both sources after signing.
+The trusted `update(previous_assignment, signed_metadata_bytes)` callback
+must update only that attachment, never create a new one or replay a
+mutation. It must supply a confirmed receipt containing `success: true`
+and the returned attachment's exact `id` and `url`. Only after a fresh
+independent lookup and the writer's own read match the signed bytes can
+`consumer.checkpoint` advance. The local cache must match that same revision
+and signature, with machine-local values kept separate.
+
+A missing receipt, ambiguous lookup or divergent read stops resolve.
+The grant stays spent and an unconfirmed remote write may have landed.
+Reconcile it independently before retrying. Confirmed earlier steps stand.
+The checkpoint is in memory only. This fixture has no protected durable
+checkpoint, provider update adapter or cross-host serialization. A real
+writer must address concurrent changes between the final check and the
+update, plus recovery after a crash.
+
+### Migration and live verification
 
 For migration, keep old unsigned documents available for inspection. Block
 their use for GitHub writes, merge and cleanup until an independent reviewer
