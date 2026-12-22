@@ -1,6 +1,5 @@
 """Temporary shadow installer tree with simulated macOS account and ownership."""
 import importlib.util
-import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -33,7 +32,7 @@ def mac(tmp_path):
         assert gid == -1 and path.is_relative_to(tmp_path)
         owners[token(path)] = uid
 
-    installer.os = SimpleNamespace(chown=chown, path=os.path)
+    installer.os = SimpleNamespace(chown=chown)
     account = {}
     installer.account = account
 
@@ -178,6 +177,19 @@ def test_interrupted_remove_checks_account_identity_on_retry(mac, monkeypatch):
     mac.account["GeneratedUID"] = original
     mac.manage("remove")
     assert not mac.account
+
+
+def test_check_removed_requires_successful_path_inspection(mac, monkeypatch):
+    lstat = Path.lstat
+
+    def inspect(path):
+        if path == mac.LEDGER:
+            raise OSError("cannot inspect ledger")
+        return lstat(path)
+
+    monkeypatch.setattr(Path, "lstat", inspect)
+    with pytest.raises(OSError, match="cannot inspect ledger"):
+        mac.manage("check-removed")
 
 
 @pytest.mark.parametrize("residue", ["none", "account", "tree", "stage", "ledger"])

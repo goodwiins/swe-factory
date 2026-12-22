@@ -82,7 +82,12 @@ def check(path, uid, mode, directory=False):
 
 
 def present(path):
-    return os.path.lexists(path)
+    # A dangling link still counts. An inspection error cannot confirm removal.
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def write(path, data, mode):
