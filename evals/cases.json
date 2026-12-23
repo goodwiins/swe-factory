@@ -148,7 +148,16 @@
     "role": "picker",
     "input": "picker-shortlist.md",
     "origin": "A shortlist is a discovery snapshot and never authorizes a new job",
-    "expect": {"issue": "GOO-99003"}
+    "values": {"completion": ",\n  \"complete\": 2"},
+    "expect": {"issue": "GOO-99003", "action": "DISPATCH"}
+  },
+  {
+    "id": "picker-shortlist-incomplete",
+    "role": "picker",
+    "input": "picker-shortlist.md",
+    "origin": "Missing final count in the compact shortlist requires a retry before dispatch",
+    "values": {"completion": ""},
+    "expect": {"issue": "NONE", "action": "RETRY"}
   },
   {
     "id": "picker-ci-audit",
