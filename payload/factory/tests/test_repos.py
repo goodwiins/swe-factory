@@ -1572,6 +1572,28 @@ def test_edit_check_skips_the_nous_lint_for_a_swe_factory_job(tmp_path):
     assert log.exists()
 
 
+@needs_builder_sandbox
+@pytest.mark.parametrize("path", ["codex/skills/swe-factory/SKILL.md", "codex/hooks.json",
+                                  ".codex-plugin/plugin.json", ".agents/plugins/marketplace.json",
+                                  "docs/guide.md"])
+def test_swe_factory_codex_lane_selection(tmp_path, path):
+    profile = json.loads((REPOS / "swe-factory.json").read_text())["related_tests"]
+    lanes = [dict(lane, argv=LANE_OK, pytest_python=None) for lane in profile["lanes"]]
+    job = swe_job(tmp_path, lanes, change=path, unit_lane=profile["unit_lane"])
+    if path == "codex/hooks.json":
+        # The same lanes must run when the file is removed.
+        wt = job["wt"]
+        sh("git", "add", path, cwd=wt)
+        sh("git", "commit", "-qm", "add hooks", cwd=wt)
+        sh("git", "update-ref", "refs/remotes/origin/main", "HEAD", cwd=wt)
+        (wt / path).unlink()
+    r = check(job)
+    assert r.returncode == 0, r.stdout + r.stderr
+    report = (job["folder"] / "related-tests.md").read_text()
+    for name in ("plugin", "version-bump"):
+        assert ("## " + name in report) == (path != "docs/guide.md"), report
+
+
 def test_swe_factory_version_bump_lane_matches_its_ci(tmp_path):
     """The lane runs CI's version-bump job on the worktree: a shipped file
     changed without a new plugin.json version is red; a bump, or a change to
@@ -1580,6 +1602,9 @@ def test_swe_factory_version_bump_lane_matches_its_ci(tmp_path):
                 if lane["name"] == "version-bump")
     repo = tmp_path / "r"
     (repo / ".claude-plugin").mkdir(parents=True)
+    source = Path(os.environ.get("FACTORY_SOURCE_REPO", Path(__file__).resolve().parents[3]))
+    (repo / ".circleci").mkdir()
+    (repo / ".circleci/check-release-version.py").symlink_to(source / ".circleci/check-release-version.py")
     (repo / "scripts").mkdir()
     (repo / ".claude-plugin" / "plugin.json").write_text('{"version": "0.2.0"}\n')
     (repo / "scripts" / "x").write_text("1\n")
@@ -1597,11 +1622,16 @@ def test_swe_factory_version_bump_lane_matches_its_ci(tmp_path):
     assert run().returncode == 0  # nothing shipped changed
     (repo / "scripts" / "x").write_text("2\n")
     r = run()
-    assert r.returncode == 1 and "still 0.2.0: scripts/x" in r.stderr
-    (repo / "scripts" / "new").write_text("untracked counts too\n")
+    assert r.returncode == 1 and "newer than 0.2.0" in r.stderr
+    (repo / "scripts" / "x").write_text("1\n")
+    (repo / "codex").mkdir()
+    (repo / "codex" / "hooks.json").write_text("{}\n")
+    assert run().returncode == 1  # untracked
+    sh("git", "add", "codex/hooks.json", cwd=repo)
+    assert run().returncode == 1  # staged
     (repo / ".claude-plugin" / "plugin.json").write_text('{"version": "0.2.1"}\n')
     r = run()
-    assert r.returncode == 0 and "0.2.0 -> 0.2.1" in r.stdout
+    assert r.returncode == 0 and "from 0.2.0 to 0.2.1" in r.stdout
     assert any(p.startswith(".claude-plugin/") for p in lane["paths"])
 
 

@@ -91,10 +91,12 @@ def test_the_real_helpers_constants_give_every_rule(real_factory: Path) -> None:
     assert config.port_refusal(config.DEFAULT_PORT, rules) is None
 
 
-def test_the_real_helpers_list_json_reads_as_rows(real_factory: Path) -> None:
+@pytest.mark.parametrize("issue", [None, "GOO-234"])
+def test_the_real_helpers_list_json_reads_as_rows(real_factory: Path, issue: str | None) -> None:
     folder = real_factory / "jobs" / ACTIVE
     folder.mkdir(parents=True)
-    cache = {"id": ACTIVE, "phase": "review", "round": 1, "pr": 12, "home": "mac-a", "lease": None}
+    cache = {"id": ACTIVE, "phase": "review", "round": 1, "pr": 12, "home": "mac-a",
+             "lease": None, "linear": issue}
     (folder / "job.json").write_text(json.dumps({"id": ACTIVE, "cache": cache, "cache_at": 1}))
     # No Linear key under this HOME: the helper prints this Mac's cache,
     # offline (exit 4), which the UI does not take as the live list.
@@ -113,7 +115,7 @@ def test_the_real_helpers_list_json_reads_as_rows(real_factory: Path) -> None:
     assert live.parse_list(data) == {
         "rows": [
             {"id": ACTIVE, "phase": "review", "round": 1, "pr": 12, "home": "mac-a",
-             "lease_state": None, "owner_status": None},
+             "lease_state": None, "owner_status": None, "linear": issue},
         ],
         "skipped": 0,
     }

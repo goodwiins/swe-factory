@@ -7,9 +7,46 @@ import signal
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
 
+import pytest
 from conftest import Factory, FakeClock, start
 from factory_ui import config, runner
+from factory_ui.cache import CommandCache
+
+
+@pytest.mark.parametrize("name", ["doctor", "budget"])
+@pytest.mark.parametrize("warm", [False, True])
+def test_worker_start_failure_keeps_last_answer_and_retries(clock: FakeClock, name: str, warm: bool) -> None:
+    policy = config.COMMANDS[name]
+    cache = CommandCache(policy, clock, clock)
+    runs = []
+
+    def produce(launch):
+        launch()
+        runs.append(clock())
+        return {"status": "answer", "data": len(runs)}
+
+    if warm:
+        first = cache.get(produce)
+        clock.t += policy.min_interval
+    with patch.object(threading.Thread, "start", side_effect=RuntimeError("unavailable")) as start_worker:
+        failed = cache.get(produce, refresh=True)
+        assert not failed["running"] and failed["error"]
+        if warm:
+            assert failed["data"] == 1 and failed["as_of"] == first["as_of"]
+        else:
+            assert failed["status"] == "error"
+        assert cache.get(produce, refresh=True) == failed
+        start_worker.assert_called_once()
+
+    clock.t += policy.min_interval
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(lambda _: cache.get(produce), range(4)))
+    assert len(runs) == 1 + int(warm)
+    # Concurrent readers may see the prior result during a refresh.
+    assert any(not row["running"] and row["data"] == len(runs) for row in results)
+    assert not cache.get(produce).get("error")
 
 
 def _runs(factory: Factory, name: str) -> int:
