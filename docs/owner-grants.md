@@ -44,9 +44,11 @@ supply temporary files directly.
   reconstruct `expected` from the current operation and state and submit it
   with `grant`. Verification covers both the operation and the nonce and time.
   The signer verifies the `owner` principal, checks the 60-second lifetime
-  and atomically removes the pending file. Only the successful removal
-  returns success. An absent file refuses redemption. Losing a reply after
-  redemption requires a new authorization.
+  and claims the pending file by renaming it to a fresh random name, then
+  deletes it. Only the successful rename returns success. A delete cannot be
+  the claim, because APFS can report success to several callers at once. An
+  absent file refuses redemption. Losing a reply after redemption requires a
+  new authorization.
 
 A user-editable helper can skip
 a check or invent an expected request. Each protected action therefore needs
@@ -74,7 +76,7 @@ Earlier v1 grants cannot be used.
   time against the local clock even when no cleanup has run. The system clock
   and the dedicated signer account must be trusted.
 * If the reply is interrupted, check the actual operation's outcome before
-  authorizing anything else. A completed unlink spends the grant even if
+  authorizing anything else. A completed rename spends the grant even if
   nobody received the result. Never recreate the file. If the operation is
   still needed, request fresh authorization on the intended Mac.
 
