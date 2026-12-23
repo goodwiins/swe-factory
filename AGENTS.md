@@ -12,6 +12,25 @@ project (`P-GOO-4`), consult “Developing SWE Factory with Claude Code and Code
 for the source map and prior verification. Report findings on the relevant
 issue and record the revision tested, results, and any remaining gaps.
 
+## Code quality
+
+Read [Engineering standards](docs/engineering-standards.md) before editing
+code. Use its verification table to select checks for every affected area.
+
+- Start with one observable outcome. Trace the caller, the code that owns
+  the behavior and an existing test. Keep unrelated cleanup out of the diff.
+- Keep policy in the engine. Preserve CLI exit codes, JSON fields and job
+  state transitions. If a contract must change, update its consumers, tests
+  and documentation together.
+- Follow nearby naming and formatting. Give each function one clear job.
+  Explain unusual constraints in comments. Avoid speculative abstractions.
+- Keep tracked Python compatible with the Python 3.9 syntax check. Use
+  the standard library and bundled code for entry points run with `-IS`.
+- For a bug, reproduce it in an isolated test first. Check the intended
+  result and any side effects that must stay absent on failure.
+- Review the final diff against the acceptance criteria. Run `git diff --check`
+  and check staged edits with `git diff --cached --check`.
+
 ## Linear issues after merge
 
 Claude Code and Codex must **never reopen a merged issue**. Before changing
