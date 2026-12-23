@@ -56,18 +56,26 @@ iterating, then run each affected suite on the final tree.
 | Area | Check |
 | --- | --- |
 | Runtime, guards or agent behavior | Focus with a matching pytest expression such as `./run-tests.sh -k guard -x`, then run `./run-tests.sh` in its isolated home. |
+| Agent prompts, eval cases or grading | Run `uv run --no-project --python 3.12 python -m unittest discover -s evals -p 'test_*.py'`. Report offline results separately from fresh model runs. |
 | Tracked Python, including executable scripts | `uv run --no-project --python 3.9 python .circleci/compile-py39.py` |
 | Plugin build, sync or host integration | Run the plugin tests below on both CI interpreters. |
 | Packaged files | `/usr/bin/python3 -I scripts/build-plugin --check` |
 | Dashboard or Mac compatibility | Run the [dashboard and applicable app checks](../AGENTS.md#dashboard-and-mac-app-compatibility). |
 | Development docs only | Verify links, paths and command examples against the checkout. Check that Claude still imports the shared instructions. No version bump is needed. |
 
-Run the plugin tests using the [CI matrix](../.github/workflows/plugin.yml).
+Use the Python versions in the [GitHub Actions matrix](../.github/workflows/plugin.yml)
+and the [pinned requirements](../.circleci/test-requirements.txt) used by
+the [Linux suite](../.travis/linux.sh).
 
 ```sh
-uv run --no-project --python 3.9 --with pytest python -m pytest tests/plugin -q -p no:cacheprovider
-uv run --no-project --python 3.12 --with pytest python -m pytest tests/plugin -q -p no:cacheprovider
+uv run --no-project --python 3.9 --with-requirements .circleci/test-requirements.txt python -m pytest tests/plugin -q -rs -p no:cacheprovider
+uv run --no-project --python 3.12 --with-requirements .circleci/test-requirements.txt python -m pytest tests/plugin -q -rs -p no:cacheprovider
 ```
+
+Before recommending a merge, follow [Merge verification](ci.md#merge-verification).
+Match each result to the current PR head and base. Record GitHub Actions,
+Travis and the required Mac evidence separately. A queued check is pending.
+For a cancelled check, read its annotations before attributing it to a timeout.
 
 Before reporting, inspect `git status --short`, the staged and unstaged
 diffs, and any new files. Account for every changed file. Report the tested

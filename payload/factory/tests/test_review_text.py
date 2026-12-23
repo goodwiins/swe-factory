@@ -332,11 +332,10 @@ def test_autonomous_steps_are_a_numbered_and_skip_manual_only_profiles():
     assert "Never carry a dependency verdict across passes" in auto
     assert "every `review` id" in auto and "missing check instead of idle" in auto
     assert "recheck **all A3 exclusions**" in flat(auto.split("A6. **Linear-side check**", 1)[1])
-    assert ("exclude every issue in the Linear project of a manual-only profile (`\"autonomous\": "
-            "false`; today `swe-factory`, project `SWE Factory`), even without a `factory-skip` "
-            "label. Match the issue's `projectId` against the profile's `linear.project_id`. When "
-            "either ID is unavailable, match the exact `project` name against its `linear.project`."
-            ) in a3
+    assert "exclude every issue in the Linear project of a manual-only profile" in a3
+    assert "even without a `factory-skip` label" in a3
+    assert "project ID matches `linear.project_id` or the exact name matches `linear.project`" in a3
+    assert "even when both IDs are present and differ" in a3
     assert "dbb4d8da" not in sf and "Autonomous mode builds NOUS issues only" not in sf
     assert ("The owner starts a manual-only profile's jobs with `/swe-factory <request> --repo NAME`"
             ) in a3
