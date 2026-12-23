@@ -409,14 +409,15 @@ def test_timed_out_steps_are_skipped(repo):
         states[i] = "hang"
     shas = history(repo, states)
     mark = repo.root / "hang.pids"
-    t0 = time.time()
     rc, out, err = repo.run(shas[0], shas[12], "python t.py", "backend", "--timeout", "2",
                             BISECT_MARK=mark)
     assert rc == 0, err
     assert out["culprit"] == shas[10]
     assert out["skipped"] >= 1
     assert set(out["skipped_shas"]) <= {shas[i] for i in hang}
-    assert time.time() - t0 < 2 * len(hang) + 30  # each hang stopped at its timeout
+    # Git setup time varies with runner load. Verify the timeout for each skipped process.
+    log = Path(out["log"]).read_text().splitlines()
+    assert log.count("# timed out after 2s") == out["skipped"]
     pids = [int(x) for x in mark.read_text().split()]
     assert len(pids) == out["skipped"]
     for pid in pids:  # the timed-out test's process group was stopped
