@@ -1,38 +1,57 @@
 # Operations that consume owner decisions (GOO-1156)
 
-The only consumer exercised here is a **test fixture** for an escalated
-`resolve --waive pr_review --to approve --note ...`. No production command
-accepts a shadow grant. Existing terminal, OS authentication, lease, review
-and publication checks remain in force.
+[The source consumer](../tools/owner_consumer.py) handles an escalated
+`resolve --to approve` with one or more of the existing `pr_review`,
+`screenshots` and `verify_ok` waivers. It accepts an optional note and
+explicit repository prefix. There is no CLI, service, installer entry or
+runtime import. Existing terminal, OS authentication, lease, review and
+publication checks remain in force.
 
 ## Resolve comparison
 
 ```sh
-./run-tests.sh "$PWD/tests/owner_grant_consumer.py"
+./run-tests.sh "$PWD/tests/owner_grant_consumer.py" "$PWD/tests/owner_shared_state.py"
 ```
 
-[The fixture](../tests/owner_grant_consumer.py) prepares a synthetic grant
-from the expected prompt and the fake Linear document. A separate consumer
-takes only the grant. It runs the actual command dispatcher on fixed
-arguments in a temporary home with fake GitHub and Linear. At the simulated
-OS check it rebuilds the expected request from the command's own prompt,
-a fresh document read, the local decision and spec binding, and the note.
-The signature covers the entire shared document digest as well as the
-revision. The consumer redeems once and reads the inputs again before
-letting the same dispatch continue. It never returns a reusable approval.
+A trusted process supplies a frozen assignment and resolve plan, its own
+Factory instance, the trusted public key list, an independent reader and a
+one-use redemption function. The assignment pins the repository profile,
+GitHub repository, job, URL, attachment, issue, team, project, revision
+and write token. Only a grant crosses into `apply`. A requester's copy of
+the job or choice of provider cannot supply these dependencies.
 
-The success case checks the waiver, owner comment, answer, reopening and
-label removal in order. Mismatched commands, changed documents at the same
-revision, changed revisions, note or decision edits, expiry, lost redemption
-replies and changes during redemption must leave the job parked. If a post
-fails after the waiver, that write remains. Only fresh authorization for
-the current state lets the command finish without repeating the waiver.
+`request()` constructs the signer preview from the authenticated document,
+exact command, note digest and current dialog binding. `apply()` checks
+those inputs again and runs the real dispatcher. For the duration of that
+one dispatch, a stricter owner check compares the actual job, repository
+and prompt lines with the request. It calls the original terminal and OS
+gate, re-reads authenticated state, redeems the grant and re-reads again
+before the first protected write. A failed or unconfirmed redemption must
+raise. The signer returns `None` only after consuming the pending record.
+The original owner check is restored even after a refusal or interruption.
 
-The fixture runs in one Python process. It demonstrates behavior with a
-trusted fixture store and simulated owner check. It cannot establish
-process isolation, authenticate a live provider, or make independent remote
-writes atomic. Other waiver combinations, label-only recovery and the
-remaining operations below lack independent grant consumers.
+[The integration cases](../tests/owner_grant_consumer.py) use temporary
+keys, simulated OS authentication and fake providers. They check the waiver,
+owner comment, answer, reopening and label removal in order. A changed
+assignment, note, decision or revision stops the action. A lost redemption
+reply spends the grant. If the comment fails after the waiver, the waiver
+remains. A retry must use the new checkpoint and a fresh grant.
+
+## Deployment limits
+
+The consumer requires a dedicated single-threaded process. It temporarily
+wraps that instance's `is_owner` and must never run in a shared interpreter.
+The instance, profile files, local checkout, note directory, trust file,
+reader, checkpoint and signer transport must be independently protected.
+The writer and reader must return identical signed metadata, including
+`shadow_signature`. Before the waiver write the consumer removes that old
+signature from the working copy. The protected writer must sign subsequent
+revisions and advance the trusted checkpoint. The shipping store alone
+does not provide this contract. The source tests
+cannot establish process isolation, protect real credentials or make remote
+writes atomic. Local cache refreshes can occur while loading a job.
+Lens waivers, legacy re-asks, label-only recovery and other operations below
+remain outside this consumer.
 
 ## Source inventory
 
@@ -79,16 +98,16 @@ attachment ID, exact URL, shared metadata and issue relation with a
 temporary OpenSSH key in the separate `swe-factory-shared-state-shadow-v1`
 namespace. A resolve grant cannot serve as a state signature.
 
-The real `LinearStore.get` query and parser read `id`, `url` and `metadata`
-from a **fake** `attachmentsForURL` response. The expected job URL and
-profile come from the local fixture profile. The related issue UUID,
-identifier, team ID and project ID come from a separate simulated lookup
-by attachment ID. Those identifiers must match the trusted assignment.
-The reader rejects ambiguous results, validates the signature against the
-allowed signer, then compares the entire shared document, including
-revision and write token, with an independently held current copy. A valid
-signature alone cannot establish freshness. Only then may the separate
-one-use grant drive the simulated resolve.
+The consumer issues a scoped `attachmentsForURL` query through a separate
+reader. It requests the issue relationship alongside the attachment fields
+and refuses missing, ambiguous or incomplete pages. The query follows
+[Linear's public GraphQL schema](https://github.com/linear/linear/blob/master/packages/sdk/src/schema.graphql).
+Tests supply a fake response and exercise the engine's attachment and
+metadata parsers. The consumer checks the returned issue UUID, identifier,
+team and project against the trusted assignment. It verifies the signed
+attachment, revision and write token and compares the entire shared
+document with the writer's current copy. A valid signature alone cannot
+establish freshness.
 
 For migration, keep old unsigned documents available for inspection. Block
 their use for GitHub writes, merge and cleanup until an independent reviewer
