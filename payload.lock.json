@@ -1,5 +1,5 @@
 {
-  "version": "0.2.187",
+  "version": "0.2.193",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -328,7 +328,7 @@
     {
       "src": "payload/factory/repos/swe-factory.json",
       "dst": ".claude/factory/repos/swe-factory.json",
-      "sha256": "a300bdbd0fe1e72d0582ea5a7396740f90cad04fa852d18b8f3de64bdbfc2e56",
+      "sha256": "38fe4b27db87a45d4e3f7025e287d34aae499d8448f5232171eea231e794bacc",
       "mode": 420
     },
     {
@@ -352,7 +352,7 @@
     {
       "src": "ui/factory_ui/cache.py",
       "dst": ".claude/factory/ui/factory_ui/cache.py",
-      "sha256": "ddf40fe4faf7018ad3e68875fe946c9ca71f1e1c260f5e84644116befa67dd2d",
+      "sha256": "d24c3c3293de6fcc850e4a94bc80038417365616115625f95e2e20862ca88069",
       "mode": 420
     },
     {
@@ -364,7 +364,7 @@
     {
       "src": "ui/factory_ui/links.py",
       "dst": ".claude/factory/ui/factory_ui/links.py",
-      "sha256": "7b53bac61eac25efc8afb003b9dfd46ff24e02ce8c062115b21312c1f47c81ae",
+      "sha256": "70fef681dd459837da7f91a26d0bbd70ef5b2a8318e6fcc1445def578051b542",
       "mode": 420
     },
     {
@@ -418,7 +418,7 @@
     {
       "src": "ui/factory_ui/readers/live.py",
       "dst": ".claude/factory/ui/factory_ui/readers/live.py",
-      "sha256": "d371a36e5292efd80079024d429cc0a70dc5a3381b1b77e841e58cd94e5c75eb",
+      "sha256": "22e0cbdd711ee4a15bb9a2ba5be34f49c3107847d99c08a86f9681d92f39a88d",
       "mode": 420
     },
     {
@@ -1430,6 +1430,7 @@
       "0d2a928b35603a0e03b5acf5f97c416beb5333156411ea14032b44fbaa9c9e5b",
       "1832786897c4217882e815ff94deb10b66b8f3aba42e203ae2c7db18752e4724",
       "334576796b3831005ae7c790d243febcbd1c90695427e6693f0dcc569e02d55b",
+      "38fe4b27db87a45d4e3f7025e287d34aae499d8448f5232171eea231e794bacc",
       "5951676f33be4a4bf8d5a7d0b5fd0f0eb9b394819161d642aa05008e0437db9e",
       "5f4e7d5523706cede2183d687fb615e500ada94e4e43952de4661e490ea1aa1a",
       "69112d74cad19bd3da35adb5e191433fdb079544c21f65a626062d94328dabc9",
@@ -2517,6 +2518,7 @@
     ".claude/factory/ui/factory_ui/cache.py": [
       "414d11efe4749851296c1b9162c81a39189ff3f6d2911307f590d0628a2e85dd",
       "ce94e38c51c40c453d4f5ea633746731e6befde14e0a545224221a794dce8c8a",
+      "d24c3c3293de6fcc850e4a94bc80038417365616115625f95e2e20862ca88069",
       "ddf40fe4faf7018ad3e68875fe946c9ca71f1e1c260f5e84644116befa67dd2d"
     ],
     ".claude/factory/ui/factory_ui/config.py": [
@@ -2533,6 +2535,7 @@
     ".claude/factory/ui/factory_ui/links.py": [
       "0fa63e0cbdf34d5144bff8e8de4a9f706f8b7ca4f8b14061c15bf76adec5c242",
       "11ba24b30504443feaccbe87df4271df91c4b494fed19c2b64c8f523c2727aca",
+      "70fef681dd459837da7f91a26d0bbd70ef5b2a8318e6fcc1445def578051b542",
       "7b53bac61eac25efc8afb003b9dfd46ff24e02ce8c062115b21312c1f47c81ae",
       "f6b19425a7831719011ad1fa85e9532bd5088c6755a4352a76d83e5c8f7aec69"
     ],
@@ -2585,6 +2588,7 @@
       "e7ef7d574f2509022f903ad9468ed482b015fb1911e6f4d9f7a2c717366b3dba"
     ],
     ".claude/factory/ui/factory_ui/readers/live.py": [
+      "22e0cbdd711ee4a15bb9a2ba5be34f49c3107847d99c08a86f9681d92f39a88d",
       "4d3e1c18e38ab1461c63a99db651d99b531c5495332018419dca682a35638ca3",
       "58b47ea92d44ab6d2f251064970fc7bbd254cf2eccc44164ac0af0a3a16953bc",
       "86d9c688129e5f1bd896da8e12e212ca1bcdc9de45369ffecbd4f4bb8cf166f9",
