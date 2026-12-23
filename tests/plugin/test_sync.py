@@ -576,17 +576,20 @@ def test_file_dropped_from_the_lock_is_removed_when_untouched(env) -> None:
     assert "removed 1" in message(res)
 
 
-def test_file_dropped_from_the_lock_but_edited_is_kept_as_orphan(env) -> None:
+@pytest.mark.parametrize("dst", [".claude/agents/factory-builder.md", ".claude/factory/tests/test_factory.py"])
+def test_file_dropped_from_the_lock_but_edited_is_kept_as_orphan(env, dst) -> None:
     home, plugin = env
+    plugin.add(dst, b"original\n")
+    plugin.write()
     run(home, plugin, "--session-start")
-    f = home / ".claude/agents/factory-builder.md"
+    f = home / dst
     f.write_text("owner edit\n")
-    del plugin.files[".claude/agents/factory-builder.md"]
+    del plugin.files[dst]
     plugin.version = "0.2.0"
     plugin.write()
     res = run(home, plugin, "--session-start")
     assert f.read_text() == "owner edit\n"
-    assert state(home)["orphans"] == [".claude/agents/factory-builder.md"]
+    assert state(home)["orphans"] == [dst]
     assert "orphan" in message(res)
 
 
