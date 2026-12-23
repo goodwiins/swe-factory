@@ -141,7 +141,29 @@
     "role": "picker",
     "input": "picker-project-change.md",
     "origin": "Linear GOO-823 project exclusion",
+    "values": {
+      "destination": "Factory Maintenance (ID 00000000-0000-4000-8000-000000000002)",
+      "answer": "Return the issue ID for A7 or NONE on one line."
+    },
     "expect": {"issue": "GOO-902"}
+  },
+  {
+    "id": "picker-project-name-collision",
+    "role": "picker",
+    "input": "picker-project-change.md",
+    "origin": "Fresh review finds a manual project name despite a different ID",
+    "values": {
+      "destination": "SWE Factory (ID 00000000-0000-4000-8000-000000000003)",
+      "answer": "Return the A7 issue ID or NONE on line one. On line two give DISPATCH, RETRY or IDLE."
+    },
+    "expect": {"issue": "GOO-902", "action": "DISPATCH"}
+  },
+  {
+    "id": "picker-project-distinct",
+    "role": "picker",
+    "input": "picker-project-distinct.md",
+    "origin": "A project with a distinct name and ID remains eligible on the default profile",
+    "expect": {"issue": "GOO-900", "action": "DISPATCH"}
   },
   {
     "id": "picker-shortlist",
