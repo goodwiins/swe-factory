@@ -1178,6 +1178,27 @@ def test_scan_stop_after_paired_block_keeps_the_flag(tail):
     assert "DIFF-FINDING: R1: example" in dict(F._section_reading(text)).values()
 
 
+@pytest.mark.parametrize("preamble", [
+    "- first\n- second", "1. first\n2. second", "Note:\n\tsee diff", "<b>note</b>",
+    "| a | b |\n| --- | --- |", "---", "[link](url)",
+], ids=["siblings", "numbered", "tab", "html", "table", "break", "link"])
+def test_scan_stop_preserves_the_claim_observation_and_independent_findings(preamble):
+    # §4.4: only a visible non-PASS can correct the original claim. The
+    # observation must come from the same reading when both supply one.
+    block = "- Example\n  ~~~\n~~~\n"
+    passed = "CLAIM: PASS\nOBSERVES: complete\n"
+    pending = "CLAIM: INCONCLUSIVE\nOBSERVES: unchecked\n"
+    stop = f"\n{preamble}\n\n"
+    assert _read(block + passed + "~~~\n" + pending + stop) == ("INCONCLUSIVE", "unchecked")
+    assert _read(stop + block + passed + "~~~\n" + pending) == ("PASS", "complete")
+
+    text = ("## Findings\nDIFF-FINDING: R1: first\n" + stop + block + pending + "~~~\n" + passed
+            + "## Notes\nDIFF-FINDING: R2: second\n")
+    assert _read(text) == ("INCONCLUSIVE", "unchecked")
+    assert F.draft_diff_findings({"text": text}) == ["R1: first", "R2: second"]
+    assert _flags(text) == ["diff-finding"]
+
+
 def test_uncertainty_only_cancels_exclusions_in_its_own_section():
     example = "## Findings\n- Example\n  ~~~\n~~~\nDIFF-FINDING: R1: example\n~~~\n"
     real = "DIFF-FINDING: R2: real\n"
