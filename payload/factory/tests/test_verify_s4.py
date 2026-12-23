@@ -1100,13 +1100,18 @@ def git_commit(repo: Path, parent: str, files: dict, msg: str) -> str:
     return g("commit-tree", g("write-tree"), "-p", parent, "-m", msg)
 
 
-def live_repo(d: Path) -> tuple[Path, str, str]:
-    """A --shared clone of the repo (its objects are only read), with a base
-    commit on develop's tip that adds a bug and a head that fixes it and
-    adds a committed vitest test."""
+def clone_live_frontend(d: Path, monkeypatch) -> tuple[Path, str]:
+    """Keep the disposable repo local to this test, even on failure."""
     dev = sh("git", "rev-parse", "origin/develop", cwd=FRONTEND_SRC)
     repo = d / "repo"
     sh("git", "clone", "--quiet", "--shared", "--no-checkout", str(FRONTEND_SRC), str(repo), cwd=d)
+    monkeypatch.setattr(F, "REPO", repo)
+    return repo, dev
+
+
+def live_repo(d: Path, monkeypatch) -> tuple[Path, str, str]:
+    """Add a bug to develop, then a fix and a committed vitest test."""
+    repo, dev = clone_live_frontend(d, monkeypatch)
     base = git_commit(repo, dev, {CALC: CALC_BUG}, "base: a bug")
     head = git_commit(repo, base, {CALC: CALC_FIX, CALC_TEST: CALC_TEST_BODY}, "fix")
     sh("git", "update-ref", "refs/heads/factory/j", head, cwd=repo)
@@ -1114,10 +1119,10 @@ def live_repo(d: Path) -> tuple[Path, str, str]:
 
 
 def live_setup(live_dir, monkeypatch, proof: str) -> tuple[Path, str, str]:
-    repo, base, head = live_repo(live_dir)
+    repo, base, head = live_repo(live_dir, monkeypatch)
     jobs_dir = live_dir / "jobs"
     jobs_dir.mkdir()
-    for name, val in (("REPO", repo), ("WORKTREES", live_dir / "wts"), ("FACTORY", live_dir / "factory"),
+    for name, val in (("WORKTREES", live_dir / "wts"), ("FACTORY", live_dir / "factory"),
                       ("JOBS", jobs_dir), ("VERIFY_DIR", live_dir / "v"), ("VERIFY_PRIV", live_dir / "vp"),
                       ("VERIFY_MODE_FILE", live_dir / "verify.mode"), ("VERIFY_LIB", LIB),
                       ("VERIFY_TIKTOKEN_CACHE", live_dir / "tiktoken"), ("VENVS", live_dir / "venvs")):
@@ -1564,16 +1569,13 @@ def test_playwright_red_with_a_base_picture_lists_it(nt, capsys):
 # ----------------------------------------------------- fix round 1, live --
 
 @live
-def test_live_playwright_timeout_leaves_no_server(live_dir):
+def test_live_playwright_timeout_leaves_no_server(live_dir, monkeypatch):
     """Fix round 1 (major), live: a real Playwright run under the sandbox
     whose test hangs, stopped by the helper's deadline, leaves no process
     that names the worktree and no listener on either env port (the
     detached `next dev` is killed with the runner's tree)."""
     import socket
-    repo = live_dir / "repo"
-    dev = sh("git", "rev-parse", "origin/develop", cwd=FRONTEND_SRC)
-    sh("git", "clone", "--quiet", "--shared", "--no-checkout", str(FRONTEND_SRC), str(repo), cwd=live_dir)
-    F.REPO = repo
+    repo, dev = clone_live_frontend(live_dir, monkeypatch)
     tree = live_dir / "wts" / "verify-abcdef0123-0001"
     tree.parent.mkdir(parents=True)
     sh("git", "worktree", "add", "--quiet", "--detach", str(tree), dev, cwd=repo)
@@ -1627,15 +1629,12 @@ def test_live_playwright_timeout_leaves_no_server(live_dir):
 
 
 @live
-def test_live_chat_runtime_resolves_per_worktree(live_dir):
+def test_live_chat_runtime_resolves_per_worktree(live_dir, monkeypatch):
     """9.1 test 36 (the packages/ half), live: a change under
     packages/chat-runtime; after the frozen install of each worktree,
     `@nous/chat-runtime` resolved from frontend/ is each worktree's own
     package, so the base never runs the head's package."""
-    repo = live_dir / "repo"
-    dev = sh("git", "rev-parse", "origin/develop", cwd=FRONTEND_SRC)
-    sh("git", "clone", "--quiet", "--shared", "--no-checkout", str(FRONTEND_SRC), str(repo), cwd=live_dir)
-    F.REPO = repo
+    repo, dev = clone_live_frontend(live_dir, monkeypatch)
     rt = sh("git", "show", f"{dev}:packages/chat-runtime/runtime.ts", cwd=repo)
     head = git_commit(repo, dev, {"packages/chat-runtime/runtime.ts":
                                   rt + "\nexport const VERIFY_S4_MARKER = 'head';\n"}, "head: chat-runtime")
