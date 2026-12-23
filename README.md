@@ -691,6 +691,10 @@ The JSON report includes each case's origin, artifact, check results, and the
 model, cost and duration reported by Claude Code. Replay scores the saved
 artifacts locally with Python. The runner exits 0 when every case passes, 1 when
 a graded check fails, and 2 when a case could not be run or replayed.
+Replay includes every reported case unless you select a subset with `--case`.
+Missing or blank artifacts count as errors. Empty reports and duplicate case
+IDs are rejected. The paired shortlist cases grade both the issue ID and
+whether the dispatcher should start work or retry an incomplete read.
 
 To add a session example, put a sanitized snapshot of the request, files, and
 observed checks in `evals/cases/`. Add its origin and expected outcome to
