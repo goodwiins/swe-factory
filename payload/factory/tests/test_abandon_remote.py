@@ -5,7 +5,7 @@ closes the job once no live session drives it on its home Mac. Only the
 shared document changes (abandoned_by/on/home, finished); home stays, so the
 home Mac's gc cleans its own files when it comes back.
 
-Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q test_abandon_remote.py
+Run from the checkout: ./run-tests.sh test_abandon_remote.py
 """
 from __future__ import annotations
 

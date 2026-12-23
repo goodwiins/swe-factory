@@ -317,7 +317,7 @@ def is_handoff(d: dict) -> bool:
     """A live lease that F handoff passed on from this Mac, waiting for the
     job's own session to claim it."""
     lease = d.get("lease") or {}
-    return (bool(lease.get("handoff")) and lease.get("host") == host()
+    return (d.get("home") in (None, host()) and bool(lease.get("handoff")) and lease.get("host") == host()
             and time.time() < lease_expiry(d))
 
 
@@ -1101,6 +1101,12 @@ def note_session(d: dict, sid: str) -> None:
     d["sessions"] = rows[-SESSIONS_KEEP:]
 
 
+def resume_lease(d: dict, **options) -> None:
+    if d.get("home") in (None, host()):
+        check_saved_answers(d)
+    take_lease(d, **options)
+
+
 def cmd_claim(job: str) -> None:
     """Take or refresh this session's lease. Parallel mode on (build step
     6), a free or stale lease and a session caller: under parallel.lock the
@@ -1125,11 +1131,11 @@ def cmd_claim(job: str) -> None:
                 if not ok:
                     die(f"no room to drive {job} now: {why}", 3)
                 timing_event("eligible", d, admitted_from=d.get("lease_generation", 0))
-            take_lease(d, acquire=True)
+            resume_lease(d, acquire=True)
             save(d)
         print(json.dumps({"id": job, "lease": lease_state(d)}))
         return
-    take_lease(d, handoff=True)
+    resume_lease(d, handoff=True)
     save(d)
     print(json.dumps({"id": job, "lease": lease_state(d)}))
 
@@ -1175,7 +1181,7 @@ def cmd_handoff(job: str) -> None:
 
 def let_go(d: dict) -> None:
     """GOO-899: drop this session's own live lease on job `d`, a job the
-    loop now skips (its repo folder is not on this Mac): it would rank
+    loop cannot resume here. Otherwise it would rank
     first again on every pass, and in mode on fill a slot, until it lapsed.
     `d["lease"]` is cleared too, for the caller's list."""
     if not session_id() or lease_state(d) != "mine":
@@ -1283,10 +1289,9 @@ def cmd_active(argv: list[str] | None = None) -> None:
             # still holds this Mac (below), as any job does.
             manual.append(d["id"])
             continue
-        missing = folder_skip(d)
+        missing = resume_skip(d)
         if missing:
-            # GOO-899: its session cannot open here; never handed out, and
-            # this session's own lease on it is let go.
+            # Relinquish only this session's own lease on a skipped job.
             let_go(d)
             skipped.append({"id": d["id"], "why": missing})
             continue
@@ -1315,7 +1320,7 @@ def cmd_active(argv: list[str] | None = None) -> None:
         rows = [top] + [r for r in rows if r is not top]
     if top["lease"] != "other" and session_id():
         d = load(top["id"])
-        take_lease(d)  # exits 3 if another session took it meanwhile
+        resume_lease(d)  # exits 3 if another session took it meanwhile
         save(d)
         top["lease"] = "mine"
     print(json.dumps(with_next({**top, "others": [r["id"] for r in rows[1:]], "elsewhere": elsewhere,
@@ -1354,9 +1359,7 @@ def _active_on(k: int) -> None:
             missing = loop_skip(d)  # GOO-904: admit's `drive <job> first` uses it too
             if missing:
                 if autonomous_ok(job_repo(d)):
-                    # GOO-899 (folder_skip, not one another session drives):
-                    # its session cannot open here: never handed out, and
-                    # this session's own lease on it is let go.
+                    # Do not refresh this session's lease on a skipped job.
                     let_go(d)
                     skipped.append({"id": d["id"], "why": missing})
                 continue  # GOO-879: never handed out; running, it still fills a slot
@@ -1366,7 +1369,7 @@ def _active_on(k: int) -> None:
         mine = [d for d in rows if lease_state(d) == "mine"]
         if mine:
             d = load(mine[0]["id"])
-            take_lease(d)  # exits 3 if another session took it meanwhile
+            resume_lease(d)  # exits 3 if another session took it meanwhile
             save(d)
             print(json.dumps(with_next({**_active_row(d, "mine"), "others": [r["id"] for r in rows if r["id"] != d["id"]],
                                         "elsewhere": elsewhere, "running": [r["id"] for r in running_here(jobs)],
@@ -1391,7 +1394,7 @@ def _active_on(k: int) -> None:
                 continue
             d = load(d["id"])
             timing_event("eligible", d, admitted_from=d.get("lease_generation", 0))
-            take_lease(d, acquire=True)
+            resume_lease(d, acquire=True)
             save(d)
             print(json.dumps(with_next({**_active_row(d, "mine"), "others": [r["id"] for r in rows if r["id"] != d["id"]],
                                         "elsewhere": elsewhere, "running": [r["id"] for r in running_here(jobs)],
@@ -1416,14 +1419,14 @@ def _active_extra(k: int) -> None:
                   key=lambda d: d["id"])
     skipped = []
     for d in mine:
-        missing = folder_skip(d)
+        missing = resume_skip(d)
         if missing:
-            let_go(d)   # GOO-899: its session cannot open here
+            let_go(d)
             skipped.append({"id": d["id"], "why": missing})
     mine = [d for d in mine if d["id"] not in {x["id"] for x in skipped}]
     if mine:
         d = load(mine[0]["id"])
-        take_lease(d)  # exits 3 if another session took it meanwhile
+        resume_lease(d)  # exits 3 if another session took it meanwhile
         save(d)
         print(json.dumps(with_next({"id": d["id"], "phase": d["phase"], "round": d.get("round"),
                                     "linear": d.get("linear"), "pr": d.get("pr"), "lease": "mine",

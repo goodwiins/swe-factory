@@ -11,7 +11,7 @@ Modes off and shadow must not change anything that gates today:
 test_factory.py again with the mode file forced to `off`, `shadow`, and
 `gate` with a gate date after every test job was made.
 
-Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q
+Run from the checkout: ./run-tests.sh test_verify_s3.py
 """
 from __future__ import annotations
 

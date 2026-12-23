@@ -3,7 +3,7 @@
 contract of the text it changes. The files are the staged tree's, which
 mirrors ~/.claude (BIN is <tree>/factory/bin).
 
-Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q
+Run from the checkout: ./run-tests.sh test_parallel_text.py
 """
 from __future__ import annotations
 

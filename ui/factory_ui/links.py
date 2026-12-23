@@ -38,10 +38,8 @@ def _pr(value: Any, repo_url: str | None) -> str | None:
     return repo_url + "/pull/" + text if _PR.fullmatch(text) else None
 
 
-def _issue(value: Any) -> str | None:
-    if isinstance(value, str) and _ISSUE.fullmatch(value):
-        return config.LINEAR_ISSUE_URL + value
-    return None
+def issue_id(value: Any) -> str | None:
+    return value if isinstance(value, str) and _ISSUE.fullmatch(value) else None
 
 
 def add(row: dict[str, Any], repos: dict[str, str] | None = None) -> dict[str, Any]:
@@ -52,9 +50,10 @@ def add(row: dict[str, Any], repos: dict[str, str] | None = None) -> dict[str, A
         return row
     repo = row["repo"] if "repo" in row else profiles.DEFAULT
     repo_url = _repo_url(repo, repos or {})
+    issue = issue_id(row.get("linear"))
     return {
         **row,
         "repo_url": repo_url,
         "pr_url": _pr(row.get("pr"), repo_url),
-        "linear_url": _issue(row.get("linear")),
+        "linear_url": config.LINEAR_ISSUE_URL + issue if issue else None,
     }

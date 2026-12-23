@@ -17,6 +17,8 @@ CHANNELS = ("linear", "claude", "codex")
 CASES = {
     **{f"test_must_wait[{case}-{channel}]": "Keep the job parked. Check the current question and authority."
        for case in ("sensitive", "stale", "defer", "defer-after-missing", "cancel") for channel in CHANNELS},
+    **{f"test_saved_answer[{case}-{channel}]": "Check the numbered answer against the reopen record before use."
+       for case in ("edited", "substituted", "stale", "missing", "legacy", "link", "original") for channel in CHANNELS},
     **{f"test_mismatched_record[{channel}]": "Compare the saved receipt with the recorded question."
        for channel in CHANNELS},
     **{f"test_conflicting_refresh[{state}]": "Check the decision kind before posting a new question."
