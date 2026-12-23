@@ -1,0 +1,28 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "summary", "findings"],
+  "properties": {
+    "verdict": {"type": "string", "enum": ["PASS", "CHANGES"]},
+    "summary": {"type": "string"},
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["severity", "file", "line", "problem", "failure_scenario", "fix",
+                     "preexisting_on_base", "in_spec_scope"],
+        "properties": {
+          "severity": {"type": "string", "enum": ["P0", "P1", "P2", "P3"]},
+          "file": {"type": "string"},
+          "line": {"type": "integer"},
+          "problem": {"type": "string"},
+          "failure_scenario": {"type": "string"},
+          "fix": {"type": "string"},
+          "preexisting_on_base": {"type": "boolean"},
+          "in_spec_scope": {"type": "boolean"}
+        }
+      }
+    }
+  }
+}

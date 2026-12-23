@@ -1,0 +1,1264 @@
+#!/usr/bin/env python3
+"""PostToolUse hook (matcher Edit|Write|MultiEdit): lint the one file a
+factory builder just edited, with the same pinned tools CI uses.
+
+Scope: only files inside a factory job worktree
+(<repo>/.claude/worktrees/factory-<job id>/...). Anything else exits 0 at once.
+
+  .py                          ruff check, black --check, isort --check-only,
+                               pinned like .github/workflows/test-pipeline.yml,
+                               run from the worktree root so the repo's
+                               pyproject.toml applies (same as CI).
+  frontend/app/**, frontend/src/** .{ts,tsx,js,jsx,mjs,cjs}
+                               the worktree's eslint (frontend/node_modules/.bin,
+                               else <worktree>/node_modules/.bin: the repo's
+                               .npmrc sets pnpm node-linker=hoisted), run from
+                               frontend/ with the repo config. Only what CI lints
+                               (`pnpm exec eslint app src`); generated types
+                               excluded. Errors fail; warnings fail only above
+                               the file's count in frontend/quality-baseline.json
+                               (the CI ratchet).
+
+Findings: exit 2 with a short report on stderr. Per the hooks reference, exit 2
+on PostToolUse "Shows stderr to Claude; the tool already ran", so the builder
+sees it next to the tool result and fixes the file.
+A tool that cannot run (missing, not in the uv cache, timed out, crashed) never
+blocks: a note goes to stderr and the hook exits 0. Both hooks use the offline
+uv cache and run worktree commands in the macOS process sandbox.
+
+Time: one overall deadline (FACTORY_EDIT_DEADLINE, default 120 s) under the
+150 s settings timeout; every probe and run gets what is left of it.
+
+Processes: every tool runs in its own process group, recorded in
+<job folder>/hook-groups/<script>-<pid>.json while it runs. SIGTERM, SIGHUP or
+SIGINT kills those groups and exits 0; so does the parent dying (reparenting).
+A deadline kills the group. A SIGKILL of the hook itself cannot be caught, so
+before the first command starts the hook spawns one watchdog (this file run as
+`--watchdog <hook pid> <record dir>`, in its own session, no inherited
+stdio). It polls its own parent pid every 0.25 s; once the hook is gone (even
+as an unreaped zombie) it reaps that hook's record and exits. Records the
+watchdog could not handle (it was killed too) are reaped at the next start of
+either hook. A command that exits while something it started (outside its
+group) still holds its stdout is read for PIPE_GRACE s more, then the pipes
+are closed and its real exit code is used.
+
+This file is also the shared library of factory-related-tests (Procs,
+reap_stale, check_python, check_frontend), loaded by path.
+
+Runs under /usr/bin/python3 (3.9). Hook input documented fields used:
+tool_name, tool_input.file_path, cwd.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from functools import lru_cache
+
+WORKTREE_RE = re.compile(r"^(.*/\.claude/worktrees/factory-(\d{4}-\d{2}-\d{2}-[a-z0-9-]+))/")
+PY_PINS = (("ruff", "0.15.15"), ("black", "26.5.1"), ("isort", "5.13.2"))
+FRONTEND_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+GENERATED_PREFIXES = ("frontend/src/types/generated/",)
+ESLINT_DIRS = ("frontend/app/", "frontend/src/")  # CI: pnpm exec eslint app src
+TOOL_TIMEOUT = 60
+# The rest of CI's lint job, for the stop hook / --check only (too slow for
+# the edit hook): mypy over ADDED .py files (the changed-file gate) and
+# bandit over backend/src against the repo's baseline (the security job).
+# GOO-815: a builder that ran only ruff/black/isort handed CI a red mypy.
+MYPY_PIN = ("mypy", "1.7.1", ("types-redis==4.6.0.20241004",))
+BANDIT_PIN = ("bandit", "1.9.4", ())
+BANDIT_BASELINE = "backend/.bandit-baseline.json"
+TYPE_TIMEOUT = 120
+PROBE_OFFLINE = 5
+MAX_LINES = 40
+STALE_AGE = 3600  # no hook lives this long (stop hook timeout is 900 s)
+START_SLACK = 3  # seconds between a recorded spawn time and ps's lstart
+PIPE_GRACE = 3.0  # seconds to keep reading a command's pipes after it exited
+DRAIN_AFTER_KILL = 5.0  # seconds to read the pipes after a timeout kill
+WATCHDOG_POLL = 0.25
+SIGNAL_POLL = 0.1  # seconds between wake-ups while a thread waits for worker threads
+
+
+def note(msg: str) -> None:
+    print(f"factory-edit-check: {msg}", file=sys.stderr)
+
+
+def factory_home() -> str:
+    return os.environ.get("FACTORY_HOME") or os.path.expanduser("~/.claude/factory")
+
+
+def edit_deadline() -> float:
+    try:
+        return float(os.environ.get("FACTORY_EDIT_DEADLINE", "120"))
+    except ValueError:
+        return 120.0
+
+
+def eslint_target(rel: str) -> bool:
+    """Only files CI's frontend ratchet lints (eslint app src)."""
+    return rel.startswith(ESLINT_DIRS) and rel.endswith(FRONTEND_SUFFIXES) \
+        and not rel.startswith(GENERATED_PREFIXES) and "/node_modules/" not in rel
+
+
+def target(payload: dict) -> tuple[str, str, str] | None:
+    """(worktree root, repo-relative path, job id) when the edited file is
+    inside a factory worktree, else None."""
+    ti = payload.get("tool_input")
+    if not isinstance(ti, dict):
+        return None
+    path = ti.get("file_path")
+    if not isinstance(path, str) or not path:
+        return None
+    if not os.path.isabs(path):
+        cwd = payload.get("cwd")
+        if not isinstance(cwd, str):
+            return None
+        path = os.path.join(cwd, path)
+    path = os.path.normpath(path)
+    m = WORKTREE_RE.match(path)
+    if not m:
+        return None
+    root = m.group(1)
+    rel = path[len(root) + 1:]
+    if not rel or rel.startswith("../"):
+        return None
+    return root, rel, m.group(2)
+
+
+# ---------------------------------------------------------------- processes
+
+
+def pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def ps_table() -> dict | None:
+    """{pid: (pgid, start epoch seconds)} for every process, or None."""
+    import subprocess
+    import time
+
+    try:
+        out = subprocess.run(["ps", "-axo", "pid=,pgid=,lstart="], capture_output=True, text=True,
+                             timeout=10, env=dict(os.environ, LC_ALL="C", LANG="C")).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    table = {}
+    for ln in out.splitlines():
+        parts = ln.split(None, 2)
+        if len(parts) != 3:
+            continue
+        try:
+            start = time.mktime(time.strptime(" ".join(parts[2].split()), "%a %b %d %H:%M:%S %Y"))
+            table[int(parts[0])] = (int(parts[1]), start)
+        except (ValueError, OverflowError):
+            continue
+    return table or None
+
+
+def reap_stale(record_dir: str | None, dead_owner: int | None = None) -> list:
+    """Kill the process groups recorded by hooks that died without cleaning up
+    (owner pid gone, or the record is older than any hook can live; the
+    watchdog passes `dead_owner`, its parent that it saw exit, which may still
+    be an unreaped zombie that kill(pid, 0) reports as alive). A group
+    is killed only when ps shows it is still the one recorded: its leader
+    (pid == pgid) started within START_SLACK s of the recorded spawn time, or,
+    with the leader gone, every member started after the spawn (a pgid cannot
+    be reused while its group still has members). Returns the killed pgids."""
+    import signal
+    import time
+
+    if not record_dir:
+        return []
+    try:
+        names = sorted(os.listdir(record_dir))
+    except OSError:
+        return []
+    now = time.time()
+    stale = []
+    for n in names:
+        path = os.path.join(record_dir, n)
+        if not n.endswith(".json"):
+            continue
+        try:
+            with open(path) as f:
+                rec = json.load(f)
+            owner = int(rec.get("owner"))
+            age = now - os.path.getmtime(path)
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+        if owner == os.getpid() or (owner != dead_owner and pid_alive(owner) and age < STALE_AGE):
+            continue
+        stale.append((path, rec))
+    if not stale:
+        return []
+    table = ps_table()
+    if table is None:
+        return []
+    killed = []
+    for path, rec in stale:
+        for g in rec.get("groups") or []:
+            try:
+                pgid, t = int(g["pgid"]), float(g["t"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if pgid <= 1 or pgid == os.getpgrp():
+                continue
+            members = [st for pg, st in table.values() if pg == pgid]
+            if not members:
+                continue
+            leader = table.get(pgid)
+            if leader is not None and leader[0] == pgid:
+                ours = abs(leader[1] - t) <= START_SLACK and all(st >= t - START_SLACK for st in members)
+            else:
+                ours = all(st >= t - START_SLACK for st in members)
+            if not ours:
+                continue
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+                killed.append(pgid)
+            except OSError:
+                pass
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    return killed
+
+
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+SANDBOX_UNAVAILABLE = "macOS builder command sandbox unavailable"
+SYSTEM_PATH = "/opt/homebrew/opt/node@24/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+SYSTEM_READS = ("/System", "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/libexec", "/usr/share",
+                "/bin", "/sbin", "/Library/Developer/CommandLineTools", "/opt/homebrew/Cellar",
+                "/opt/homebrew/opt", "/opt/homebrew/bin", "/opt/homebrew/lib",
+                "/opt/homebrew/share", "/opt/homebrew/etc/openssl@3",
+                "/opt/homebrew/etc/ca-certificates", "/usr/local/Cellar", "/usr/local/opt",
+                "/usr/local/bin", "/usr/local/lib", "/private/var/db/timezone", "/private/var/select")
+SYSTEM_FILES = ("/", "/etc", "/tmp", "/var", "/private/etc/localtime", "/private/etc/hosts",
+                "/opt/homebrew/etc/openssl@4/openssl.cnf",
+                "/private/etc/paths", "/private/etc/passwd", "/private/etc/group",
+                "/private/var/db/xcode_select_link", "/dev/null", "/dev/zero",
+                "/dev/random", "/dev/urandom")
+
+
+def sandbox_available() -> bool:
+    return sys.platform == "darwin" and os.access(SANDBOX_EXEC, os.X_OK)
+
+
+def within(path: str, root: str) -> bool:
+    return path == root or path.startswith(root + os.sep)
+
+
+def safe_root(path: str) -> str:
+    """Resolve system aliases in the parent without following a link in its final entry."""
+    path = os.path.abspath(path)
+    return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+
+
+@lru_cache(maxsize=1)
+def developer_directory() -> str | None:
+    """Allow only the system-selected developer tools used by Apple's executable shims."""
+    import subprocess
+
+    try:
+        result = subprocess.run(["/usr/bin/xcode-select", "--print-path"],
+                                cwd="/", env={"PATH": "/usr/bin:/bin"},
+                                capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode:
+        return None
+    path = os.path.realpath(result.stdout.strip())
+    if path == "/Library/Developer/CommandLineTools" or re.fullmatch(
+            r"/Applications/Xcode[^/]*\.app/Contents/Developer", path):
+        return path
+    return None
+
+
+def developer_runtime(env: dict, cmd: list, developer: str | None) -> tuple[list, tuple]:
+    """Use installed tools directly. Xcode's /usr/bin shims can require host preferences."""
+    import shutil
+
+    roots = ()
+    if developer:
+        bundle = (os.path.dirname(os.path.dirname(developer))
+                  if developer.startswith("/Applications/") else developer)
+        roots = (bundle,)
+        bin_dir = os.path.join(developer, "usr", "bin")
+        if "RUN_CI_BASH" in env and os.access(os.path.join(bin_dir, "git"), os.X_OK):
+            # Shell fixtures clear GIT_* before creating disposable repos.
+            # Use the selected developer Git just like our own Git calls.
+            # Homebrew Git otherwise needs access to its global gitconfig.
+            env["PATH"] = bin_dir + os.pathsep + env["PATH"]
+        else:
+            env["PATH"] = env["PATH"].replace(":/usr/bin:", f":{bin_dir}:/usr/bin:", 1)
+        env["DEVELOPER_DIR"] = developer
+    if cmd[0] not in ("/usr/bin/git", "/usr/bin/python3"):
+        return cmd, roots
+    name = os.path.basename(cmd[0])
+    if developer:
+        direct = os.path.realpath(os.path.join(developer, "usr", "bin", name))
+        if within(direct, roots[0]) and os.access(direct, os.X_OK):
+            return [direct, *cmd[1:]], roots
+    # Homebrew remains usable when a system-selected Xcode lacks the tool.
+    installed = shutil.which(name, path=env["PATH"])
+    if installed:
+        direct = os.path.realpath(installed)
+        if any(within(direct, root) for root in ("/opt/homebrew/Cellar", "/usr/local/Cellar",
+                                                 "/Library/Developer/CommandLineTools")):
+            return [direct, *cmd[1:]], roots
+    return cmd, roots
+
+
+def sandbox_profile(tree: str, scratch: str, reads: tuple) -> str:
+    """Restrict the command and its descendants to the job and runtime files."""
+    import json
+
+    def filters(kind, paths):
+        return " ".join(f"({kind} {json.dumps(p, ensure_ascii=False)})" for p in sorted(set(paths)))
+
+    git_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(tree))), ".git")
+    git_entry = os.path.join(tree, ".git")
+    # Git worktrees refer to the enclosing checkout's .git/worktrees entry.
+    # Never turn a worktree-supplied gitdir or commondir into a sandbox grant.
+    admin = [git_dir] if os.path.isdir(git_dir) and os.path.realpath(git_dir) == git_dir else []
+    roots = (*SYSTEM_READS, tree, scratch, *admin, *reads)
+    ancestors = []
+    for path in (*roots, *SYSTEM_FILES):
+        parent = os.path.dirname(path)
+        while parent and parent != "/":
+            ancestors.append(parent)
+            parent = os.path.dirname(parent)
+    return "\n".join([
+        "(version 1)", "(allow default)", "(deny file-read*)",
+        f"(allow file-read* {filters('subpath', roots)} {filters('literal', SYSTEM_FILES)})",
+        '(deny file-read* (subpath "/System/Volumes/Data") (subpath "/Library/Keychains"))',
+        f"(allow file-read-metadata {filters('literal', ancestors)})",
+        "(deny file-write*)",
+        f"(allow file-write* {filters('subpath', (tree, scratch))} (literal \"/dev/null\"))",
+        f"(deny file-write* {filters('subpath', (git_entry, *admin))} "
+        f"{filters('literal', (tree, scratch))})",
+        "(deny network*)", "(deny system-socket)", "(deny mach-lookup)",
+        '(allow mach-lookup (global-name "com.apple.logd") '
+        '(global-name "com.apple.system.notification_center") (global-name "com.apple.FSEvents"))',
+        "(deny lsopen appleevent-send job-creation file-link)",
+        "(deny signal)", "(allow signal (target same-sandbox))",
+        "(deny process-info* (require-not (target same-sandbox)))",
+        '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
+    ])
+
+
+def tiktoken_cache() -> str | None:
+    """<factory home>/cache/tiktoken, the cache the verifier's verify-prep
+    seeds, when it is a real folder; a link anywhere under the factory home
+    would widen the sandbox's reads, so it is None then. factory-related-tests
+    grants it to NOUS backend test runs only (GOO-1033)."""
+    home = os.path.realpath(factory_home())
+    path = os.path.join(home, "cache", "tiktoken")
+    try:
+        if os.path.realpath(path) != path or not os.path.isdir(path):
+            return None
+    except OSError:
+        return None
+    return path
+
+
+def builder_env(scratch: str, *, git_only: bool = False) -> dict:
+    env = {"HOME": scratch, "TMPDIR": scratch, "XDG_CONFIG_HOME": scratch, "XDG_CACHE_HOME": scratch,
+           "PATH": SYSTEM_PATH, "LANG": "en_US.UTF-8", "CI": "1", "NO_COLOR": "1",
+           "ENVIRONMENT": "testing", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1",
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_OPTIONAL_LOCKS": "0",
+           "GIT_TERMINAL_PROMPT": "0"}
+    if git_only:
+        env["GIT_ATTR_NOSYSTEM"] = "1"
+    return env
+
+
+class Procs:
+    """Runs commands each in its own process group, records the live groups in
+    <record_dir>/<name>-<pid>.json, and kills them on a signal, on the parent's
+    death, or on a per-command timeout."""
+
+    def __init__(self, record_dir: str | None, name: str):
+        import threading
+        import time
+
+        self.dir = record_dir
+        self.path = os.path.join(record_dir, f"{name}-{os.getpid()}.json") if record_dir else None
+        self.lock = threading.RLock()
+        self.live = {}  # pgid -> {"pgid", "t", "cmd"}
+        self.cancelled = False
+        self.main_spawning = False
+        self.ppid = os.getppid()
+        self.t0 = time.time()
+        self.cleanup_globs = []  # temp files to remove on cancel
+        self.on_cancel = []  # callables run on cancel, before the exit
+        self.exit_code = 0  # exit status after a cancel (the --check CLI sets 4)
+        self.watchdog = None  # pid of the watchdog, once spawned
+
+    def _ensure_watchdog(self) -> None:
+        """Spawn the SIGKILL watchdog once, before the first recorded group.
+        Own session (a signal to the hook's group must not reach it) and no
+        inherited stdio (Claude Code waits for the hook's pipes to close)."""
+        import subprocess
+
+        if self.watchdog is not None or not self.dir:
+            return
+        self.watchdog = 0
+        try:
+            w = subprocess.Popen([sys.executable or "/usr/bin/python3", "-I", os.path.abspath(__file__),
+                                  "--watchdog", str(os.getpid()), self.dir],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
+            self.watchdog = w.pid
+        except OSError:
+            pass  # no watchdog: the next hook start still reaps a SIGKILLed hook's groups
+
+    # -- record file
+    def _save(self) -> None:
+        if not self.path:
+            return
+        try:
+            if self.live:
+                os.makedirs(self.dir, exist_ok=True)
+                tmp = f"{self.path}.tmp"
+                with open(tmp, "w") as f:
+                    json.dump({"owner": os.getpid(), "owner_t": self.t0,
+                               "groups": list(self.live.values())}, f)
+                os.replace(tmp, self.path)
+            elif os.path.exists(self.path):
+                os.unlink(self.path)
+        except OSError:
+            pass
+
+    def close(self) -> None:
+        with self.lock:
+            self.live.clear()
+            self._save()
+
+    # -- cancellation
+    def install_signal_handlers(self) -> None:
+        import signal
+
+        for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            try:
+                signal.signal(s, self._on_signal)
+            except (ValueError, OSError):
+                pass
+
+    def _on_signal(self, signum, frame) -> None:
+        self.cancelled = True
+        if self.main_spawning:
+            return  # the main thread is inside spawn: it cancels once the group is recorded
+        self.cancel()
+
+    def orphaned(self) -> bool:
+        return os.getppid() != self.ppid
+
+    def cancel(self) -> None:
+        """Kill every recorded group, drop the record, run `on_cancel`, exit
+        with `exit_code` (0 for the hooks) without writing any state or
+        report."""
+        import glob
+        import signal
+        import time
+
+        self.cancelled = True
+        with self.lock:
+            groups = list(self.live)
+            for pgid in groups:
+                try:
+                    os.killpg(pgid, signal.SIGTERM)
+                except OSError:
+                    pass
+            end = time.monotonic() + 1.0
+            while time.monotonic() < end and any(_group_exists(g) for g in groups):
+                time.sleep(0.05)
+            for pgid in groups:
+                try:
+                    os.killpg(pgid, signal.SIGKILL)
+                except OSError:
+                    pass
+            self.live.clear()
+            self._save()
+        for pattern in self.cleanup_globs:
+            for p in glob.glob(pattern):
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
+        for fn in self.on_cancel:
+            try:
+                fn()
+            except Exception:  # noqa: BLE001 - a cleanup must never stop the exit
+                pass
+        os._exit(self.exit_code)
+
+    def preview_index(self, tree, scratch, env, sandbox, git, deadline):
+        """Give one test lane a private staging area. Even reading the worktree's
+        Git paths and copying its index must stay inside the builder sandbox."""
+        import shlex
+        import tempfile
+        import time
+
+        def invoke(*argv, environ=env):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            rc, out, _ = self.run([*sandbox, *argv], tree, min(30, left), env=environ)
+            return out if rc == 0 else None
+
+        opts = [git, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+                "-c", "core.splitIndex=false"]
+        paths = invoke(*opts, "rev-parse", "--path-format=absolute", "--git-path", "index",
+                       "--git-path", "objects")
+        if not paths or len(paths.splitlines()) != 2:
+            return False
+        index, objects = paths.splitlines()
+        if not os.path.isabs(index) or not os.path.isabs(objects) or os.pathsep in objects:
+            return False
+        private = os.path.join(scratch, "index")
+        if invoke("/bin/cp", "-P", index, private) is None or os.path.islink(private):
+            return False
+        store = os.path.join(scratch, "objects")
+        os.mkdir(store)
+        preview = dict(GIT_INDEX_FILE=private, GIT_OBJECT_DIRECTORY=store,
+                       GIT_ALTERNATE_OBJECT_DIRECTORIES=objects)
+        if invoke(*opts, "add", "--all", "--", ".", environ={**env, **preview}) is None:
+            return False
+
+        # An inherited GIT_INDEX_FILE would also capture git init/add in a
+        # test's own disposable repository. Scope the preview to Git reads
+        # in this worktree. Explicit repository overrides keep normal Git.
+        bindir = tempfile.mkdtemp(dir=scratch)
+        launcher = os.path.join(bindir, "git")
+        with open(launcher, "x", encoding="utf-8") as f:
+            f.write("#!/bin/sh\n")
+            f.write(f"git={shlex.quote(git)}\nroot={shlex.quote(os.path.realpath(tree))}\n")
+            f.write('''# Resolve repeated -C options in a subshell. Keep the caller's cwd
+# and arguments intact, including explicit repository overrides.
+read_root() {
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -C)
+        [ "$#" -gt 1 ] || return 1
+        if [ -n "$2" ]; then cd -P -- "$2" || return 1; fi
+        shift 2 ;;
+      -c) [ "$#" -gt 1 ] || return 1; shift 2 ;;
+      --no-pager|--no-optional-locks|--literal-pathspecs) shift ;;
+      ls-files|show|diff|status|grep|cat-file|diff-index|diff-files)
+        "$git" rev-parse --show-toplevel
+        return ;;
+      *) return 1 ;;
+    esac
+  done
+}
+if [ -z "$GIT_INDEX_FILE$GIT_DIR$GIT_WORK_TREE$GIT_OBJECT_DIRECTORY" ] &&
+   [ "$(read_root "$@" 2>/dev/null)" = "$root" ]; then
+''')
+            for key, value in preview.items():
+                f.write(f"  export {key}={shlex.quote(value)}\n")
+            f.write('fi\nexec "$git" "$@"\n')
+        os.chmod(launcher, 0o700)
+        env["PATH"] = bindir + os.pathsep + env["PATH"]
+        return True
+
+    def run_worktree(self, cmd: list, root: str, cwd: str, timeout: float, *,
+                     reads: tuple = (), merge_stderr: bool = False, git_only: bool = False, node: bool = False,
+                     env_extra: dict | None = None, preview_index: bool = False):
+        """Run cmd in the builder sandbox. env_extra adds variables to the
+        sandbox's fixed environment and may not replace one of them."""
+        import tempfile
+
+        if not sandbox_available():
+            return None, "", SANDBOX_UNAVAILABLE
+        tree = safe_root(root)
+        workdir = os.path.realpath(cwd)
+        if not WORKTREE_RE.match(tree + "/") or os.path.realpath(root) != tree or not within(workdir, tree):
+            return None, "", "invalid builder command worktree or working directory"
+        with tempfile.TemporaryDirectory(prefix="factory-builder-") as temp:
+            scratch = os.path.realpath(temp)
+            env = builder_env(scratch, git_only=git_only)
+            # SQLite checks write access on the directory itself before spilling.
+            # The sandbox protects the scratch root but permits its children.
+            env["SQLITE_TMPDIR"] = tempfile.mkdtemp(prefix="sqlite-", dir=scratch)
+            for key, value in (env_extra or {}).items():
+                if key in env:
+                    return None, "", f"builder command env may not override {key}"
+                env[key] = value
+            developer = developer_directory()
+            cmd, tool_roots = developer_runtime(env, cmd, developer)
+            reads += tool_roots
+            node_bin = os.environ.get("FACTORY_NODE_BIN") if node else None
+            if node_bin:
+                exe = os.path.join(node_bin, "node")
+                if not os.path.isabs(node_bin) or os.pathsep in node_bin or not os.access(exe, os.X_OK):
+                    return None, "", "FACTORY_NODE_BIN must name a directory containing an executable node"
+                if within(os.path.realpath(exe), tree):
+                    return None, "", "FACTORY_NODE_BIN must name an operator-managed runtime"
+                reads += (os.path.realpath(exe),)
+                env["PATH"] = node_bin + os.pathsep + env["PATH"]
+            profile = sandbox_profile(tree, scratch, reads)
+            if preview_index:
+                import time
+
+                deadline = time.monotonic() + timeout
+                git, _ = developer_runtime(env.copy(), ["/usr/bin/git"], developer)
+                if not self.preview_index(tree, scratch, env, [SANDBOX_EXEC, "-p", profile], git[0], deadline):
+                    return None, "", "could not prepare the private Git index"
+                if cmd[0] == git[0]:
+                    cmd = ["git", *cmd[1:]]
+                timeout = deadline - time.monotonic()
+                if timeout <= 0:
+                    return None, "", "no time left after preparing the private Git index"
+            argv = [SANDBOX_EXEC, "-p", profile, *cmd]
+            return self.run(argv, workdir, timeout, env=env, merge_stderr=merge_stderr)
+
+    # -- running
+    def run(self, cmd: list, cwd: str, timeout: float, env: dict | None = None,
+            merge_stderr: bool = False):
+        """(returncode, stdout, stderr); returncode None when it could not
+        start or timed out (the reason is in stderr). With merge_stderr the
+        combined output is in stdout."""
+        import subprocess
+        import threading
+        import time
+
+        if self.cancelled:
+            self.cancel()
+        is_main = threading.current_thread() is threading.main_thread()
+        executable = cmd[3] if cmd[0] == SANDBOX_EXEC else cmd[0]
+        name = os.path.basename(str(executable))
+        with self.lock:
+            if self.cancelled:
+                # GOO-902: a cancel ended while this thread waited for the
+                # lock. Its groups are already killed, so a command started
+                # now would outlive the hook, perhaps with no record.
+                self.cancel()
+            if is_main:
+                self.main_spawning = True
+            try:
+                self._ensure_watchdog()
+                p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT if merge_stderr else subprocess.PIPE,
+                                     stdin=subprocess.DEVNULL, text=True, errors="replace",
+                                     start_new_session=True)
+            except OSError as e:
+                if self.cancelled:
+                    self.cancel()  # GOO-902: a signal during the failed start must not be lost
+                return None, "", f"cannot start {executable}: {e}"
+            finally:
+                if is_main:
+                    self.main_spawning = False
+            self.live[p.pid] = {"pgid": p.pid, "t": time.time(), "cmd": name}
+            self._save()
+        if self.cancelled:
+            self.cancel()
+        end = time.monotonic() + max(0.5, timeout)
+        out = err = None
+        exited_at = None  # when the command itself exited while its pipes stayed open
+        try:
+            while True:
+                left = end - time.monotonic()
+                try:
+                    out, err = p.communicate(timeout=max(0.05, min(1.0, left)))
+                    break
+                except subprocess.TimeoutExpired as e:
+                    if self.orphaned():
+                        self.cancel()
+                    now = time.monotonic()
+                    if p.poll() is not None:
+                        # The command is done, but a process it started (in
+                        # another session or still in its group) holds the
+                        # pipe. Read a little longer, then stop waiting.
+                        if exited_at is None:
+                            exited_at = now
+                        elif now - exited_at >= PIPE_GRACE:
+                            _kill_group(p)
+                            out, err = _give_up(p, e)
+                            err = (err + f"\n{name} exited {p.returncode}; its output pipe was still "
+                                   f"held open {PIPE_GRACE:.0f}s later, reading stopped").strip()
+                            break
+                    if now >= end:
+                        _kill_group(p)
+                        try:
+                            out, err = p.communicate(timeout=DRAIN_AFTER_KILL)
+                        except subprocess.TimeoutExpired as e2:
+                            out, err = _give_up(p, e2)
+                        if exited_at is not None:
+                            break  # it finished before the budget: its exit code stands
+                        msg = f"{name} timed out after {int(timeout)}s"
+                        return None, out or "", ((err or "") + "\n" + msg).strip()
+        finally:
+            with self.lock:
+                self.live.pop(p.pid, None)
+                self._save()
+        return p.returncode, out or "", err or ""
+
+
+def _kill_group(p) -> None:
+    import signal
+
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except OSError:
+        if p.returncode is None:
+            try:
+                p.kill()
+            except OSError:
+                pass
+
+
+def _as_text(x) -> str:
+    if x is None:
+        return ""
+    return x.decode("utf-8", "replace") if isinstance(x, bytes) else x
+
+
+def _give_up(p, exc) -> tuple:
+    """Stop reading a command whose pipes something else holds open: keep
+    what was read so far (TimeoutExpired carries it, as bytes on POSIX),
+    close our ends, reap the command."""
+    import subprocess
+
+    out, err = _as_text(getattr(exc, "output", None)), _as_text(getattr(exc, "stderr", None))
+    for f in (p.stdout, p.stderr):
+        try:
+            if f:
+                f.close()
+        except OSError:
+            pass
+    try:
+        p.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        pass
+    return out, err
+
+
+def watchdog(hook_pid: int, record_dir: str) -> int:
+    """`--watchdog` mode: wait for the hook (our parent) to go, then reap the
+    groups it left recorded. getppid() changes the moment the hook exits,
+    even while it is a zombie its own parent has not reaped yet."""
+    import time
+
+    end = time.monotonic() + STALE_AGE
+    while os.getppid() == hook_pid:
+        if time.monotonic() >= end:
+            return 0  # no hook lives this long; the next hook start reaps by age
+        time.sleep(WATCHDOG_POLL)
+    reap_stale(record_dir, dead_owner=hook_pid)
+    # factory-related-tests' running marker (<job folder>/related-tests.running),
+    # when the dead hook still owns it
+    marker = os.path.join(os.path.dirname(os.path.normpath(record_dir)), "related-tests.running")
+    try:
+        with open(marker) as f:
+            owner = int(json.load(f).get("pid"))
+        if owner == hook_pid:
+            os.unlink(marker)
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return 0
+
+
+def results_of(futures: list) -> list:
+    """The futures' results, in their order. Waits in SIGNAL_POLL steps, never
+    in one lock: Python runs a signal handler on the main thread only, when
+    that thread next runs bytecode. The kernel may deliver the signal on a
+    worker thread, and that does not wake a main thread blocked in
+    Future.result(), Executor.map() or a join. The cancel would then wait for
+    the slowest command."""
+    from concurrent.futures import wait
+
+    pending = set(futures)
+    while pending:
+        pending = wait(pending, timeout=SIGNAL_POLL).not_done
+    return [f.result() for f in futures]
+
+
+def _group_exists(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def nous_lint(job_id: str) -> bool:
+    """Does the job get the NOUS lint (CI pins, eslint ratchet)? Yes for a
+    NOUS job (job.json without `repo`, or "nous", or no job.json); for a
+    job of another repo profile only when its profile's lint mapping is
+    "nous". The lint is advisory, so a profile that cannot be read means
+    no NOUS lint (its pins would only mislead another repo's builder)."""
+    try:
+        with open(os.path.join(factory_home(), "jobs", job_id, "job.json")) as f:
+            job = json.load(f)
+    except (OSError, ValueError):
+        return True
+    if not isinstance(job, dict):
+        return True
+    cache = job.get("cache") if isinstance(job.get("cache"), dict) else {}
+    name = job.get("repo") or cache.get("repo") or "nous"
+    if name == "nous":
+        return True
+    if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", name):
+        return False
+    try:
+        with open(os.path.join(factory_home(), "repos", name + ".json")) as f:
+            prof = json.load(f)
+        return (prof.get("lint") or {}).get("mapping") == "nous"
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def record_dir_for(job_id: str) -> str | None:
+    folder = os.path.join(factory_home(), "jobs", job_id)
+    return os.path.join(folder, "hook-groups") if os.path.isdir(folder) else None
+
+
+# ---------------------------------------------------------------- tools
+
+
+def uvx_path() -> str | None:
+    import shutil
+
+    explicit = os.environ.get("FACTORY_UVX")
+    if explicit:
+        return explicit if os.access(explicit, os.X_OK) else None
+    found = shutil.which("uvx")
+    if found:
+        return found
+    home = os.path.expanduser("~/.local/bin/uvx")
+    return home if os.access(home, os.X_OK) else None
+
+
+def left(deadline: float) -> float:
+    import time
+
+    return deadline - time.monotonic()
+
+
+def pinned(procs: Procs, uvx: str, tool: str, version: str, root: str, deadline: float,
+           extra: tuple = (), python_version: str | None = None):
+    """Resolve the cached pin from a clean directory, then run its executable in the worktree sandbox."""
+    import tempfile
+
+    if not sandbox_available():
+        return None, SANDBOX_UNAVAILABLE
+    if not os.path.isabs(uvx) or within(os.path.realpath(uvx), os.path.realpath(root)):
+        return None, "invalid operator uvx path"
+    user_home = os.path.expanduser("~")
+    cache = os.path.realpath(os.environ.get("UV_CACHE_DIR") or os.path.join(user_home, ".cache", "uv"))
+    interpreters = python_runtimes()
+    spec = f"{tool}=={version}" if version else tool
+    python_args = ["--python", python_version] if python_version else []
+    executable = "python" if python_version else tool
+    with tempfile.TemporaryDirectory(prefix="factory-uv-") as scratch:
+        env = builder_env(scratch)
+        env.update(UV_CACHE_DIR=cache, UV_PYTHON_INSTALL_DIR=interpreters, UV_PYTHON_DOWNLOADS="never")
+        withs = [arg for dependency in extra for arg in ("--with", dependency)]
+        rc, out, err = procs.run([uvx, "--no-config", "--offline", *python_args, "--from", spec,
+                                  *withs, "python", "-I", "-c", "import sys; print(sys.prefix)"],
+                                 scratch, min(PROBE_OFFLINE, max(0.5, left(deadline))), env=env)
+    if rc is None:
+        return None, err.strip() or f"{spec} offline probe did not run"
+    if rc:
+        detail = err.strip().splitlines()
+        return None, f"{spec} unavailable ({detail[-1] if detail else 'offline cache miss'})"
+    prefix = os.path.realpath(out.strip())
+    command = os.path.join(prefix, "bin", executable)
+    if not within(prefix, cache) or not os.access(command, os.X_OK):
+        return None, f"{spec} resolved outside a usable cached environment"
+    return [command], ""
+
+
+def python_runtimes() -> str:
+    return os.path.realpath(os.environ.get("UV_PYTHON_INSTALL_DIR")
+                            or os.path.expanduser("~/.local/share/uv/python"))
+
+
+def run_python_lint(procs: Procs, cmd: list, root: str, timeout: float):
+    prefix = os.path.dirname(os.path.dirname(cmd[0]))
+    return procs.run_worktree(cmd, root, root, timeout, reads=(prefix, python_runtimes()))
+
+
+def black_each(procs: Procs, prefix: list, root: str, rels: list, deadline: float) -> tuple:
+    """`black --check --diff --quiet`, one file per run: over two or more
+    files `--diff` starts a multiprocessing Manager, whose AF_UNIX socket the
+    sandbox refuses (GOO-575), so a batch run exits 1 with no diff on clean
+    files. ([(rel, rc, stdout, stderr) per file run], why the runs stopped
+    early or "")."""
+    runs = []
+    for rel in rels:
+        if left(deadline) < 0.5:
+            return runs, "black: no time left in the hook deadline"
+        rc, out, err = run_python_lint(procs, prefix + ["--check", "--diff", "--quiet", rel], root,
+                                       min(TOOL_TIMEOUT, left(deadline)))
+        if rc is None:
+            return runs, (err or "").strip().splitlines()[-1] if (err or "").strip() else "black did not run"
+        runs.append((rel, rc, out or "", err or ""))
+    return runs, ""
+
+
+def black_findings(runs: list, stopped: str, root: str, fix: str) -> tuple[list, list]:
+    """(finding lines, notes) from black_each's per-file runs. A file black
+    would reformat is a finding with the diff head; exit 1 with no diff is
+    black failing on that file, a finding of its own, so it is never shown
+    as "would reformat" nor hidden behind another file's diff; any other
+    exit (123: unparsable file, config error) is a note."""
+    findings, notes = [], []
+
+    def tail(text: str) -> str:
+        lines = text.strip().splitlines()
+        return lines[-1] if lines else "no output"
+
+    diffs = [(rel, out) for rel, rc, out, _err in runs if rc == 1 and re.search(r"^--- \S", out, re.M)]
+    if diffs:
+        bad = sorted({path for _rel, out in diffs for path in re.findall(r"^--- (\S+)", out, re.M)})
+        findings.append("black: would reformat " + ", ".join(bad) + ". Diff head:")
+        findings += ["  " + ln for ln in clip("".join(out for _rel, out in diffs), 8)]
+        findings.append(f"  fix: cd {root} && {fix} {' '.join(rel for rel, _out in diffs)}")
+    for rel, rc, out, err in runs:
+        if rc == 1 and not re.search(r"^--- \S", out, re.M):
+            findings.append(f"black: {rel} exited 1 without a diff: {tail(err or out)}")
+        elif rc not in (0, 1):
+            notes.append(f"black exited {rc} on {rel}: {tail(err or out)}")
+    if stopped:
+        notes.append(stopped)
+    return findings, notes
+
+
+def clip(text: str, n: int) -> list:
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    if len(lines) > n:
+        return lines[:n] + [f"... ({len(lines) - n} more lines)"]
+    return lines
+
+
+def check_python(procs: Procs, root: str, rels: list, deadline: float) -> tuple[list, list]:
+    """(finding lines, notes) for the given .py files, the CI changed-file
+    gate's ruff/black/isort at the CI pins, from the worktree root."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    uvx = uvx_path()
+    if not uvx:
+        return [], ["uvx not found; python lint skipped"]
+    files = " ".join(rels)
+
+    def one(tool_pin):
+        tool, version = tool_pin
+        prefix, why = pinned(procs, uvx, tool, version, root, deadline)
+        if prefix is None:
+            return tool, None, why
+        if left(deadline) < 0.5:
+            return tool, None, f"{tool}: no time left in the hook deadline"
+        if tool == "ruff":
+            cmd = prefix + ["check", "--no-cache", "--output-format=concise", *rels]
+        elif tool == "black":
+            return tool, black_each(procs, prefix, root, rels, deadline), ""  # one file per run
+        else:
+            cmd = prefix + ["--check-only", "--diff", *rels]
+        return tool, run_python_lint(procs, cmd, root, min(TOOL_TIMEOUT, left(deadline))), ""
+
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        results = results_of([ex.submit(one, pin) for pin in PY_PINS])
+
+    findings, notes = [], []
+    pins = dict(PY_PINS)
+    for tool, res, why in results:
+        if res is None:
+            notes.append(why)
+            continue
+        # the check itself ran from the uv cache (offline), so the fix does too
+        fix = f"uvx --offline --from {tool}=={pins[tool]} {tool}"
+        if tool == "black":
+            more, why = black_findings(*res, root, fix)
+            findings += more
+            notes += why
+            continue
+        rc, out, err = res
+        if rc is None:
+            notes.append(err.strip().splitlines()[-1] if err.strip() else f"{tool} did not run")
+        elif rc == 0:
+            continue
+        elif tool == "ruff" and rc == 1:
+            lines = [ln for ln in out.splitlines() if re.match(r"^\S.*:\d+:\d+: ", ln)]
+            findings.append(f"ruff ({len(lines)} finding(s)):")
+            findings += ["  " + ln for ln in clip("\n".join(lines), 15)]
+            if any("[*]" in ln for ln in lines):
+                findings.append(f"  fix: cd {root} && {fix} check --fix {files}  ([*] = auto-fixable)")
+            else:
+                findings.append("  fix: edit the lines above (rule code after line:col)")
+        elif tool == "isort" and rc == 1:
+            findings.append("isort: imports are not sorted (profile black). Diff head:")
+            findings += ["  " + ln for ln in clip(out or err, 6)]
+            findings.append(f"  fix: cd {root} && {fix} {files}")
+        else:
+            # ruff 2: config error or unparsable file; ruff reports
+            # syntax errors as findings, so this never blocks on its own.
+            tail = (err or out).strip().splitlines()
+            notes.append(f"{tool} exited {rc}: {tail[-1] if tail else 'no output'}")
+    return findings, notes
+
+
+def check_types(procs: Procs, root: str, added: list, deadline: float) -> tuple[list, list]:
+    """(finding lines, notes): CI's mypy gate over the ADDED .py files. One
+    file per run, as CI does (two added files with one basename abort a
+    batch), evals/ excluded (digest-pinned), no cache written to the
+    worktree."""
+    rels = [r for r in added if r.endswith(".py") and not r.startswith("evals/")]
+    if not rels:
+        return [], []
+    uvx = uvx_path()
+    if not uvx:
+        return [], ["uvx not found; python lint skipped"]
+    tool, version, extra = MYPY_PIN
+    prefix, why = pinned(procs, uvx, tool, version, root, deadline, extra)
+    if prefix is None:
+        return [], [why]
+    findings, notes = [], []
+    for rel in rels:
+        if left(deadline) < 0.5:
+            notes.append("mypy: no time left in the hook deadline")
+            break
+        cmd = prefix + ["--cache-dir=/dev/null", "--ignore-missing-imports", "--follow-imports=silent", rel]
+        rc, out, err = run_python_lint(procs, cmd, root, min(TYPE_TIMEOUT, left(deadline)))
+        if rc == 0:
+            continue
+        if rc == 1:
+            lines = [ln for ln in out.splitlines() if re.match(r"^\S+:\d+: error: ", ln)]
+            findings.append(f"mypy {rel} ({len(lines)} error(s); CI type-checks every added file):")
+            findings += ["  " + ln for ln in clip("\n".join(lines) or out, 15)]
+            findings.append(f"  fix: cd {root} && uvx --offline --from {tool}=={version} "
+                            + " ".join(f"--with {w}" for w in extra)
+                            + f" mypy --ignore-missing-imports --follow-imports=silent {rel}")
+        elif rc is None:
+            notes.append(f"mypy {rel}: timed out after {TYPE_TIMEOUT}s")
+        else:
+            tail = (err or out).strip().splitlines()
+            notes.append(f"mypy exited {rc}: {tail[-1] if tail else 'no output'}")
+    return findings, notes
+
+
+def bandit_key(r: dict) -> tuple:
+    """What bandit's own baseline compare matches on (no line numbers)."""
+    return (os.path.normpath(str(r.get("filename", ""))), r.get("test_id"), r.get("issue_text"),
+            r.get("issue_severity"), r.get("issue_confidence"))
+
+
+def check_security(procs: Procs, root: str, rels: list, deadline: float) -> tuple[list, list]:
+    """(finding lines, notes): CI's bandit job (-ll -ii, tests excluded) over
+    the changed backend/src .py files. An issue the repo's baseline already
+    lists is old debt, not this change's; the compare is done here (bandit's
+    -b keys on the path as typed, so a file list never matches a baseline
+    made with -r)."""
+    rels = [r for r in rels if r.startswith("backend/src/") and r.endswith(".py")
+            and "/tests/" not in r and not os.path.basename(r).startswith("test_")]
+    if not rels:
+        return [], []
+    uvx = uvx_path()
+    if not uvx:
+        return [], ["uvx not found; python lint skipped"]
+    tool, version, extra = BANDIT_PIN
+    prefix, why = pinned(procs, uvx, tool, version, root, deadline, extra)
+    if prefix is None:
+        return [], [why]
+    if left(deadline) < 0.5:
+        return [], ["bandit: no time left in the hook deadline"]
+    rc, out, err = run_python_lint(procs, prefix + ["-q", "-ll", "-ii", "-f", "json", *rels], root,
+                             min(TOOL_TIMEOUT, left(deadline)))
+    if rc not in (0, 1):
+        return [], ["bandit did not run" if rc is None else f"bandit exited {rc}"]
+    try:
+        report = json.loads(out[out.index("{"):])
+        results = report["results"]
+    except (ValueError, KeyError, TypeError):
+        return [], ["bandit printed no JSON report"]
+    known: dict = {}
+    try:
+        with open(os.path.join(root, BANDIT_BASELINE)) as f:
+            for r in json.load(f).get("results", []):
+                known[bandit_key(r)] = known.get(bandit_key(r), 0) + 1
+    except (OSError, ValueError, AttributeError):
+        pass  # no baseline: every issue is new, as in CI
+    new = []
+    for r in results:
+        k = bandit_key(r)
+        if known.get(k, 0) > 0:
+            known[k] -= 1
+        else:
+            new.append(r)
+    if not new:
+        return [], []
+    findings = [f"bandit ({len(new)} new issue(s); CI's security job fails on them):"]
+    findings += [f"  {os.path.normpath(r.get('filename', '?'))}:{r.get('line_number', '?')}: "
+                 f"{r.get('test_id')} [{r.get('issue_severity')}] {r.get('issue_text', '')}" for r in new[:15]]
+    if len(new) > 15:
+        findings.append(f"  ... ({len(new) - 15} more)")
+    findings.append(f"  fix: cd {root} && uvx --offline --from {tool}=={version} bandit -ll -ii "
+                    + " ".join(sorted({os.path.normpath(r.get('filename', '')) for r in new})))
+    return findings, []
+
+
+NO_NODE_MODULES = "node_modules not found in frontend/ or the worktree root"
+
+
+def node_tool(root: str, name: str) -> str | None:
+    """frontend/node_modules/.bin/<name>, else the workspace root's (the repo
+    uses pnpm node-linker=hoisted: the bins live in <root>/node_modules/.bin)."""
+    for d in (os.path.join(root, "frontend", "node_modules", ".bin"), os.path.join(root, "node_modules", ".bin")):
+        p = os.path.join(d, name)
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def check_frontend(procs: Procs, root: str, rels: list, deadline: float) -> tuple[list, list]:
+    """(finding lines, notes) for frontend files CI lints, with the CI
+    ratchet rule: errors fail; warnings fail above the file's baseline."""
+    rels = [r for r in rels if eslint_target(r)]
+    if not rels:
+        return [], []
+    front = os.path.join(root, "frontend")
+    eslint = node_tool(root, "eslint")
+    if not eslint:
+        return [], [f"{NO_NODE_MODULES}; eslint skipped"]
+    frels = [r[len("frontend/"):] for r in rels]
+    if left(deadline) < 0.5:
+        return [], ["eslint: no time left in the hook deadline"]
+    rc, out, err = procs.run_worktree([eslint, "--format", "json", "--no-warn-ignored", *frels],
+                                      root, front, min(TOOL_TIMEOUT * max(1, min(len(frels), 4)), left(deadline)),
+                                      node=True)
+    if rc is None:
+        return [], [err.strip().splitlines()[-1] if err.strip() else "eslint did not run"]
+    if rc not in (0, 1):
+        tail = (err or out).strip().splitlines()
+        return [], [f"eslint exited {rc}: {tail[-1] if tail else 'no output'}"]
+    try:
+        report = json.loads(out)
+    except ValueError:
+        return [], ["eslint printed no JSON report"]
+    by_file = None
+    try:
+        with open(os.path.join(front, "quality-baseline.json")) as f:
+            by_file = json.load(f).get("eslint", {}).get("byFile", {})
+        if not isinstance(by_file, dict):
+            by_file = None
+    except (OSError, ValueError, AttributeError):
+        by_file = None  # no baseline: warnings are not gated
+    findings = []
+    fixable = False
+    front_real = os.path.realpath(front)
+    for r in report if isinstance(report, list) else []:
+        fp = str(r.get("filePath", ""))
+        frel = os.path.relpath(os.path.realpath(fp), front_real) if os.path.isabs(fp) else fp
+        rel = "frontend/" + frel
+        msgs = r.get("messages", []) or []
+        errors = [m for m in msgs if m.get("severity") == 2]
+        warnings = [m for m in msgs if m.get("severity") == 1]
+        allowed = None
+        if by_file is not None:
+            try:
+                allowed = int((by_file.get(frel) or {}).get("warnings", 0))
+            except (TypeError, ValueError, AttributeError):
+                allowed = 0
+        over = allowed is not None and len(warnings) > allowed
+        if not errors and not over:
+            continue
+
+        def fmt(m, rel=rel):
+            rule = m.get("ruleId") or "parse"
+            return f"  {rel}:{m.get('line', '?')}:{m.get('column', '?')} {rule}: {m.get('message', '').strip()}"
+
+        if errors:
+            findings.append(f"eslint: {rel}: {len(errors)} error(s) (a touched file must have none):")
+            findings += [fmt(m) for m in errors[:15]]
+            if len(errors) > 15:
+                findings.append(f"  ... {len(errors) - 15} more")
+        if over:
+            findings.append(f"eslint: {rel}: {len(warnings)} warning(s), baseline allows {allowed} "
+                            "(frontend/quality-baseline.json; the CI ratchet fails net growth):")
+            findings += [fmt(m) for m in warnings[:10]]
+        fixable = fixable or any(m.get("fix") for m in errors + warnings)
+    if not findings:
+        return [], []
+    cmd = f"cd {front} && {os.path.relpath(eslint, front)} {' '.join(frels)}"
+    findings.append(f"  fix: edit the lines above; rerun `{cmd}`" + (" (add --fix for auto-fixable ones)" if fixable else ""))
+    return findings, []
+
+
+# ---------------------------------------------------------------- main
+
+
+def main() -> int:
+    import time
+
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+    except ValueError:
+        return 0
+    if not isinstance(payload, dict):
+        return 0
+    hit = target(payload)
+    if not hit:
+        return 0
+    root, rel, job_id = hit
+    full = os.path.join(root, rel)
+    if not os.path.isdir(root) or not os.path.isfile(full):
+        return 0
+    is_py = rel.endswith(".py")
+    if not is_py and not eslint_target(rel):
+        return 0
+    if not nous_lint(job_id):
+        return 0   # another repo profile: the NOUS pins and ratchet do not apply
+    deadline = time.monotonic() + edit_deadline()
+    rdir = record_dir_for(job_id)
+    procs = Procs(rdir, "edit-check")
+    procs.install_signal_handlers()
+    reap_stale(rdir)
+    try:
+        if is_py:
+            findings, notes = check_python(procs, root, [rel], deadline)
+        else:
+            findings, notes = check_frontend(procs, root, [rel], deadline)
+            notes = [n for n in notes if not n.startswith(NO_NODE_MODULES)]  # silent
+    finally:
+        procs.close()
+    for n in notes:
+        note(f"{rel}: {n} (not blocking)")
+    if not findings:
+        return 0
+    head = [f"factory-edit-check: {rel} fails the checks CI runs on changed files.",
+            "Fix these now, before your next edit:"]
+    out = head + findings
+    if len(out) > MAX_LINES:
+        out = out[:MAX_LINES - 1] + [f"... ({len(out) - MAX_LINES + 1} more lines cut)"]
+    print("\n".join(out), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--watchdog":
+        try:
+            sys.exit(watchdog(int(sys.argv[2]), sys.argv[3]))
+        except SystemExit:
+            raise
+        except Exception:
+            sys.exit(0)
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except Exception as e:  # never break the builder's tool call on a hook bug
+        note(f"internal error, not blocking: {type(e).__name__}: {e}")
+        sys.exit(0)

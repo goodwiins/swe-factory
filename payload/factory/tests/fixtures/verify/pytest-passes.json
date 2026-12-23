@@ -1,0 +1,15 @@
+{
+ "exit": 0,
+ "tests": {
+  "tests/verify_probe/test_verify_shapes.py::test_passes": {
+   "status": "pass",
+   "when": null,
+   "exc": null,
+   "why": null,
+   "line": null
+  }
+ },
+ "collect_errors": [],
+ "blocked": [],
+ "foreign_modules": []
+}

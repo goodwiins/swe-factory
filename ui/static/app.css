@@ -1,0 +1,673 @@
+/* Layout and components. Colours come from tokens.css only. */
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--surface);
+  color: var(--text);
+  font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+a {
+  color: var(--accent);
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 24px;
+  padding: 10px 24px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+
+.brand {
+  font-weight: 600;
+}
+
+nav a {
+  margin-right: 16px;
+  text-decoration: none;
+  color: var(--muted);
+}
+
+nav a.active {
+  color: var(--text);
+  font-weight: 600;
+}
+
+main {
+  padding: 16px 24px 48px;
+  max-width: 1400px;
+}
+
+h1 {
+  font-size: 20px;
+  margin: 8px 0 12px;
+}
+
+h2 {
+  font-size: 16px;
+  margin: 24px 0 8px;
+}
+
+.banner {
+  padding: 8px 12px;
+  border: 1px solid var(--warn);
+  border-radius: 6px;
+  background: var(--warn-surface);
+}
+
+.asof,
+.title,
+.hold,
+.note {
+  color: var(--muted);
+}
+
+.title {
+  font-size: 12px;
+  max-width: 420px;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 4px 0 12px;
+}
+
+th,
+td {
+  text-align: left;
+  vertical-align: top;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+th {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+td.json,
+td.mono {
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.badge {
+  display: inline-block;
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.v-pass {
+  color: var(--pass);
+}
+
+.v-changes {
+  color: var(--changes);
+}
+
+.v-inconclusive {
+  color: var(--inconclusive);
+}
+
+.v-escalated {
+  color: var(--escalated);
+}
+
+.v-warn {
+  color: var(--warn);
+}
+
+.v-active {
+  color: var(--accent);
+}
+
+.v-muted {
+  color: var(--muted);
+}
+
+.go {
+  font-size: 22px;
+}
+
+.error {
+  color: var(--changes);
+}
+
+details.artifact {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  margin: 6px 0;
+  padding: 4px 10px;
+}
+
+details.artifact > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.missing {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.controls {
+  margin: 6px 0;
+}
+
+button {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 2px 10px;
+  cursor: pointer;
+}
+
+.md pre,
+pre.raw,
+.md code {
+  background: var(--code-surface);
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 12px;
+}
+
+.md pre,
+pre.raw {
+  padding: 8px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.md blockquote {
+  margin: 4px 0;
+  padding-left: 12px;
+  border-left: 3px solid var(--border);
+  color: var(--muted);
+}
+
+.panel {
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  padding: 8px 12px;
+  margin: 8px 0;
+}
+
+/* ---- jobs list: toolbar, filters, groups ---- */
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 8px 0;
+}
+
+.toolbar .asof,
+.toolbar .controls {
+  margin: 0;
+}
+
+/* Keep the job and owner state readable together on a narrow screen.
+   Only the table needs horizontal scrolling. */
+.jobs-table {
+  overflow-x: auto;
+}
+
+.jobs-table td:first-child { min-width: 11em; }
+.jobs-table td:nth-child(2) { min-width: 9em; }
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 12px 0 4px;
+}
+
+.filters select {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px 6px;
+}
+
+th button.sort {
+  font: inherit;
+  font-weight: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+th button.sort:hover,
+th[aria-sort] button.sort {
+  color: var(--accent);
+}
+
+th button.sort .arrow {
+  font-size: 0.8em;
+}
+
+.ci {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.ci a {
+  color: inherit;
+}
+
+.why-msg {
+  color: var(--muted);
+  font-size: 0.85em;
+  max-width: 48ch;
+  overflow-wrap: anywhere;
+}
+
+.repo {
+  display: inline-block;
+  font-size: 0.85em;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.chip {
+  border-radius: 999px;
+  padding: 2px 12px;
+  color: var(--muted);
+}
+
+.chip .count {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.chip[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--surface);
+}
+
+input[type="search"] {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 10px;
+  margin-left: auto;
+  min-width: 260px;
+}
+
+button:focus-visible,
+input:focus-visible,
+summary:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+button:disabled {
+  cursor: progress;
+  color: var(--muted);
+}
+
+.group h2,
+details.done > summary h2 {
+  font-size: 15px;
+  margin: 20px 0 4px;
+}
+
+details.done > summary {
+  cursor: pointer;
+  list-style-position: outside;
+}
+
+details.done > summary h2 {
+  display: inline-block;
+  color: var(--muted);
+}
+
+.empty {
+  padding: 16px 0;
+  color: var(--muted);
+}
+
+.empty button {
+  margin-left: 8px;
+}
+
+/* ---- job page ---- */
+
+.crumb {
+  margin: 0;
+}
+
+.crumb a {
+  text-decoration: none;
+}
+
+.lead {
+  font-size: 14px;
+  max-width: 75ch;
+  margin-top: -6px;
+}
+
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+
+.sep {
+  color: var(--muted);
+}
+
+.group h3 {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 14px 0 4px;
+}
+
+details.fold {
+  margin-top: 28px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+details.fold > summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.loading {
+  padding: 24px 0;
+}
+
+.copy .note {
+  margin-left: 6px;
+}
+
+textarea.brief {
+  display: block;
+  width: 100%;
+  max-width: 900px;
+  margin-top: 6px;
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--code-surface);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 8px;
+}
+
+/* ---- jobs board ---- */
+
+.layout {
+  display: inline-flex;
+  gap: 4px;
+  margin-right: 12px;
+}
+
+main:has(.board) {
+  max-width: none;
+}
+
+/* The board scrolls both ways inside itself, so the column headers can
+   stay at its top while the cards scroll under them. */
+.board {
+  /* A grid row grows to the tallest column and every column fills it, so
+     each sticky header (folded strips too) stays pinned through the whole
+     vertical scroll. A flex row would stop at the board's visible height. */
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  align-items: stretch;
+  gap: 12px;
+  overflow: auto;
+  /* --board-top is set by fitBoard() in app.js; 210px is its first guess. */
+  max-height: calc(100vh - var(--board-top, 210px) - 16px);
+  min-height: 320px;
+  padding: 0 0 16px;
+}
+
+.col {
+  --phase: var(--muted);
+  width: 320px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  transition: width 0.15s;
+}
+
+.col[data-phase="spec"] { --phase: var(--cyan); }
+.col[data-phase="build"] { --phase: var(--accent); }
+.col[data-phase="review"] { --phase: var(--inconclusive); }
+.col[data-phase="pr"] { --phase: var(--pass); }
+.col[data-phase="needs"] { --phase: var(--warn); }
+.col[data-phase="merged"] { --phase: var(--escalated); }
+.col[data-phase="closed"] { --phase: var(--changes); }
+
+.col-folded {
+  width: 56px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .col {
+    transition: none;
+  }
+}
+
+.col-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 4px 12px;
+  border: none;
+  border-radius: 0;
+  background: linear-gradient(var(--surface) 75%, transparent);
+  color: var(--muted);
+  font-weight: 600;
+  text-align: left;
+}
+
+.col-head:disabled {
+  cursor: default;
+}
+
+.phase-dot {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  border: 2px solid var(--phase);
+  border-radius: 50%;
+}
+
+.ring {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 7px 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ring svg {
+  transform: rotate(-90deg);
+}
+
+.ring circle {
+  fill: none;
+  stroke-width: 2;
+}
+
+.ring-track {
+  stroke: var(--border);
+}
+
+.ring-fill {
+  stroke: var(--phase);
+  stroke-linecap: round;
+}
+
+/* Folded: the count on top, the name read top to bottom under it. */
+.col-folded .col-head {
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 0;
+}
+
+.col-folded .col-head .count {
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.col-folded .col-label {
+  writing-mode: vertical-rl;
+  white-space: nowrap;
+}
+
+.col-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 132px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-alt);
+  transition: background-color 0.1s;
+}
+
+.card-linked:hover {
+  background: var(--fill-hover);
+}
+
+.card-alert {
+  border-color: var(--warn);
+  background: var(--warn-surface);
+  box-shadow: 0 0 0 1px var(--warn);
+}
+
+/* The whole card is one link; links inside the card sit above it. */
+.card-link {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+}
+
+.card-link:focus-visible {
+  outline-offset: -2px;
+}
+
+.card a:not(.card-link),
+.card-linked .card-title,
+.card-linked .card-id {
+  position: relative;
+  z-index: 1;
+}
+
+a.card-title,
+a.card-id {
+  display: block;
+  text-decoration: none;
+  user-select: text;
+}
+
+a.card-title {
+  color: inherit;
+}
+
+.card-meta,
+.card-id {
+  color: var(--muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-id {
+  font-family: ui-monospace, Menlo, monospace;
+}
+
+.card-title {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.chip-link {
+  font-size: 12px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+}
+
+.chip-link a {
+  text-decoration: none;
+}
+
+.card-pr {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.card-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}

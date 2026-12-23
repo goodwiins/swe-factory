@@ -1,0 +1,55 @@
+[WebServer] (node:10473) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:10475) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:10476) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] ▲ Next.js 16.4.5 (Turbopack)
+[WebServer] - Local:         http://127.0.0.1:4314
+[WebServer] - Network:       http://127.0.0.1:4314
+[WebServer] ✓ Ready in 166ms
+[WebServer] [@sentry/nextjs] Importing `withSentryConfig` from `@sentry/nextjs` is deprecated and will stop working in v11. Import it from `@sentry/nextjs/config` instead:
+[WebServer]   import { withSentryConfig } from '@sentry/nextjs/config';
+[WebServer] ⚠ React 18 support is deprecated in Next.js 16 and will be removed in Next.js 17. Please upgrade to React 19. Learn more: https://nextjs.org/docs/messages/react-version
+[WebServer] ✓ Running next.config.js took 187ms
+[WebServer] - Experiments (use with caution):
+[WebServer]   · clientTraceMetadata
+[WebServer]   ✓ optimizeCss
+[WebServer]   · optimizePackageImports
+[WebServer] 
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+
+Running 2 tests using 1 worker
+
+(node:10480) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+[WebServer] (node:10507) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer]  GET /visual-test/verify-pageerror 200 in 1097ms (next.js: 931ms, proxy.ts: 3ms, application-code: 163ms)
+[WebServer] [browser] Uncaught Error: verify-pageerror: uncaught in timer
+[WebServer]     at VerifyPageErrorFixture.useEffect.t (app/visual-test/verify-pageerror/VerifyPageErrorFixture.tsx:8:13)
+[WebServer]    6 |   useEffect(() => {
+[WebServer]    7 |     const t = setTimeout(() => {
+[WebServer] >  8 |       throw new Error('verify-pageerror: uncaught in timer');
+[WebServer]      |             ^
+[WebServer]    9 |     }, 0);
+[WebServer]   10 |     return () => clearTimeout(t);
+[WebServer]   11 |   }, []);
+  ✓  1 e2e/verify/pageerror.spec.ts:3:1 › pageerror: client throws in a timer, page still renders (2.8s)
+(node:10528) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+[WebServer]  GET /visual-test/verify-pageerror 200 in 36ms (next.js: 17ms, proxy.ts: 5ms, application-code: 15ms)
+[WebServer] [browser] Uncaught Error: verify-pageerror: uncaught in timer
+[WebServer]     at VerifyPageErrorFixture.useEffect.t (app/visual-test/verify-pageerror/VerifyPageErrorFixture.tsx:8:13)
+[WebServer]    6 |   useEffect(() => {
+[WebServer]    7 |     const t = setTimeout(() => {
+[WebServer] >  8 |       throw new Error('verify-pageerror: uncaught in timer');
+[WebServer]      |             ^
+[WebServer]    9 |     }, 0);
+[WebServer]   10 |     return () => clearTimeout(t);
+[WebServer]   11 |   }, []);
+  ✓  2 e2e/verify/pageerror.spec.ts:3:1 › pageerror: client throws in a timer, page still renders (1.8s)
+
+  2 passed (6.3s)

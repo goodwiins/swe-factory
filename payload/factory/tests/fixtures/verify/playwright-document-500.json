@@ -1,0 +1,251 @@
+{
+  "config": {
+    "argv": [
+      "/opt/homebrew/Cellar/node@24/24.22.3_1/bin/node",
+      "<WT>/node_modules/.bin/playwright",
+      "test",
+      "--config=playwright.verify.config.ts",
+      "--repeat-each=2"
+    ],
+    "configFile": "<WT>/frontend/playwright.verify.config.ts",
+    "rootDir": "<WT>/frontend/e2e/verify",
+    "failOnFlakyTests": false,
+    "forbidOnly": false,
+    "fullyParallel": false,
+    "globalSetup": null,
+    "globalTeardown": null,
+    "globalTimeout": 0,
+    "grep": {},
+    "grepInvert": null,
+    "maxFailures": 0,
+    "metadata": {
+      "actualWorkers": 1
+    },
+    "preserveOutput": "always",
+    "projects": [
+      {
+        "outputDir": "<OUT>/pw",
+        "repeatEach": 2,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "",
+        "name": "",
+        "testDir": "<WT>/frontend/e2e/verify",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 60000
+      }
+    ],
+    "filteredProjects": [
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "<OUT>/pw",
+        "repeatEach": 2,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "name": "",
+        "testDir": "<WT>/frontend/e2e/verify",
+        "snapshotDir": "<WT>/frontend/e2e/verify",
+        "testIgnore": [],
+        "testMatch": "**/*.@(spec|test).?(c|m)[jt]s?(x)",
+        "timeout": 60000,
+        "use": {
+          "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.8127.18 Safari/537.36",
+          "viewport": {
+            "width": 1280,
+            "height": 800
+          },
+          "screen": {
+            "width": 1920,
+            "height": 1080
+          },
+          "deviceScaleFactor": 1,
+          "isMobile": false,
+          "hasTouch": false,
+          "defaultBrowserType": "chromium",
+          "baseURL": "http://127.0.0.1:4316",
+          "colorScheme": "light",
+          "trace": "off",
+          "video": "off"
+        },
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "__projectId": ""
+      }
+    ],
+    "quiet": false,
+    "reporter": [
+      [
+        "list",
+        null
+      ],
+      [
+        "json",
+        {
+          "outputFile": "<OUT>/report.json"
+        }
+      ]
+    ],
+    "reportSlowTests": {
+      "max": 5,
+      "threshold": 300000
+    },
+    "shard": null,
+    "tags": [],
+    "updateSnapshots": "default",
+    "updateSourceMethod": "patch",
+    "version": "1.65.0",
+    "workers": 1,
+    "webServer": {
+      "command": "env NEXT_TELEMETRY_DISABLED=1 NEXT_PUBLIC_VISUAL_TEST_FIXTURES=1 BACKEND_URL=http://127.0.0.1:9 NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:4316/api/v1 NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:9 NEXT_PUBLIC_SUPABASE_ANON_KEY=visual-test-anon-key corepack pnpm@10.18.2 exec next dev --hostname 127.0.0.1 --port 4316",
+      "url": "http://127.0.0.1:4316/verify-ready.txt",
+      "reuseExistingServer": false,
+      "timeout": 150000,
+      "stdout": "pipe",
+      "stderr": "pipe"
+    }
+  },
+  "suites": [
+    {
+      "title": "document-500.spec.ts",
+      "file": "document-500.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "document-500: server component throws during render",
+          "ok": false,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 11753,
+                  "error": {
+                    "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoBeVisible\u001b[2m(\u001b[22m\u001b[2m)\u001b[22m failed\n\nLocator: getByTestId('verify-throw500-marker')\nExpected: visible\nTimeout: 10000ms\nError: element(s) not found\n\nCall log:\n\u001b[2m  - Expect \"toBeVisible\" getByTestId('verify-throw500-marker') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for getByTestId('verify-throw500-marker')\u001b[22m\n",
+                    "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoBeVisible\u001b[2m(\u001b[22m\u001b[2m)\u001b[22m failed\n\nLocator: getByTestId('verify-throw500-marker')\nExpected: visible\nTimeout: 10000ms\nError: element(s) not found\n\nCall log:\n\u001b[2m  - Expect \"toBeVisible\" getByTestId('verify-throw500-marker') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for getByTestId('verify-throw500-marker')\u001b[22m\n\n    at <WT>/frontend/e2e/verify/document-500.spec.ts:5:60",
+                    "location": {
+                      "file": "<WT>/frontend/e2e/verify/document-500.spec.ts",
+                      "column": 60,
+                      "line": 5
+                    },
+                    "snippet": "  3 | test('document-500: server component throws during render', async ({ page }) => {\n  4 |   await page.goto('/visual-test/verify-throw500');\n> 5 |   await expect(page.getByTestId('verify-throw500-marker')).toBeVisible();\n    |                                                            ^\n  6 | });\n  7 |"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "<WT>/frontend/e2e/verify/document-500.spec.ts",
+                        "column": 60,
+                        "line": 5
+                      },
+                      "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoBeVisible\u001b[2m(\u001b[22m\u001b[2m)\u001b[22m failed\n\nLocator: getByTestId('verify-throw500-marker')\nExpected: visible\nTimeout: 10000ms\nError: element(s) not found\n\nCall log:\n\u001b[2m  - Expect \"toBeVisible\" getByTestId('verify-throw500-marker') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for getByTestId('verify-throw500-marker')\u001b[22m\n\n\n  3 | test('document-500: server component throws during render', async ({ page }) => {\n  4 |   await page.goto('/visual-test/verify-throw500');\n> 5 |   await expect(page.getByTestId('verify-throw500-marker')).toBeVisible();\n    |                                                            ^\n  6 | });\n  7 |\n    at <WT>/frontend/e2e/verify/document-500.spec.ts:5:60"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-11-25T06:03:10.325Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "<OUT>/pw/document-500-document-500--f5fa5-ponent-throws-during-render/error-context.md"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "<WT>/frontend/e2e/verify/document-500.spec.ts",
+                    "column": 60,
+                    "line": 5
+                  }
+                }
+              ],
+              "status": "unexpected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 1,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 10906,
+                  "error": {
+                    "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoBeVisible\u001b[2m(\u001b[22m\u001b[2m)\u001b[22m failed\n\nLocator: getByTestId('verify-throw500-marker')\nExpected: visible\nTimeout: 10000ms\nError: element(s) not found\n\nCall log:\n\u001b[2m  - Expect \"toBeVisible\" getByTestId('verify-throw500-marker') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for getByTestId('verify-throw500-marker')\u001b[22m\n",
+                    "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoBeVisible\u001b[2m(\u001b[22m\u001b[2m)\u001b[22m failed\n\nLocator: getByTestId('verify-throw500-marker')\nExpected: visible\nTimeout: 10000ms\nError: element(s) not found\n\nCall log:\n\u001b[2m  - Expect \"toBeVisible\" getByTestId('verify-throw500-marker') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for getByTestId('verify-throw500-marker')\u001b[22m\n\n    at <WT>/frontend/e2e/verify/document-500.spec.ts:5:60",
+                    "location": {
+                      "file": "<WT>/frontend/e2e/verify/document-500.spec.ts",
+                      "column": 60,
+                      "line": 5
+                    },
+                    "snippet": "  3 | test('document-500: server component throws during render', async ({ page }) => {\n  4 |   await page.goto('/visual-test/verify-throw500');\n> 5 |   await expect(page.getByTestId('verify-throw500-marker')).toBeVisible();\n    |                                                            ^\n  6 | });\n  7 |"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "<WT>/frontend/e2e/verify/document-500.spec.ts",
+                        "column": 60,
+                        "line": 5
+                      },
+                      "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoBeVisible\u001b[2m(\u001b[22m\u001b[2m)\u001b[22m failed\n\nLocator: getByTestId('verify-throw500-marker')\nExpected: visible\nTimeout: 10000ms\nError: element(s) not found\n\nCall log:\n\u001b[2m  - Expect \"toBeVisible\" getByTestId('verify-throw500-marker') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for getByTestId('verify-throw500-marker')\u001b[22m\n\n\n  3 | test('document-500: server component throws during render', async ({ page }) => {\n  4 |   await page.goto('/visual-test/verify-throw500');\n> 5 |   await expect(page.getByTestId('verify-throw500-marker')).toBeVisible();\n    |                                                            ^\n  6 | });\n  7 |\n    at <WT>/frontend/e2e/verify/document-500.spec.ts:5:60"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-11-25T06:03:22.500Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "<OUT>/pw/document-500-document-500--f5fa5-ponent-throws-during-render-repeat1/error-context.md"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "<WT>/frontend/e2e/verify/document-500.spec.ts",
+                    "column": 60,
+                    "line": 5
+                  }
+                }
+              ],
+              "status": "unexpected"
+            }
+          ],
+          "id": "f4b9ea314091714fe1c9-3d52b2e0d182d70f003f",
+          "file": "document-500.spec.ts",
+          "line": 3,
+          "column": 1
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-11-25T06:03:08.707Z",
+    "duration": 24905.912999999997,
+    "expected": 0,
+    "skipped": 0,
+    "unexpected": 2,
+    "flaky": 0
+  }
+}

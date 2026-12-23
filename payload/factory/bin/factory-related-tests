@@ -1,0 +1,2672 @@
+#!/usr/bin/env python3
+"""SubagentStop hook: before a factory builder may stop, run the tests related
+to the job's change and lint the changed files, and send it back while the
+tests are red or the lint has findings.
+
+Three entry points, one check:
+  SubagentStop          (hook JSON on stdin) block JSON when red.
+  PreToolUse on SubagentHandback (hook JSON on stdin, only inside a subagent:
+                        agent_type set) the same check before a builder hands
+                        back; deny JSON when red. A builder that hands back
+                        first never receives a later SubagentStop block, so
+                        this is where the block has to land. The subagent's
+                        transcript is found from transcript_path + agent_id.
+                        A following SubagentStop keeps the hand-back's passing
+                        report for the same tree instead of running it again.
+  Repeat calls on an unchanged tree (stop or hand-back): when the report is
+                        newer than build.md, names the current tree and
+                        round, and is
+                        RELATED: RED (or GREEN with LINT: FINDINGS), the hook
+                        blocks / denies again from that report without running
+                        the checks again; the block still counts. Once a cap
+                        is reached the call is allowed from that report too
+                        (so a stop after a cap-allowed hand-back runs nothing).
+  --check <job-id>      the orchestrator's gate, independent of hook
+                        delivery: same tests, lint, report file and process
+                        handling, no decision and no block state. It waits
+                        for a running hook first (see `related-tests.running`)
+                        and reuses its report when that is newer than build.md
+                        and names the current tree. Fails closed: exit 0 only
+                        for line 1 RELATED: GREEN or RELATED: SKIPPED and line
+                        2 LINT: CLEAN or LINT: SKIPPED (the LINT: SKIPPED
+                        notes allowed are only a missing uvx or node_modules,
+                        a pinned tool uv cannot provide offline
+                        (`<tool>==<v> unavailable`) and a BLOCKED build); 1
+                        RED/FINDINGS, a test run that
+                        timed out or did not start, a git failure (`git diff
+                        failed`, `git failed: <cmd>`, `no merge-base`), a
+                        lanes profile's change with no lane and no unit lane
+                        (`no unit lane: ...`), or a
+                        lint tool that failed (any other LINT: SKIPPED note:
+                        timed out, did not run, exited <n>, ...);
+                        2 usage, a factory-edit-check too old for this script,
+                        or any other line 1/2; 3 another run still in
+                        progress; 4 cancelled by a signal. `--help` prints the
+                        usage.
+  --check-staged <job-id>  the commit gate (`F commit`, from the job's
+                        worktree): --check, always run fresh, and stricter on
+                        line 1: SKIPPED passes only for no changes, docs only,
+                        a deleted frontend source no test imports, a
+                        doc-snippet check script the job's base does not
+                        have or doc-snippet failures only in blocks the
+                        change did not touch; any other (a missing venv / node_modules
+                        for mapped tests) exits 1. A pass also prints
+                        `Report-SHA256: <hash>` of the report it wrote, so
+                        `F commit` keeps that report and no later run's.
+All entry points lock the same job directory before checking the tree.
+Every run writes <job folder>/related-tests.running ({"pid", "start",
+"mode"}) at start and removes it (only while it is its own) at the end, on
+every signal path, and through the watchdog after a SIGKILL. Every report
+carries `Tree: diff=<hash> untracked=<hash>`: HEAD, MERGE_HEAD and
+`git diff --binary HEAD`, and the untracked names with, per name, a regular
+file's bytes, a symlink's target text (what git stores), or else only the file
+type (a device or FIFO is never opened), taken before the checks run, plus
+`Mode: stop|handback|check`.
+
+Which stops count: the documented SubagentStop field `agent_type` decides when
+present ("factory-builder", or a namespaced "...:factory-builder"). Without
+it, the subagent's own transcript (`agent_transcript_path`) decides: its
+first user message must be a builder prompt (lines `Job folder:`,
+`Worktree:`, `Branch: factory/...`, and none of the reviewer/approver lines
+`Base ref:`, `Head:`, `Final round:`). Either way the worktree and job folder
+come from that prompt.
+
+Changed files = base .. working tree (committed + uncommitted + untracked),
+base = MERGE_HEAD during an uncommitted merge (conflict rework) when the
+job's base ref holds it and HEAD does not, else merge-base(origin/develop,
+HEAD), else job.json base_sha. A git call that
+fails (exit other than 0 or 1, or git did not start) is not an empty answer:
+with no base left it writes `RELATED: SKIPPED git failed: <cmd> (...)`.
+Checks share an 870 s default deadline. Only a standalone full NOUS backend
+run gets 1800 s from the start of checks. FACTORY_RELATED_BUDGET overrides
+both defaults. The following checks run in parallel.
+  frontend  <bin>/vitest related <files> --run --passWithNoTests from frontend/
+            (Node 24 first on PATH; no --passWithNoTests when a changed file
+            is a test under frontend/src or frontend/app); <bin> =
+            frontend/node_modules/.bin, else <worktree>/node_modules/.bin (the
+            repo's .npmrc sets pnpm node-linker=hoisted)
+  frontend-deleted  for a deleted frontend/src or frontend/app source: the
+            test files (*.test.*, *.spec.* under those two) with an import
+            specifier that ends in its stem (with or without an extension;
+            an index file's stem is its folder), <bin>/vitest run <tests>
+            (the whole suite past MAX_TESTS); when no test imports it, line 1
+            says `deleted frontend source(s) not mapped: <paths>`
+  backend   tests mapped from the changed files (see map_backend: test helper
+            folders, name matches, importers through the backend/src import
+            graph; their common folder past MAX_TESTS), run with
+            the job venv: python -P -m pytest -c backend/pytest.ini
+            -m "<CI unit selection>" -q -x from the worktree root. NOUS
+            only (GOO-1033): it may read <factory home>/cache/tiktoken
+            (verify-prep seeds it; a link gets no grant) through
+            TIKTOKEN_CACHE_DIR, since the sandbox has no network and backend
+            imports load cl100k_base; an unseeded cache is a note. No other
+            lane or profile gets it. GREEN needs
+            pytest's own summary line to show a passed test; when the mapped
+            tests pass none (all deselected or skipped) the unit lane
+            (backend/tests) runs instead. A shell test skipped for a missing
+            RUN_CI_BASH is RED even alongside a passing static test.
+  unit lane a change none of these map that is not docs (docs/**, *.md), a
+            deleted test or a deleted frontend source: backend/tests, or the
+            whole vitest suite for a frontend/ path, instead of a pass.
+            A lanes profile (see job_profile): a change no lane's paths take
+            that is not docs runs the lane named by related_tests.unit_lane;
+            with none named, line 1 is `RELATED: SKIPPED no unit lane: ...`
+            and every gate fails
+  scripts   when scripts/ or tests/unit/scripts/*.py changed: the CI step
+            python -m pytest tests/unit/scripts/ --confcutdir=tests/unit/scripts
+  doc-snippets  when the profile sets related_tests.doc_snippets (see
+            doc_snippets_of; NOUS: scripts/docs/check_doc_snippets.py
+            --strict) and the change holds a Markdown file under one of its
+            `paths`: its `argv` plus exactly those files, in the worktree
+            root. It runs after the tests unless the backend has the longer
+            deadline, in which case it runs before the full suite under the
+            original deadline. A non-zero exit is RED, as a failing
+            test is, unless every failure is in a fenced block that holds no
+            line the change touched, in a file not new on it (`doc-snippets:
+            failed only in blocks this change did not touch: <path>:<line>,
+            ...`, a SKIPPED reason every gate passes; see DOC_OLD). Its
+            `script` missing from both the checkout and the job's base (a
+            base older than the check) is `doc-snippets: <script> is not on
+            the job's base`, a SKIPPED reason every gate passes; on the base
+            but not in the checkout (the change deleted or moved it) is RED.
+            A pass on a SKIPPED line 1 (docs only) adds `doc-snippets passed
+            on <n> file(s)` to it
+  lint      the backstop for edits the PostToolUse hook never saw (a builder
+            writing through the shell): the CI changed-file gate's pinned
+            ruff/black/isort over every changed .py file, eslint (quality
+            baseline ratchet) over changed frontend/app and frontend/src files.
+
+Result: <job folder>/related-tests.md,
+  line 1: RELATED: GREEN | RELATED: RED | RELATED: SKIPPED <why>
+          (`RELATED: SKIPPED no changes` = `git diff --name-only <base>` and
+          the untracked list are both empty, e.g. a full revert: a pass. A
+          change that only deletes files is not "no changes": a deleted
+          backend/src module or frontend source maps to the tests that
+          import it.)
+  line 2: LINT: CLEAN ... | LINT: FINDINGS <tools> | LINT: SKIPPED <why>
+then the Tree: and Mode: lines, the commands, exit codes, failure tails and
+lint findings. The commands are shown in their standalone form (absolute
+paths, no `cd <worktree> &&`), which runs the same tests from any directory;
+the scripts side has none (its tests read paths relative to the worktree
+root) and is shown as `(in <worktree>) <command>`. A block / deny reason
+tells the builder to rerun with `~/.claude/factory/bin/factory-related-tests
+--check <job-id>` or a failed side's standalone command, one Bash call each.
+Red tests or lint findings (or a missing venv / node_modules, asked once
+each): print {"decision": "block", "reason": ...} and exit 0. The hooks
+reference: for SubagentStop, "Returning decision: "block" with a reason keeps
+the subagent running and delivers reason to the subagent as its next
+instruction."
+Loop bound (state in <job folder>/related-tests.state.json): at most 3 blocks
+per builder agent id per job round, 6 per job round whatever the agent id,
+and 3 x max_rounds per agent id for the whole job. round and max_rounds come
+from job.json, top level first, then its `cache` object (where the live helper
+keeps them); the orchestrator moves the round, so a builder that commits does
+not reset anything, and a resumed builder gets a new budget each round.
+After a cap the stop is allowed and the report keeps RED / FINDINGS for the
+orchestrator. `stop_hook_active` (documented: true while the agent
+continues because of a stop hook) is recorded; the caps are the loop guard the
+docs ask for, since a builder fixing a red test is itself "continuing as a
+result of a stop hook".
+
+Processes: every git/test/lint command runs in its own process group,
+recorded in <job folder>/hook-groups/ while it runs (factory-edit-check's
+Procs). SIGTERM/SIGHUP/SIGINT or the parent dying kills them all and exits 0
+without writing the report or the state; the budget kills a group on
+timeout; groups left by a hook killed with SIGKILL are reaped by the
+hook's watchdog within about 0.25 s, or else at the next start of either hook.
+git output is parsed from stdout only.
+
+Runs under /usr/bin/python3 (3.9). As a hook it never raises: an internal
+error exits 0. The --check CLI exits 2 on an internal error.
+"""
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+import sys
+
+BUILDER_TYPE = "factory-builder"
+WT_RE = re.compile(r"^(/.*/\.claude/worktrees/factory-(\d{4}-\d{2}-\d{2}-[a-z0-9-]+))/?$")
+FRONTEND_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+GENERATED_PREFIXES = ("frontend/src/types/generated/",)
+# backend/pytest.ini norecursedirs: explicit paths would bypass them.
+SKIP_TEST_DIRS = {"templates", "standalone", "performance", "scaffolding", "__pycache__"}
+PYTEST_MARK = "unit or not (integration or e2e or slow)"  # CI unit lane
+MAX_TESTS = 40  # test files passed one by one; past it their common folder runs
+TESTS_DIR = "backend/tests"  # the unit lane: every test pytest collects there with PYTEST_MARK
+MAX_BLOCKS = 3  # per builder agent id and job round
+MAX_ROUND_BLOCKS = 6  # per job round, whatever the agent id
+TAIL = 40
+BASE_REF = "origin/develop"
+FRONTEND_TEST_DIRS = ("frontend/src", "frontend/app")
+FRONTEND_TEST_RE = re.compile(r"\.(test|spec)\.[cm]?[jt]sx?$")
+# the module specifier of: from '...', import '...', import('...'),
+# require('...'), vi.mock('...') and its siblings
+IMPORT_SPEC_RE = re.compile(
+    r"""(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*|"""
+    r"""\bvi\.(?:mock|doMock|unmock|importActual|importMock)\s*\(\s*)(['"])([^'"\n]+)\1""")
+READ_CAP = 2_000_000  # bytes read from one test file when mapping imports
+
+
+def factory_home() -> str:
+    return os.environ.get("FACTORY_HOME") or os.path.expanduser("~/.claude/factory")
+
+
+def budget(*, full_backend: bool = False) -> float:
+    # GOO-1124: allow headroom for the ~24-minute unit lane in GOO-1111.
+    # Hooks must still finish inside the host's 900-second limit.
+    default = 1800.0 if full_backend else 870.0
+    try:
+        return float(os.environ.get("FACTORY_RELATED_BUDGET", default))
+    except ValueError:
+        return default
+
+
+def note(msg: str) -> None:
+    print(f"factory-related-tests: {msg}", file=sys.stderr)
+
+
+# ------------------------------------------------------------ who stopped
+
+
+def is_builder_type(t: str) -> bool:
+    return t == BUILDER_TYPE or t.endswith(":" + BUILDER_TYPE)
+
+
+def text_of(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(b.get("text", "") for b in content
+                         if isinstance(b, dict) and b.get("type") == "text")
+    return ""
+
+
+def first_prompt(tpath: str | None) -> str | None:
+    """The first user message of the subagent transcript that carries a
+    factory prompt (Worktree: + Branch: factory/)."""
+    if not tpath:
+        return None
+    path = os.path.expanduser(tpath)
+    try:
+        f = open(path, encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    with f:
+        users = 0
+        read = 0
+        for line in f:
+            read += len(line)
+            if read > 2_000_000:
+                break
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(rec, dict) or rec.get("type") != "user":
+                continue
+            msg = rec.get("message")
+            text = text_of(msg.get("content") if isinstance(msg, dict) else None)
+            if "Worktree:" in text and "Branch: factory/" in text:
+                return text
+            users += 1
+            if users >= 30:
+                break
+    return None
+
+
+def meta_type(tpath: str | None) -> str | None:
+    """Undocumented sidecar `<transcript>.meta.json` {"agentType": ...}; used
+    only when the documented agent_type field is absent."""
+    if not tpath:
+        return None
+    path = os.path.expanduser(tpath)
+    if path.endswith(".jsonl"):
+        path = path[:-6]
+    try:
+        with open(path + ".meta.json") as f:
+            t = json.load(f).get("agentType")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return t if isinstance(t, str) and t else None
+
+
+def field(prompt: str, name: str) -> str | None:
+    m = re.search(rf"^{re.escape(name)}:[ \t]*(\S.*?)\s*$", prompt, re.M)
+    return m.group(1) if m else None
+
+
+def looks_like_builder(prompt: str) -> bool:
+    if not (field(prompt, "Job folder") and field(prompt, "Worktree")
+            and (field(prompt, "Branch") or "").startswith("factory/")):
+        return False
+    return not any(field(prompt, k) for k in ("Base ref", "Head", "Final round"))
+
+
+def builder_prompt(payload: dict) -> tuple[bool, str | None]:
+    """(is a factory builder, its prompt)."""
+    tpath = payload.get("agent_transcript_path")
+    tpath = tpath if isinstance(tpath, str) else None
+    atype = payload.get("agent_type")
+    if isinstance(atype, str) and atype:
+        if not is_builder_type(atype):
+            return False, None
+        return True, first_prompt(tpath)
+    mtype = meta_type(tpath)
+    if mtype is not None and not is_builder_type(mtype):
+        return False, None
+    prompt = first_prompt(tpath)
+    if prompt and (mtype is not None or looks_like_builder(prompt)):
+        return True, prompt
+    return False, None
+
+
+# ------------------------------------------------------------ processes
+
+PROCS = None  # factory-edit-check's Procs for this job, set in main()
+
+
+# what this script uses from factory-edit-check; Procs.on_cancel and
+# Procs.exit_code came in fix round 4 (without them a cancel leaves the
+# running marker behind, and a cancelled --check exits 0, which reads as GREEN)
+LIB_NAMES = ("Procs", "reap_stale", "check_python", "check_types", "check_security", "check_frontend",
+             "node_tool", "eslint_target", "pinned", "uvx_path", "python_runtimes", "sandbox_available", "SANDBOX_UNAVAILABLE",
+             "pid_alive", "ps_table", "STALE_AGE", "START_SLACK", "NO_NODE_MODULES", "results_of",
+             "tiktoken_cache")
+LIB_PROCS_ATTRS = ("on_cancel", "exit_code", "run_worktree", "preview_index")
+
+
+def load_lib() -> tuple:
+    """factory-edit-check doubles as the shared library (Procs, reap_stale,
+    check_python, check_frontend). Loaded by path. (module, None), or (None,
+    why) when it is missing or older than this script (no Procs.on_cancel /
+    Procs.exit_code: install the two scripts together)."""
+    import types
+
+    seen = set()
+    for d in (os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.realpath(__file__))):
+        path = os.path.join(d, "factory-edit-check")
+        if path in seen or not os.path.isfile(path):
+            continue
+        seen.add(path)
+        # GOO-911: compiled from the bytes read here, never from
+        # __pycache__: an unchecked-hash .pyc there would run in place of a
+        # source that still matches the lock.
+        mod = types.ModuleType("factory_edit_check")
+        mod.__file__ = path
+        with open(path, "rb") as fh:
+            exec(compile(fh.read(), path, "exec", dont_inherit=True), vars(mod))
+        lacks = [n for n in LIB_NAMES if not hasattr(mod, n)]
+        if not lacks:
+            try:
+                probe = mod.Procs(None, "probe")  # no record dir: no file, no watchdog
+            except Exception as e:  # noqa: BLE001 - any failure means the library does not fit
+                lacks.append(f"Procs() ({type(e).__name__}: {e})")
+            else:
+                lacks += [f"Procs.{a}" for a in LIB_PROCS_ATTRS if not hasattr(probe, a)]
+        if lacks:
+            return None, (f"the shared library {path} is older than this script (it has no "
+                          f"{', '.join(lacks)}): install factory-edit-check and factory-related-tests "
+                          "together")
+        return mod, None
+    return None, "factory-edit-check (the shared library) is missing next to this script"
+
+
+def run(cmd: list, root: str, cwd: str, timeout: float, reads: tuple = (), node: bool = False,
+        env_extra: dict | None = None, *, preview_index: bool = False):
+    """(returncode or None on timeout/start failure, combined output). The
+    command runs in its own recorded process group (see Procs)."""
+    rc, out, err = PROCS.run_worktree(cmd, root, cwd, timeout, reads=reads, merge_stderr=True, node=node,
+                                      env_extra=env_extra, preview_index=preview_index)
+    if rc is None:
+        return None, (out or "") + f"\n[{err.strip() or 'did not run'}]"
+    return rc, out
+
+
+SANDBOX_DENIED = "git failed: macOS denied Factory's sandbox (sandbox_apply, exit 71)"
+
+
+def git_call(wt: str, *args: str) -> tuple:
+    """(return code, stdout, sandbox denied). Never parse stderr as a path
+    or SHA, or copy arbitrary Git diagnostics into a job report."""
+    opts = ["--no-ext-diff", "--no-textconv"] if args[0] == "diff" else []
+    rc, out, err = PROCS.run_worktree(
+        ["/usr/bin/git", "-c", "core.quotepath=off", "-c", "core.fsmonitor=false", args[0], *opts, *args[1:]],
+        wt, wt, 30, git_only=True)
+    denied = rc == 71 and (err or "").strip() == "sandbox-exec: sandbox_apply: Operation not permitted"
+    return rc, out or "", denied
+
+
+def git(wt: str, *args: str) -> str | None:
+    """git's stdout when it exited 0, else None."""
+    rc, out, _ = git_call(wt, *args)
+    return out if rc == 0 else None
+
+
+def job_value(job: dict, key: str):
+    """A job.json value: top level first, then the helper's `cache` object
+    (where the live factory helper keeps round, max_rounds and base_sha)."""
+    v = job.get(key)
+    if v is None or v == "":
+        cache = job.get("cache")
+        v = cache.get(key) if isinstance(cache, dict) else None
+    return v
+
+
+# ------------------------------------------------------------ change set
+
+
+NO_MERGE_BASE = f"no merge-base with {BASE_REF} and no base_sha in job.json"
+# ------------------------------------------------------------ repo profile
+# Phase 2: a job's `repo` names its profile ($FACTORY_HOME/repos/<name>.json).
+# NOUS (no `repo`, or "nous") keeps the mapping below unchanged. Another
+# profile with related_tests.mapping "lanes" runs its lanes instead: each
+# lane runs one fixed command in the worktree when a changed or deleted
+# path starts with one of its `paths`; no NOUS mapping and no NOUS lint.
+# A change no lane's paths take that is not docs (docs/**, *.md) runs the
+# lane named by related_tests.unit_lane, as the NOUS mapping runs its unit
+# lane; a profile with no unit_lane fails the gate there (NO_UNIT_LANE).
+PROFILE_NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+BASE_REF_RE = re.compile(r"origin/[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
+# line 1 `RELATED: SKIPPED no unit lane: ...`: a lanes profile's change no
+# lane takes, not docs, and no unit lane to run instead. Nothing was tested,
+# so every gate fails (check_exit), never a pass.
+NO_UNIT_LANE = "no unit lane: "
+# tiktoken's cache file for cl100k_base (sha1 of its URL); verify-prep seeds it
+TIKTOKEN_CL100K = "9b5ad71b2ce5302211f9c61530b329a4922fc6a4"
+
+
+def job_profile(home: str, job: dict) -> tuple:
+    """(profile dict or None for NOUS, error text or "")."""
+    name = job_value(job, "repo") or "nous"
+    if name == "nous":
+        return None, ""
+    if not isinstance(name, str) or not PROFILE_NAME_RE.fullmatch(name):
+        return None, f"repo profile name {name!r} is not valid"
+    path = os.path.join(home, "repos", name + ".json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            prof = json.load(f)
+    except (OSError, ValueError) as e:
+        return None, f"repo profile {name} cannot be read ({type(e).__name__})"
+    rt = prof.get("related_tests") if isinstance(prof, dict) else None
+    if not isinstance(rt, dict) or rt.get("mapping") not in ("nous", "lanes"):
+        return None, f"repo profile {name} has no related_tests mapping"
+    if rt["mapping"] == "lanes":
+        lanes = rt.get("lanes")
+        ok = isinstance(lanes, list) and all(
+            isinstance(l, dict) and isinstance(l.get("name"), str) and l["name"]
+            and isinstance(l.get("paths"), list) and all(isinstance(x, str) and x for x in l["paths"])
+            and isinstance(l.get("argv"), list) and l["argv"]
+            and all(isinstance(x, str) for x in l["argv"])
+            and isinstance(l.get("timeout", 600), (int, float))
+            and (l.get("pytest_python") is None or (
+                isinstance(l["pytest_python"], str)
+                and re.fullmatch(r"3\.[0-9]{1,2}", l["pytest_python"])
+                and "{pytest-python}" in l["argv"])) for l in lanes)
+        if not ok:
+            return None, f"repo profile {name} has malformed related_tests lanes"
+        unit = rt.get("unit_lane")
+        if unit is not None and not any(l["name"] == unit for l in lanes):
+            return None, f"repo profile {name} has a related_tests unit_lane that names none of its lanes"
+    return prof, ""
+
+
+# GOO-841: related_tests.doc_snippets, a profile's doc-snippet syntax check:
+# {"script": <repo path>, "argv": [..., <script>, ...], "paths": [<prefix>,
+# ...], "timeout": s}. It runs `argv` plus the changed Markdown files under
+# one of `paths`, in the worktree root. Only NOUS sets it.
+DOC_SIDE = "doc-snippets"
+DOC_SCRIPT_RE = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*")
+# line 1 `RELATED: SKIPPED doc-snippets: <script> is not on the job's base`:
+# neither the checkout nor the job's base has the script (a base older than
+# the check). Nothing to run, and not the change's fault, so every gate
+# passes it (staged_skip_ok). A script the base has and the checkout lacks
+# was deleted or moved by the change: RED (DOC_GONE).
+NO_DOC_SCRIPT = " is not on the job's base"
+DOC_GONE = "not-run"
+
+
+def doc_snippets_of(home: str, job: dict, prof: dict | None) -> tuple:
+    """(the job's profile's related_tests.doc_snippets or None, error text
+    or ""). For NOUS (`prof` None: its mapping needs no profile file) the
+    profile file is read for this key alone; no file is no check, as
+    before. A file that cannot be read, or a malformed key, is an error:
+    the gate cannot tell whether the check should run."""
+    name = job_value(job, "repo") or "nous"
+    if prof is None:
+        try:
+            with open(os.path.join(home, "repos", "nous.json"), encoding="utf-8") as f:
+                prof = json.load(f)
+        except FileNotFoundError:
+            return None, ""
+        except (OSError, ValueError) as e:
+            return None, f"repo profile {name} cannot be read ({type(e).__name__})"
+    rt = prof.get("related_tests") if isinstance(prof, dict) else None
+    ds = rt.get("doc_snippets") if isinstance(rt, dict) else None
+    if ds is None:
+        return None, ""
+    import math
+
+    # the helper's read_profile refuses the same (store.py doc_snippets_ok
+    # and repo_relative): keep the two in step
+    script = ds.get("script") if isinstance(ds, dict) else None
+    timeout = ds.get("timeout", 600) if isinstance(ds, dict) else None
+    ok = (isinstance(script, str) and DOC_SCRIPT_RE.fullmatch(script) and ".." not in script.split("/")
+          and isinstance(ds.get("argv"), list) and all(isinstance(x, str) for x in ds["argv"])
+          and script in ds["argv"]
+          and isinstance(ds.get("paths"), list) and ds["paths"]
+          and all(isinstance(x, str) and x and not x.startswith(("/", "~")) and ".." not in x.split("/")
+                  and "\0" not in x and "\\" not in x for x in ds["paths"])
+          and isinstance(timeout, (int, float)) and not isinstance(timeout, bool)
+          and math.isfinite(timeout) and timeout > 0)
+    if not ok:
+        return None, f"repo profile {name} has a malformed related_tests doc_snippets"
+    return ds, ""
+
+
+# Review M1: the check reads every block of a file it is given, so a doc that
+# already failed on the base would make any job that touches it RED. Like
+# bandit's baseline, a failure is the job's only when it falls in a fenced
+# block that holds a line the change touched, or in a block that is not a
+# block of the base doc (its text, opening fence through closing fence,
+# matched with counts: review round 2), or the file is new; the rest is line
+# 1 `doc-snippets: failed only in blocks this change did not touch:
+# <path>:<line>, ...`, a reason every gate passes. Anything the gate cannot
+# place (an output line that is neither a summary nor `<path>:<line>: ...`,
+# a line in no block, a diff with no hunk, a base doc git cannot show, a git
+# failure) is the job's. Blocks are numbered as the check numbers them
+# (doc_lines); a lone `\r` makes git's diff number lines differently, and
+# the base-block match keeps a failure there from passing as old.
+DOC_OLD = DOC_SIDE + ": failed only in blocks this change did not touch: "
+# a SKIPPED line 1 (docs only: no test maps) adds this when the check passed
+DOC_PASSED = DOC_SIDE + " passed on {n} file(s)"
+DOC_PASSED_RE = re.compile(re.escape(DOC_SIDE) + r" passed on [1-9][0-9]* file\(s\)")
+DOC_FENCE_RE = re.compile(r"^(\s*)(`{3,}|~{3,})(.*)$")  # the check's own fence opener
+DOC_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.M)
+
+
+def doc_lines(text: str) -> list:
+    """The lines of a Markdown text as the NOUS check numbers them: it reads
+    the file with Path.read_text(), whose universal newlines make `\r\n`
+    and a lone `\r` each end a line (git's diff counts only `\n`)."""
+    return text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+
+
+def fenced_blocks(text: str) -> list:
+    """[(opening fence line, closing fence line)], 1-based, of the fenced
+    blocks of a Markdown text, found and numbered as the NOUS check finds
+    them (an unclosed block runs to the end of the file). It mirrors
+    `iter_blocks` and `_FENCE_OPEN_RE` in NOUS's
+    scripts/docs/check_doc_snippets.py: if NOUS changes how that finds
+    blocks, change this too, or the old-or-new split goes wrong."""
+    lines = doc_lines(text)
+    out, i = [], 0
+    while i < len(lines):
+        m = DOC_FENCE_RE.match(lines[i])
+        if not m or (m.group(2)[0] == "`" and "`" in m.group(3)):
+            i += 1
+            continue
+        fence, start = m.group(2), i + 1
+        i += 1
+        while i < len(lines):
+            s = lines[i].strip()
+            if s.startswith(fence) and set(s) == {fence[0]} and len(s) >= len(fence):
+                break
+            i += 1
+        out.append((start, i + 1))
+        i += 1
+    return out
+
+
+def base_blocks(doc: str, was: str) -> list:
+    """The fenced blocks of `doc` (fenced_blocks' pairs) whose text, opening
+    fence through closing fence, is also a block of `was` (the base doc),
+    matched with counts: of two copies of one base block only the first is.
+    A fence the change added, deleted or rewrote around or above an old
+    block changes what the check reads there, so such a block is not one of
+    these, whatever lines the diff touched."""
+    from collections import Counter
+
+    def texts(text):
+        lines = doc_lines(text)
+        return [("\n".join(lines[a - 1:b]), (a, b)) for a, b in fenced_blocks(text)]
+
+    left = Counter(t for t, _ in texts(was))
+    out = []
+    for t, block in texts(doc):
+        if left[t] > 0:
+            left[t] -= 1
+            out.append(block)
+    return out
+
+
+def touched_lines(diff: str) -> set | None:
+    """The lines of the new file a `git diff -U0` touches: each hunk's new
+    lines, and for a hunk that only deletes, the lines on both sides of the
+    deletion. None when the diff has no hunk (a mode change, or anything
+    else the gate cannot read): every failure in the file is the job's."""
+    lines = set()
+    for m in DOC_HUNK_RE.finditer(diff):
+        start, count = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
+        lines.update(range(start, start + count) if count else (start, start + 1))
+    return lines or None
+
+
+def doc_failures(out: str, docs: list) -> tuple:
+    """([(path, line, text)] failure lines, [lines that are neither]) of the
+    check's output: `doc-snippets: ...` summary lines and blank lines are
+    skipped, a failure line is `<path>:<line>: ...` for one of `docs`."""
+    fails, odd = [], []
+    for ln in out.splitlines():
+        s = ln.rstrip()
+        if not s.strip() or s.startswith(DOC_SIDE + ": "):
+            continue
+        for p in sorted(docs, key=len, reverse=True):
+            m = re.match(r"(\d+): \S", s[len(p) + 1:]) if s.startswith(p + ":") else None
+            if m:
+                fails.append((p, int(m.group(1)), s))
+                break
+        else:
+            odd.append(s)
+    return fails, odd
+
+
+def job_base_ref(job: dict) -> str:
+    """The job's base ref (job.json `base`), else NOUS's BASE_REF."""
+    b = job_value(job, "base")
+    return b if isinstance(b, str) and BASE_REF_RE.fullmatch(b) and ".." not in b else BASE_REF
+
+
+def lanes_of(prof: dict | None) -> list | None:
+    """The profile's lanes, or None for the NOUS mapping."""
+    rt = (prof or {}).get("related_tests") or {}
+    return rt.get("lanes") if rt.get("mapping") == "lanes" else None
+
+
+def unit_lane_of(prof: dict | None) -> dict | None:
+    """The lane named by the profile's related_tests.unit_lane (job_profile
+    checked that it names one), or None when it names none."""
+    rt = (prof or {}).get("related_tests") or {}
+    name = rt.get("unit_lane")
+    return next((l for l in lanes_of(prof) or [] if l["name"] == name), None) if name else None
+
+
+def base_commit(wt: str, job: dict) -> tuple:
+    """(base commit, how it was found), or (None, why not). During an
+    uncommitted merge (the builder's conflict rework: `git merge --no-commit
+    origin/develop`) HEAD has not moved, so merge-base(origin/develop, HEAD)
+    is the old fork point and the diff would hold all of develop's delta.
+    MERGE_HEAD (the new develop tip) is then the base: working tree vs
+    MERGE_HEAD is exactly the job's change plus its conflict resolutions.
+    MERGE_HEAD is trusted only as that merge: a commit the job's base ref
+    holds (its tip, or an older one when the ref moved on since) that HEAD
+    does not hold yet. Anything else (a commit of the current tree written
+    into MERGE_HEAD, which would leave nothing to test) is ignored, and so
+    is a MERGE_HEAD git cannot place; the merge-base below decides then.
+
+    Both git calls answer "none" with exit 1 (`rev-parse -q --verify`: no
+    MERGE_HEAD; `merge-base`: no common ancestor). Any other exit, or git not
+    starting, is a failure, never an empty answer: `git failed: <cmd> (...)`.
+    A failed MERGE_HEAD probe stops there (the base cannot be chosen); a
+    failed merge-base still falls back to job.json base_sha, and the diff
+    against it must then succeed. `NO_MERGE_BASE` only when both git calls
+    answered and there is no base_sha."""
+    def failed(args: tuple, rc) -> tuple:
+        return None, f"git failed: git {' '.join(args)} ({'did not run' if rc is None else f'exit {rc}'})"
+
+    args = ("rev-parse", "-q", "--verify", "MERGE_HEAD^{commit}")
+    rc, mh, denied = git_call(wt, *args)
+    if denied:
+        return None, SANDBOX_DENIED
+    if rc not in (0, 1):
+        return failed(args, rc)
+    ref = job_base_ref(job)
+    ignored = ""
+    if rc == 0 and re.fullmatch(r"[0-9a-f]{40,64}", mh.strip()):
+        mh = mh.strip()
+        if (git_call(wt, "merge-base", "--is-ancestor", mh, ref)[0] == 0
+                and git_call(wt, "merge-base", "--is-ancestor", mh, "HEAD")[0] == 1):
+            return mh, "MERGE_HEAD (uncommitted merge)"
+        ignored = f"; MERGE_HEAD {mh[:12]} ignored: not a commit of {ref} that HEAD lacks"
+    args = ("merge-base", ref, "HEAD")
+    rc, mb, denied = git_call(wt, *args)
+    if denied:
+        return None, SANDBOX_DENIED
+    if rc == 0 and mb.strip():
+        return mb.strip(), f"merge-base({ref}, HEAD){ignored}"
+    b = job_value(job, "base_sha")
+    if isinstance(b, str) and re.fullmatch(r"[0-9a-f]{7,64}", b):
+        why = "" if rc in (0, 1) else f"; {failed(args, rc)[1]}"
+        return b, f"job.json base_sha{why}{ignored}"
+    if rc not in (0, 1):
+        return failed(args, rc)
+    return None, NO_MERGE_BASE if ref == BASE_REF else NO_MERGE_BASE.replace(BASE_REF, ref)
+
+
+def changed_files(wt: str, base: str) -> tuple[list, list] | None:
+    """(changed paths that still exist, changed paths that no longer exist:
+    deleted, or a rename's old name); None when git failed. Both empty only
+    when the raw diff and the untracked list are both empty."""
+    diff = git(wt, "diff", "--name-only", "-z", "--no-renames", base)
+    untracked = git(wt, "ls-files", "--others", "--exclude-standard", "-z")
+    if diff is None or untracked is None:
+        return None
+    names = sorted({n for n in (diff + untracked).split("\0") if n})
+    present = [n for n in names if os.path.isfile(os.path.join(wt, n))]
+    return present, [n for n in names if n not in present]
+
+
+def added_files(wt: str, base: str) -> list | None:
+    """Paths new since `base` (added, or untracked): CI's mypy gate checks
+    only these. None when git failed."""
+    diff = git(wt, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", base)
+    untracked = git(wt, "ls-files", "--others", "--exclude-standard", "-z")
+    if diff is None or untracked is None:
+        return None
+    return sorted(n for n in {n for n in (diff + untracked).split("\0") if n}
+                  if os.path.isfile(os.path.join(wt, n)))
+
+
+def scripts_changed(changed: list) -> bool:
+    """CI runs tests/unit/scripts/ (root level) for scripts/ and those tests."""
+    return any(f.startswith("scripts/") or (f.startswith("tests/unit/scripts/") and f.endswith(".py"))
+               for f in changed)
+
+
+def has_pytest_cov(venv: str) -> bool:
+    import glob
+
+    return bool(glob.glob(os.path.join(venv, "lib", "python*", "site-packages", "pytest_cov")))
+
+
+def frontend_files(changed: list) -> list:
+    return [f for f in changed if f.startswith("frontend/") and f.endswith(FRONTEND_SUFFIXES)
+            and not f.startswith(GENERATED_PREFIXES) and "/node_modules/" not in f]
+
+
+def open_regular(path: str, follow: bool) -> int | None:
+    """A read-only fd for `path` when it is a regular file, else None. The
+    type is checked (lstat, or stat when `follow`) before the open, so a
+    device or FIFO is never opened; O_NONBLOCK and the fstat after it cover a
+    swap in between (O_NOFOLLOW too when not following)."""
+    import stat
+
+    try:
+        st = os.stat(path) if follow else os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | (0 if follow else getattr(os, "O_NOFOLLOW", 0))
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            return fd
+    except OSError:
+        pass
+    os.close(fd)
+    return None
+
+
+def read_regular(path: str, cap: int = READ_CAP) -> str | None:
+    """The text of a regular file (a symlink to one is followed), at most
+    `cap` bytes; None for anything else, which is never opened."""
+    fd = open_regular(path, follow=True)
+    if fd is None:
+        return None
+    with os.fdopen(fd, "rb") as fh:
+        return fh.read(cap).decode("utf-8", "replace")
+
+
+def deleted_frontend_sources(deleted: list) -> list:
+    """Deleted frontend/src and frontend/app sources (not test files)."""
+    return [f for f in frontend_files(deleted)
+            if f.startswith(tuple(d + "/" for d in FRONTEND_TEST_DIRS)) and not FRONTEND_TEST_RE.search(f)]
+
+
+def import_stem(path: str) -> str:
+    """The stem an import of `path` ends in: the last segment without a
+    frontend extension (`util`, `util.ts`, `util.js` give `util`); for an
+    index file (`x/index`, `x/index.tsx`) the folder's name `x`."""
+    parts = [p for p in path.split("/") if p and p != "."]
+    if not parts:
+        return ""
+    last = parts[-1]
+    for suf in FRONTEND_SUFFIXES:
+        if last.endswith(suf) and len(last) > len(suf):
+            last = last[:-len(suf)]
+            break
+    if last == "index" and len(parts) > 1:
+        last = parts[-2]
+    return last
+
+
+def frontend_test_files(wt: str) -> list:
+    """*.test.* and *.spec.* files under frontend/src and frontend/app."""
+    out = []
+    for top in FRONTEND_TEST_DIRS:
+        for dirpath, dirnames, filenames in os.walk(os.path.join(wt, top)):
+            dirnames[:] = sorted(d for d in dirnames if d != "node_modules" and not d.startswith("."))
+            out += [os.path.relpath(os.path.join(dirpath, fn), wt) for fn in sorted(filenames)
+                    if FRONTEND_TEST_RE.search(fn)]
+    return out
+
+
+def map_deleted_frontend(wt: str, gone: list) -> tuple[list, list]:
+    """(test files with an import specifier that ends in a deleted source's
+    stem, the deleted sources no test file imports). A relative specifier is
+    resolved against the test's folder first (`'..'` names the parent folder,
+    so its index file's stem is that folder's name)."""
+    if not gone:
+        return [], []
+    by_stem: dict = {}
+    for f in gone:
+        by_stem.setdefault(import_stem(f), []).append(f)
+    tests, hit = [], set()
+    for t in frontend_test_files(wt):
+        body = read_regular(os.path.join(wt, t))
+        if body is None:
+            continue
+        found = False
+        for m in IMPORT_SPEC_RE.finditer(body):
+            spec = m.group(2)
+            if spec.startswith("."):
+                spec = os.path.normpath(os.path.join(os.path.dirname(t), spec))
+            for f in by_stem.get(import_stem(spec), ()):
+                hit.add(f)
+                found = True
+        if found:
+            tests.append(t)
+    return tests, [f for f in gone if f not in hit]
+
+
+def all_backend_tests(wt: str) -> list:
+    root = os.path.join(wt, "backend", "tests")
+    out = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_TEST_DIRS and not d.startswith("."))
+        for fn in sorted(filenames):
+            if fn.startswith("test_") and fn.endswith(".py"):
+                out.append(os.path.relpath(os.path.join(dirpath, fn), wt))
+    return out
+
+
+def module_of(path: str) -> tuple[str, bool] | None:
+    """backend/src/a/b.py -> ("src.a.b", False); backend/src/a/__init__.py ->
+    ("src.a", True)."""
+    if not (path.startswith("backend/src/") and path.endswith(".py")):
+        return None
+    parts = path[len("backend/"):-3].split("/")
+    if parts[-1] == "__init__":
+        return ".".join(parts[:-1]), True
+    return ".".join(parts), False
+
+
+def is_doc(path: str) -> bool:
+    """docs/** and *.md: no test reads them, so a docs-only change maps to
+    nothing and passes."""
+    return path.startswith("docs/") or path.lower().endswith(".md")
+
+
+def is_test_file(path: str) -> bool:
+    """A backend test (test_*.py) or a frontend *.test.* / *.spec.* file."""
+    name = os.path.basename(path)
+    return (name.startswith("test_") and name.endswith(".py")) or bool(FRONTEND_TEST_RE.search(name))
+
+
+IMPORT_STMT_RE = re.compile(r"^[ \t]*(from[ \t]+[\w.]+[ \t]+import[ \t]+(?:\([^)]*\)|[^\n]*)|import[ \t]+[^\n]*)", re.M)
+
+
+def py_imports(body: str, module: str | None = None, package: bool = False) -> set:
+    """The dotted names a Python file imports, each with its parent packages
+    (importing a.b.c runs a and a.b too): `import a.b`; `from a import b`
+    gives a and a.b (b may be a module); a relative import is resolved
+    against `module` (a package's own name when `package`). A file this
+    python (3.9) cannot parse (newer syntax) gives its import statements."""
+    import ast
+
+    try:
+        tree = ast.parse(body)
+    except (SyntaxError, ValueError):
+        tree = ast.Module(body=[], type_ignores=[])
+        for stmt in IMPORT_STMT_RE.findall(body):
+            try:
+                tree.body += ast.parse(stmt.strip()).body
+            except (SyntaxError, ValueError):
+                continue
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(a.name for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                pkg = (module or "").split(".") if package else (module or "").split(".")[:-1]
+                if not module or node.level - 1 >= len(pkg):
+                    continue
+                base = ".".join(pkg[:len(pkg) - node.level + 1] + ([base] if base else []))
+            if base:
+                names.add(base)
+                names.update(f"{base}.{a.name}" for a in node.names if a.name != "*")
+    return {".".join(n.split(".")[:i]) for n in names for i in range(1, n.count(".") + 2)}
+
+
+def import_closure(wt: str, modules: list) -> set:
+    """`modules` and every backend/src module that imports one of them, at
+    any depth: a static AST scan of backend/src/**/*.py (py_imports). `src`
+    itself is left out, as in map_backend (every module imports under it)."""
+    return closure_of(reverse_imports(wt), modules)
+
+
+def reverse_imports(wt: str) -> dict:
+    """{dotted backend/src module: the backend/src modules importing it}."""
+    rev: dict = {}
+    for dirpath, dirnames, filenames in os.walk(os.path.join(wt, "backend", "src")):
+        dirnames[:] = sorted(d for d in dirnames if d != "__pycache__" and not d.startswith("."))
+        for fn in sorted(filenames):
+            rel = os.path.relpath(os.path.join(dirpath, fn), wt)
+            mod = module_of(rel)
+            body = read_regular(os.path.join(wt, rel)) if mod and mod[0] != "src" else None
+            if body is None:
+                continue
+            for name in py_imports(body, *mod):
+                if name.startswith("src."):
+                    rev.setdefault(name, set()).add(mod[0])
+    return rev
+
+
+def closure_of(rev: dict, modules: list) -> set:
+    seen, todo = set(modules), list(modules)
+    while todo:
+        for importer in rev.get(todo.pop(), ()):
+            if importer not in seen:
+                seen.add(importer)
+                todo.append(importer)
+    return seen
+
+
+def covered(path: str, folder: str) -> bool:
+    """pytest given `folder` collects `path` too: it is under it, and no
+    folder in between is one of pytest.ini's norecursedirs."""
+    return path.startswith(folder + "/") and not set(path[len(folder) + 1:].split("/")) & SKIP_TEST_DIRS
+
+
+def importer_regexes(module: str, package: bool) -> list:
+    esc = re.escape(module)
+    # a module also matches attribute paths like "src.a.b.func" in patch();
+    # a package only matches itself, or every submodule import would count.
+    tail = r"(?![\w.])" if package else r"(?!\w)"
+    pats = [re.compile(r"(?<![\w.])" + esc + tail)]
+    if "." in module:
+        parent, leaf = module.rsplit(".", 1)
+        pats.append(re.compile(r"\bfrom\s+" + re.escape(parent) + r"\s+import\s+(\([^)]*\)|[^\n]*)"))
+        pats.append(re.compile(r"\b" + re.escape(leaf) + r"\b"))
+    return pats
+
+
+def load_impact_map(home: str) -> list:
+    """~/.claude/factory/impact-map.json: {"<glob on a repo path>": ["<test
+    file or dir>", ...]} (or the same object under a "map" key). fnmatch
+    globs: * also matches /."""
+    try:
+        with open(os.path.join(home, "impact-map.json")) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return []
+    if isinstance(data, dict) and isinstance(data.get("map"), dict):
+        data = data["map"]
+    if not isinstance(data, dict):
+        return []
+    out = []
+    for glob, tests in data.items():
+        if isinstance(tests, str):
+            tests = [tests]
+        if isinstance(glob, str) and isinstance(tests, list):
+            out.append((glob, [t for t in tests if isinstance(t, str)]))
+    return out
+
+
+def map_backend(wt: str, changed: list, home: str, deleted: tuple = (),
+                hits: set | None = None) -> tuple[list, list]:
+    """(pytest targets, notes). Order of priority: the folders of changed
+    test helpers and conftest.py files, changed test files, test_<stem>.py
+    name matches, impact-map entries, then test files that import a changed
+    module (its dotted path) or a backend/src module importing it at any
+    depth (import_closure). A deleted backend/src module maps the same way
+    (module_of and importer_regexes need only the path), so the tests still
+    importing it run and fail. Past MAX_TESTS test files the folder holding
+    them all runs instead; a test inside a target folder is not repeated.
+    `hits`, when given, gets every changed or deleted path that mapped to at
+    least one test (GOO-1111: the others run the unit lane too)."""
+    import fnmatch
+
+    hits = set() if hits is None else hits
+
+    tests = all_backend_tests(wt)
+    test_set = set(tests)
+    notes = []
+    changed_tests = [f for f in changed if f in test_set]
+    hits.update(changed_tests)
+    changed = list(changed) + [f for f in deleted if f not in changed]
+    srcs = [(f, module_of(f)) for f in changed]
+    srcs = [(f, m) for f, m in srcs if m and m[0] != "src"]
+    by_name: dict = {}
+    for t in tests:
+        by_name.setdefault(os.path.basename(t), []).append(t)
+    name_hits = []
+    for _f, (mod, pkg) in srcs:
+        if not pkg:
+            src_dirs = mod.split(".")[1:-1]
+            # nearest first: tests/unit/services/x/test_y.py before tests/api/test_y.py
+            named = by_name.get(f"test_{mod.rsplit('.', 1)[-1]}.py", [])
+            name_hits += sorted(named, key=lambda t: -len(set(t.split("/")) & set(src_dirs)))
+            if named:
+                hits.add(_f)
+    impact = []
+    for glob, targets in load_impact_map(home):
+        matched = [f for f in changed if fnmatch.fnmatch(f, glob)]
+        if matched:
+            for t in targets:
+                t = os.path.normpath(t).lstrip("/")
+                if t.startswith("..") or not os.path.exists(os.path.join(wt, t)):
+                    notes.append(f"impact-map {glob}: {t} does not exist, ignored")
+                else:
+                    impact.append(t)
+                    hits.update(matched)
+    importers = []
+    if srcs:
+        compiled = [(f, importer_regexes(m, p)) for f, (m, p) in srcs]
+        # and the tests that import a module importing a changed one, at any
+        # depth (b imports a, test_b imports b: a change to a runs test_b).
+        # One closure per changed module, so each path knows if it mapped.
+        rev = reverse_imports(wt)
+        closures = {f: closure_of(rev, [m]) for f, (m, _p) in srcs}
+        for t in tests:
+            body = read_regular(os.path.join(wt, t))  # never a FIFO or device named test_*.py
+            if body is None or "src" not in body:
+                continue
+            names = None
+            took = False
+            for f, pats in compiled:
+                if pats[0].search(body) or (len(pats) == 3 and any(
+                        pats[2].search(g.group(1)) for g in pats[1].finditer(body))):
+                    took = True
+                    hits.add(f)
+                    continue
+                if f in hits and took:
+                    continue
+                if names is None:
+                    names = py_imports(body)
+                if names & closures[f]:
+                    took = True
+                    hits.add(f)
+            if took:
+                importers.append(t)
+    # a conftest.py or test helper (a backend/tests file that is not a test)
+    # runs every test under its folder
+    folders = []
+    for f in changed:
+        d = os.path.dirname(f)
+        if f.startswith(TESTS_DIR + "/") and not is_test_file(f) and not is_doc(f) \
+                and not set(d.split("/")[2:]) & SKIP_TEST_DIRS and any(covered(t, d) for t in tests):
+            hits.add(f)
+            if d not in folders:
+                folders.append(d)
+    if folders:
+        notes.append(f"a test helper or conftest.py changed: ran every test under {', '.join(folders)}")
+    ordered = []
+    for t in changed_tests + name_hits + impact + importers:
+        if t not in ordered:
+            ordered.append(t)
+    inside = [t for t in ordered if t.startswith(TESTS_DIR + "/")]
+    if len(ordered) > MAX_TESTS and inside:
+        # never drop a mapped test: the folder holding them all runs instead
+        top = os.path.commonpath([os.path.dirname(t) for t in inside])
+        notes.append(f"{len(ordered)} test files mapped, over the cap of {MAX_TESTS}: ran {top} instead")
+        ordered = [top] + [t for t in ordered if not covered(t, top)]
+    run_these = folders + [t for t in ordered if t not in folders]
+    dirs = [d for d in run_these if os.path.isdir(os.path.join(wt, d))]
+    return [t for t in run_these if not any(covered(t, d) for d in dirs)], notes
+
+
+# ------------------------------------------------------------ state + report
+
+
+def num(x) -> int:
+    try:
+        return max(0, int(x))
+    except (TypeError, ValueError):
+        return 0
+
+
+def load_state(folder: str) -> dict:
+    """{"rounds": {<round>: {"total": n, "agents": {<agent id>: {"blocks": n,
+    "asked": [...]}}}}, "agents": {<agent id>: {"blocks": n}}}"""
+    try:
+        with open(os.path.join(folder, "related-tests.state.json")) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    for k in ("rounds", "agents"):
+        if not isinstance(data.get(k), dict):
+            data[k] = {}
+    return data
+
+
+def write_atomic(path: str, text: str) -> None:
+    tmp = f"{path}.tmp{os.getpid()}"
+    with open(tmp, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def scrub(text: str, wt: str, venv: str) -> str:
+    """Keep absolute paths out of a report that may be quoted in a PR body."""
+    text = text.replace(venv, "<venv>").replace(wt, "<worktree>")
+    return text.replace(os.path.expanduser("~"), "~")
+
+
+def tail(out: str, n: int = TAIL) -> str:
+    lines = out.rstrip().splitlines()
+    return "\n".join(lines[-n:])
+
+
+def failing_names(out: str) -> list:
+    names = []
+    for ln in out.splitlines():
+        s = ln.strip()
+        m = re.match(r"^(FAILED|ERROR)\s+(\S+)", s)  # pytest -ra summary
+        if m:
+            names.append(f"{m.group(1)} {m.group(2)}")
+            continue
+        m = re.match(r"^(FAIL|×|✗)\s+(.+?)\s*$", s)  # vitest
+        if m and len(names) < 50:
+            names.append(f"FAIL {m.group(2)}")
+    seen = []
+    for n in names:
+        if n not in seen:
+            seen.append(n)
+    return seen[:15]
+
+
+# pytest's last line: `3 passed, 1 deselected in 0.21s`, `no tests ran in
+# 0.01s`, `==== 1 failed, 2 passed in 61.0s (0:01:01) ====`
+PYTEST_SUMMARY_RE = re.compile(r"^=*\s*(no tests ran|\d+ [a-z]+(?:, \d+ [a-z]+)*) in [\d.]+ ?s(?:econds)?\b.*$")
+
+
+def pytest_passed(out: str) -> tuple:
+    """(tests passed, summary line) from pytest's own final summary line, the
+    last line of the output that is one; (None, "") when there is none."""
+    for ln in reversed(out.splitlines()):
+        m = PYTEST_SUMMARY_RE.match(ln.strip())
+        if m:
+            p = re.search(r"\b(\d+) passed\b", m.group(1))
+            return (int(p.group(1)) if p else 0), ln.strip()
+    return None, ""
+
+
+def skipped_shell_test(out: str) -> bool:
+    """Use pytest's verbose node IDs and short skip summary together.
+
+    A generic skip reason can still belong to a shell test. Conversely a
+    generic test name can require Bash through a fixture. Optional skips in
+    unrelated tests must not turn a passing run red.
+    """
+    for line in out.splitlines():
+        node = re.match(r"^(?:.*?/)?tests/unit/ci/[^:]+\.py::(.+?)\s+SKIPPED\b", line)
+        if node and re.search(r"(?:^|_)(?:shell|bash|run_ci)(?:_|$|\[)", node[1], re.I):
+            return True
+        reason = re.match(r"^SKIPPED\s+\[\d+\]\s+(.+)", line)
+        if reason and (re.search(r"\bRUN_CI_BASH\b", reason[1]) or (
+                "tests/unit/ci/" in reason[1] and re.search(r"\bbash\b", reason[1], re.I))):
+            return True
+    return False
+
+
+def fake_path_problem(wt: str, changed: list) -> str | None:
+    """Catch inline fake-tool fixtures that explicitly append the host PATH.
+
+    Check the common subprocess.run(env={...}) and env=clean(...) forms.
+    Dynamic fixture setup still needs review. Never import the test.
+    """
+    import ast
+
+    def attribute(node, module, name):
+        return (isinstance(node, ast.Attribute) and node.attr == name
+                and isinstance(node.value, ast.Name) and node.value.id == module)
+
+    def host_path(node):
+        if isinstance(node, ast.Subscript) and attribute(node.value, "os", "environ"):
+            key = node.slice
+        elif isinstance(node, ast.Call) and node.args and (
+                attribute(node.func, "os", "getenv") or
+                (isinstance(node.func, ast.Attribute) and node.func.attr == "get"
+                 and attribute(node.func.value, "os", "environ"))):
+            key = node.args[0]
+        else:
+            return False
+        return isinstance(key, ast.Constant) and key.value == "PATH"
+
+    for rel in changed:
+        if not re.fullmatch(r"backend/tests/unit/ci/test_\w+\.py", rel):
+            continue
+        path = os.path.join(os.path.realpath(wt), rel)
+        if os.path.realpath(path) != path:
+            continue
+        source = read_regular(path) or ""
+        if "FAKE_" not in source or "PATH" not in source:
+            continue
+        try:
+            tree = ast.parse(source)
+        except (SyntaxError, ValueError, RecursionError):
+            continue  # let the job's own Python collect the file
+        for call in ast.walk(tree):
+            if not isinstance(call, ast.Call) or not attribute(call.func, "subprocess", "run"):
+                continue
+            env = next((kw.value for kw in call.keywords if kw.arg == "env"), None)
+            if isinstance(env, ast.Dict):
+                fields = {k.value: v for k, v in zip(env.keys, env.values) if isinstance(k, ast.Constant)}
+            elif isinstance(env, ast.Call):
+                fields = {kw.arg: kw.value for kw in env.keywords if kw.arg}
+            else:
+                continue
+            if "PATH" not in fields or not any(str(k).startswith("FAKE_") for k in fields):
+                continue
+            if any(host_path(n) for n in ast.walk(fields["PATH"])):
+                return (f"FAIL {rel}:{call.lineno} fake commands can fall back to host PATH. "
+                        "Use only fakes and required tools, clear inherited shell and Git settings, "
+                        "and check command resolution before running the script.")
+    return None
+
+
+def shell_replay(wt, base, changed, py, reads, env, deadline):
+    """Extra evidence for the NOUS CI scripts, never a verifier verdict.
+
+    Use the same staged regression files on two fresh, small copies. Only
+    script bytes differ. No branch checkout, dependency install or writes
+    to either source tree. Both pytest children use the builder sandbox.
+    """
+    import tempfile
+    import time
+    from pathlib import Path
+
+    scripts = {p for p in changed if re.fullmatch(r"(?:scripts/ci/)?[\w.-]+\.(?:sh|bash)", p)}
+    tests = sorted(p for p in changed if re.fullmatch(r"backend/tests/unit/ci/test_\w+\.py", p))
+    if not scripts or not tests or any(p not in scripts and p not in tests and not is_doc(p) for p in changed):
+        return None
+    end = min(deadline, time.monotonic() + 45)
+    paths = git(wt, "ls-tree", "-r", "-z", "--name-only", base, "--", "scripts/ci")
+    if paths is None:
+        return "Shell replay inconclusive (base listing unavailable)"
+    helpers = {p for p in paths.split("\0") if re.fullmatch(r"scripts/ci/[\w.-]+\.(?:sh|bash)", p)}
+    if len(scripts | helpers) + len(tests) > 24:
+        return "Shell replay inconclusive (fixture too large)"
+
+    def snapshot(rev, paths):
+        blobs = {}
+        for path in sorted(paths):
+            if time.monotonic() >= end:
+                return None
+            data = git(wt, "cat-file", "blob", f"{rev}:{path}")
+            if data is None or len(data) > READ_CAP or "\0" in data or "\ufffd" in data:
+                return None
+            blobs[path] = data
+        return blobs
+
+    common = snapshot("", tests)
+    before = snapshot(base, helpers | scripts)
+    after = snapshot("", scripts)
+    if not common or not before or not after:
+        return "Shell replay inconclusive (no matching base and staged scripts)"
+    results = []
+    for files in (before, {**before, **after}):
+        with tempfile.TemporaryDirectory(prefix="factory-replay-") as tmp:
+            root = Path(tmp).resolve() / ".claude/worktrees" / os.path.basename(wt)
+            for rel, text in {**common, **files}.items():
+                target = root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text, encoding="utf-8")
+                if rel in files:
+                    target.chmod(0o700)
+            left = end - time.monotonic()
+            if left <= 0:
+                return "Shell replay inconclusive (budget exhausted)"
+            rc, out = run([py, "-P", "-m", "pytest", "-q", "--tb=short", "--color=no",
+                           "-p", "no:cacheprovider", *tests], str(root), str(root), left,
+                          reads, env_extra=env)
+            passed, line = pytest_passed(out)
+            failed = re.search(r"\b(\d+) failed\b", line)
+            if not line or re.search(r"\b(?:skipped|deselected|errors?|xfailed|xpassed)\b", line):
+                return "Shell replay inconclusive (incomplete pytest results)"
+            results.append((rc, passed, int(failed[1]) if failed else 0,
+                            bool(re.search(r"^E\s+(?:assert |AssertionError)", out, re.M))))
+    (brc, bp, bf, assertion), (hrc, hp, hf, _) = results
+    if brc == 1 and assertion and bf and hrc == 0 and not hf and hp == bp + bf:
+        return f"Shell replay: base {bf} failed, {bp} passed. Staged {hp} passed (same tests)."
+    return "Shell replay inconclusive (no matching assertion failure on base and pass on staged)"
+
+
+# ------------------------------------------------------------ running marker + freshness
+
+RUNNING = "related-tests.running"
+REPORT = "related-tests.md"
+HANDBACK_TOOL = "SubagentHandback"
+JOB_ID_RE = re.compile(r"\d{4}-\d{2}-\d{2}-[a-z0-9-]+")
+CHECK_POLL = 0.5  # seconds between looks at a running hook
+CANCEL_EXIT = 4  # --check stopped by a signal (never 0: that would read as GREEN)
+# reports --check may reuse; anything else (SKIPPED for a missing venv, a
+# timeout, an ask) depends on more than the tree, so it is run again
+REUSABLE = ("RELATED: GREEN", "RELATED: RED", "RELATED: SKIPPED no changes")
+REUSABLE_OK = ("RELATED: GREEN", "RELATED: SKIPPED no changes")
+BASH_REQUIRED = ("Shell regression skipped. Provide the required Bash in the job venv "
+                 "at bin/bash, update build.md and rerun --check.")
+# The rerun a deny reason names. Written with `~/` because the allow rule
+# `Bash(~/.claude/factory/bin/factory-related-tests:*)` matches the command
+# text as written (a `~/` rule does not match the absolute spelling), and it
+# is the one rerun whose rule auto mode keeps (it drops per-job interpreter
+# and wildcard-path rules) and that runs the tests from the worktree root.
+CHECK_CMD = "~/.claude/factory/bin/factory-related-tests --check {job}"
+NO_CHAIN = "one Bash call each, with nothing chained (no cd, no &&, no ;, no |)"
+# The missing-node_modules ask names pnpm by an absolute path or through
+# corepack, never as a `PATH=... pnpm` prefix: the builder guide forbids
+# `VAR=value` prefixes and shell variables. node@24 ships no pnpm today, so
+# corepack (first on PATH from node@24/bin) runs the repo's pinned pnpm.
+NODE24_PNPM = "/opt/homebrew/opt/node@24/bin/pnpm"
+COREPACK_PNPM = "corepack pnpm@10.18.2"  # package.json packageManager
+USAGE ="""usage: factory-related-tests --check <job-id>
+
+Run the job's related tests and lint backstop now (the same checks, report
+file and process handling as the SubagentStop hook, without any block).
+It first waits (up to 870 s by default) for a hook run that is still
+going, and reuses that run's report when it is newer than build.md and the
+worktree has not changed since (same Tree: fingerprint).
+Checks then have 870 s by default, or 1800 s for the full NOUS backend lane
+including any earlier targeted attempt. FACTORY_RELATED_BUDGET overrides
+the wait and check limits.
+
+exit 0  RELATED: GREEN or SKIPPED, and LINT: CLEAN, or LINT: SKIPPED only for
+        a missing uvx or node_modules, a pinned tool uv cannot provide
+        offline (<tool>==<v> unavailable), or a STATUS: BLOCKED build.md
+exit 1  RELATED: RED or LINT: FINDINGS; a test run that timed out or did not
+        start; a git failure (git diff failed, git failed: <cmd>, no
+        merge-base); a change no lane of the repo profile covers, with no
+        unit lane to run instead (no unit lane: ...); a lint tool that
+        failed (LINT: SKIPPED with any other note: timed out, did not run,
+        exited <n>, no JSON report, no time left) (see <job
+        folder>/related-tests.md); with --check-staged (the
+        commit gate) also RELATED: SKIPPED for anything but no changes, docs
+        only, a deleted frontend source no test imports, a doc-snippet
+        check script the job's base does not have or doc-snippet failures
+        only in blocks the change did not touch
+exit 2  usage error, the job / its worktree cannot be found, a
+        factory-edit-check older than this script, or a report whose line
+        1 or 2 is none of the results above (fails closed)
+exit 3  another run is still in progress after the wait
+exit 4  stopped by a signal
+"""
+
+
+def marker_path(folder: str) -> str:
+    return os.path.join(folder, RUNNING)
+
+
+def write_marker(folder: str, mode: str) -> None:
+    """Publish diagnostics for this lock holder, also for older clients."""
+    import time
+
+    write_atomic(marker_path(folder),
+                 json.dumps({"pid": os.getpid(), "start": time.time(), "mode": mode}) + "\n")
+
+
+def clear_marker(folder: str) -> None:
+    path = marker_path(folder)
+    try:
+        with open(path) as f:
+            if int(json.load(f).get("pid")) != os.getpid():
+                return
+        os.unlink(path)
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+
+
+def zombie(pid: int) -> bool:
+    import subprocess
+
+    try:
+        st = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True,
+                            timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return st.startswith("Z")
+
+
+def live_marker(lib, folder: str) -> dict | None:
+    """The marker's record while its owner, another process, still runs: pid
+    alive, not a zombie, younger than any run can be, and (when ps can tell)
+    started no later than the marker was written; a reused pid starts after
+    the owner died."""
+    import time
+
+    try:
+        with open(marker_path(folder)) as f:
+            rec = json.load(f)
+        pid, start = int(rec["pid"]), float(rec["start"])
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+    if pid <= 1 or pid == os.getpid() or not lib.pid_alive(pid):
+        return None
+    if time.time() - start > lib.STALE_AGE or zombie(pid):
+        return None
+    table = lib.ps_table()
+    if table is not None:
+        row = table.get(pid)
+        if row is None or row[1] > start + lib.START_SLACK:
+            return None
+    return rec
+
+
+BREW_PREFIXES = ("/opt/homebrew", "/usr/local")
+
+
+def brew_bash() -> str | None:
+    """An installed Bash 5 in the sandbox's existing Homebrew read roots.
+    Do not execute a probe or consult the caller's PATH or RUN_CI_BASH."""
+    for prefix in BREW_PREFIXES:
+        path = os.path.realpath(os.path.join(prefix, "opt/bash/bin/bash"))
+        cellar = os.path.join(prefix, "Cellar/bash")
+        if (re.fullmatch(re.escape(cellar) + r"/5\.\d+(?:\.\d+)*(?:_\d+)?/bin/bash", path)
+                and os.path.isfile(path) and os.access(path, os.X_OK)):
+            return path
+    return None
+
+
+def validation_inputs(wt: str, folder: str, venv: str, job: dict) -> tuple | None:
+    """Snapshot the non-source inputs before launching a check. A handback
+    can be replaced while the tests run, before the report gets its mtime."""
+    import stat
+
+    base, _ = base_commit(wt, job)
+    if not base:
+        return None
+    parts = [base, job_base_ref(job), job_value(job, "round"), job.get("repo"), job.get("worktree")]
+    local_bash = os.path.join(venv, "bin", "bash")
+    paths = [os.path.join(folder, "build.md"), os.path.join(venv, "bin", "python"),
+             local_bash, os.path.join(venv, "pyvenv.cfg")]
+    if (job_value(job, "repo") or "nous") == "nous" and not os.path.lexists(local_bash):
+        fallback = brew_bash()
+        if fallback:
+            parts.append(fallback)
+            paths.append(fallback)
+    for path in paths:
+        # Include both a job-local link and the runtime it currently points
+        # to. Only read metadata, never open the interpreter.
+        try:
+            for follow in (False, True):
+                st = os.stat(path, follow_symlinks=follow)
+                parts.append((st.st_dev, st.st_ino, st.st_mode, st.st_ctime_ns, st.st_size))
+                if not stat.S_ISLNK(st.st_mode):
+                    break
+        except FileNotFoundError:
+            parts.append(None)
+        except OSError:
+            return None
+    return tuple(parts)
+
+
+def tree_fingerprint(wt: str, inputs: tuple | None = ()) -> str | None:
+    """`diff=<hash of HEAD, MERGE_HEAD, git diff --binary HEAD and validation inputs>
+    untracked=<hash of the untracked names and what each one is>`; None
+    when git fails. Taken before the checks run, so a report names the tree
+    it tested. Each untracked name is lstat'ed: a symlink adds its target
+    text (os.readlink, what git stores; a link to /dev/zero or a FIFO is
+    never followed), a regular file its bytes, anything else only its type
+    (a device or FIFO is never opened)."""
+    import hashlib
+    import stat
+
+    if inputs is None:
+        return None
+    head = git(wt, "rev-parse", "-q", "--verify", "HEAD^{commit}")
+    diff = git(wt, "diff", "--binary", "--no-ext-diff", "--no-color", "HEAD")
+    untracked = git(wt, "ls-files", "--others", "--exclude-standard", "-z")
+    if head is None or diff is None or untracked is None:
+        return None
+    mh = git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD^{commit}") or ""
+    # Older checks could run against index entries for deleted files.
+    d = hashlib.sha256("\0".join(("sandbox-v5", head.strip(), mh.strip(), diff, repr(inputs)))
+                       .encode("utf-8", "replace"))
+    u = hashlib.sha256()
+    for name in sorted(n for n in untracked.split("\0") if n):
+        u.update(name.encode("utf-8", "replace") + b"\0")
+        path = os.path.join(wt, name)
+        try:
+            mode = os.lstat(path).st_mode
+        except OSError:
+            u.update(b"?\0")
+            continue
+        if stat.S_ISLNK(mode):
+            try:
+                u.update(b"link:" + os.fsencode(os.readlink(path)))
+            except OSError:
+                u.update(b"link:?")
+        elif stat.S_ISREG(mode):
+            u.update(b"file:")
+            fd = open_regular(path, follow=False)
+            if fd is None:
+                u.update(b"?")
+            else:
+                with os.fdopen(fd, "rb") as fh:
+                    while True:
+                        chunk = fh.read(1 << 20)
+                        if not chunk:
+                            break
+                        u.update(chunk)
+        else:
+            u.update(b"type:%o" % stat.S_IFMT(mode))
+        u.update(b"\0")
+    return f"diff={d.hexdigest()[:24]} untracked={u.hexdigest()[:24]}"
+
+
+def fresh_report(folder: str, fp: str | None, accept: tuple, lint_ok_only: bool = False,
+                 modes: tuple | None = None) -> tuple | None:
+    """(line 1, line 2, mode, text) of <job folder>/related-tests.md when it
+    is newer than build.md, names the tree fingerprint `fp`, and has a
+    reusable result; else None. Callers use the returned lines and text, never
+    a second read of the file (another run may replace it in between)."""
+    if not fp:
+        return None
+    path = os.path.join(folder, REPORT)
+    try:
+        st = os.stat(path)
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read(200_000)
+    except OSError:
+        return None
+    try:
+        if st.st_mtime_ns <= os.stat(os.path.join(folder, "build.md")).st_mtime_ns:
+            return None
+    except OSError:
+        pass  # no build.md: nothing to be older than
+    lines = text.splitlines()
+    tree = re.search(r"^Tree: (.+?)\s*$", text, re.M)
+    mode = re.search(r"^Mode: (\S+)", text, re.M)
+    if len(lines) < 2 or not tree or tree.group(1) != fp or BASH_REQUIRED in text:
+        return None
+    first, lint = lines[0], lines[1]
+    if first not in accept:
+        return None
+    if not lint.startswith(("LINT: CLEAN",) if lint_ok_only else ("LINT: CLEAN", "LINT: FINDINGS")):
+        return None
+    m = mode.group(1) if mode else ""
+    if modes is not None and m not in modes:
+        return None
+    return first, lint, m, text
+
+
+def red_report(folder: str, fp: str | None) -> tuple | None:
+    """fresh_report() for a failing result that depends only on the tree:
+    line 1 `RELATED: RED`, or `RELATED: GREEN` with `LINT: FINDINGS`. A
+    SKIPPED line 1 (a missing venv, an ask, a timeout) depends on more than
+    the tree, so it is never reused for a block."""
+    got = fresh_report(folder, fp, ("RELATED: RED", "RELATED: GREEN"))
+    if got and (got[0] == "RELATED: RED" or got[1].startswith("LINT: FINDINGS")):
+        return got
+    return None
+
+
+def report_failures(text: str) -> tuple[list, list, list]:
+    """(failing test names, "--- side ---" failure tails, lint finding lines)
+    parsed back out of a report written by checked()."""
+    tails = []
+    for m in re.finditer(r"^## (frontend-deleted|frontend|backend|scripts|doc-snippets)\n\n```\n[^\n]*\n```\n"
+                         r"Exit: (\S+)[^\n]*\n\nFailure tail:\n\n```\n(.*?)\n```$", text, re.M | re.S):
+        tails.append(f"--- {m.group(1)} (exit {m.group(2)}), last {TAIL} lines ---\n{m.group(3)}")
+    lint = re.search(r"^## lint\n\n[^\n]*\n\n```\n(.*?)\n```$", text, re.M | re.S)
+    return failing_names(text), tails, (lint.group(1).splitlines() if lint else [])
+
+
+def report_reruns(text: str, wt: str, venv: str) -> list:
+    """The standalone rerun commands of the failed sides of a report written
+    by checked(), with the scrubbed paths put back (the deny reason goes to
+    the builder, not into a PR body)."""
+    out = []
+    for m in re.finditer(r"^## (frontend-deleted|frontend|backend|scripts)\n\n```\n([^\n]*)\n```\nExit: \S+[^\n]*\n\n"
+                         r"Failure tail:", text, re.M):
+        if m.group(1) != "scripts":
+            out.append(m.group(2).replace("<venv>", venv).replace("<worktree>", wt))
+    return out
+
+
+def rerun_reason(job_id: str, cmds: list) -> list:
+    """How a builder reruns: the whole check in one call, or a failed side's
+    command on its own; never a `cd <worktree> && ...` chain, which the auto
+    mode classifier refused in the live retests."""
+    lines = [f"To rerun before that, use {NO_CHAIN}:",
+             f"  {CHECK_CMD.format(job=job_id)}   (the whole check: these tests and the lint)"]
+    if cmds:
+        lines.append("or only the failing tests:")
+        lines += [f"  {c}" for c in cmds]
+    return lines
+
+
+def standalone_fix_lines(findings: list, job_id: str) -> list:
+    """Lint findings with factory-edit-check's `cd <dir> && <tool>` fix hints
+    replaced by one standalone rerun line."""
+    out = [f for f in findings if not f.startswith("  fix: ")]
+    if len(out) < len(findings):
+        out.append(f"  fix: edit the lines above, then rerun the check: {CHECK_CMD.format(job=job_id)}")
+    return out
+
+
+# ------------------------------------------------------------ main
+
+
+def lint_line(findings: list, notes: list, n_py: int, n_fe: int) -> str:
+    if findings:
+        tools = []
+        for f in findings:
+            t = f.split(":", 1)[0].split(" ", 1)[0]
+            if t in ("ruff", "black", "isort", "mypy", "bandit", "eslint") and t not in tools:
+                tools.append(t)
+        return "LINT: FINDINGS " + ", ".join(tools or ["lint"])
+    if notes:
+        return "LINT: SKIPPED " + "; ".join(notes)
+    return f"LINT: CLEAN {n_py} python, {n_fe} frontend file(s)"
+
+
+def subagent_transcript(payload: dict) -> str | None:
+    """The subagent's own transcript for a PreToolUse call made inside it.
+    PreToolUse documents `transcript_path` and `agent_id` (not
+    `agent_transcript_path`); subagent transcripts live at
+    <session transcript without .jsonl>/subagents/[...]/agent-<agent_id>.jsonl
+    (SubagentStop: "stored in a nested `subagents/` folder")."""
+    import glob
+
+    own = payload.get("agent_transcript_path")
+    if isinstance(own, str) and own:
+        return own
+    tp, aid = payload.get("transcript_path"), payload.get("agent_id")
+    if not (isinstance(tp, str) and tp and isinstance(aid, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", aid)):
+        return None
+    tp = os.path.expanduser(tp)
+    name = f"agent-{aid}.jsonl"
+    if os.path.basename(tp) == name:
+        return tp
+    base = tp[:-6] if tp.endswith(".jsonl") else tp
+    for cand in (os.path.join(base, "subagents", name), os.path.join(os.path.dirname(tp), name)):
+        if os.path.isfile(cand):
+            return cand
+    hits = sorted(glob.glob(os.path.join(glob.escape(base), "subagents", "**", name), recursive=True))
+    return hits[0] if hits else None
+
+
+def setup_procs(lib, folder: str, name: str):
+    global PROCS
+
+    rdir = os.path.join(folder, "hook-groups")
+    PROCS = lib.Procs(rdir, name)
+    PROCS.cleanup_globs = [os.path.join(folder, f"*.tmp{os.getpid()}")]
+    PROCS.on_cancel.append(lambda: clear_marker(folder))
+    return rdir
+
+
+def deny_hook(mode: str, reason: str) -> int:
+    if mode == "handback":
+        out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                      "permissionDecisionReason": reason}}
+    else:
+        out = {"decision": "block", "reason": reason}
+    print(json.dumps(out), flush=True)
+    return 0
+
+
+def exclusive_run(lib, folder, mode, rdir, run) -> int:
+    """Serialize hooks, CLI and commit per job, including report and cap updates.
+
+    Lock the directory, whose inode stays put across atomic marker/report
+    replacements. A killed process releases its lock even without cleanup.
+    """
+    import time
+
+    start = time.monotonic()
+    end = start + budget()
+    fd = None
+    try:
+        try:
+            fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    pass
+                else:
+                    if live_marker(lib, folder) is None:  # also wait for pre-lock clients
+                        break
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                if PROCS.cancelled or PROCS.orphaned():
+                    PROCS.cancel()
+                if time.monotonic() >= end:
+                    why = f"another run is in progress after waiting {time.monotonic() - start:.0f}s"
+                    if mode != "check":
+                        return deny_hook(mode, why + ". Wait for it before handing back.")
+                    print(f"factory-related-tests --check: {why}", file=sys.stderr)
+                    return 3
+                # Avoid a half-second convoy as each cached reader releases
+                # the lock. Back off during long-running tests.
+                delay = 0.05 if time.monotonic() - start < 5 else CHECK_POLL
+                time.sleep(min(delay, max(0, end - time.monotonic())))
+            write_marker(folder, mode)
+        except OSError as exc:
+            why = (f"Host blocked the job marker ({exc.strerror or exc}). "
+                   "No checks ran. Ignore any earlier report.")
+            if mode != "check":
+                return deny_hook(mode, why)
+            print(f"factory-related-tests: {why}", file=sys.stderr)
+            return 2
+        try:
+            lib.reap_stale(rdir)
+            return run(time.monotonic() - start)
+        finally:
+            clear_marker(folder)
+    finally:
+        if fd is not None:
+            os.close(fd)
+        PROCS.close()
+
+
+def main() -> int:
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+    except ValueError:
+        return 0
+    if not isinstance(payload, dict):
+        return 0
+    event = payload.get("hook_event_name", "SubagentStop")
+    if event == "SubagentStop":
+        mode = "stop"
+    elif event == "PreToolUse" and payload.get("tool_name") == HANDBACK_TOOL:
+        # only inside a subagent: agent_type is documented for tool calls there
+        if not isinstance(payload.get("agent_type"), str) or not payload.get("agent_type"):
+            return 0
+        mode = "handback"
+        tpath = subagent_transcript(payload)
+        if tpath:
+            payload = dict(payload, agent_transcript_path=tpath)
+    else:
+        return 0
+    is_builder, prompt = builder_prompt(payload)
+    if not is_builder:
+        return 0
+    if not prompt:
+        note("builder stop, but its transcript has no factory prompt; nothing checked")
+        return 0
+    m = WT_RE.match(os.path.normpath(field(prompt, "Worktree") or ""))
+    if not m or not os.path.isdir(m.group(1)):
+        note("builder prompt names no existing factory worktree; nothing checked")
+        return 0
+    wt, job_id = m.group(1), m.group(2)
+    home = factory_home()
+    jobs = os.path.realpath(os.path.join(home, "jobs"))
+    folder = os.path.join(jobs, job_id)
+    named = field(prompt, "Job folder")
+    if named:
+        real = os.path.realpath(os.path.expanduser(named))
+        if os.path.dirname(real) == jobs and os.path.isdir(real):
+            folder = real
+    if not os.path.isdir(folder):
+        note(f"no job folder for {job_id}; nothing checked")
+        return 0
+    lib, why = load_lib()
+    if lib is None:
+        note(f"{why}; nothing checked, the {mode} is allowed")
+        return 0
+    rdir = setup_procs(lib, folder, "related-tests")
+    PROCS.install_signal_handlers()
+
+    def run_hook(waited):
+        job = read_hook_job(folder)
+        if job.get("worktree") and os.path.normpath(job["worktree"]) != os.path.normpath(wt):
+            note(f"job.json worktree differs from the prompt's ({job_id}); nothing checked")
+            return 0
+        return checked(lib, payload, prompt, wt, job_id, folder, job, home, mode, waited=waited)
+
+    return exclusive_run(lib, folder, mode, rdir, run_hook)
+
+
+def read_hook_job(folder: str) -> dict:
+    """Legacy hooks may have only the job details from the prompt."""
+    try:
+        with open(os.path.join(folder, "job.json")) as f:
+            job = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return job if isinstance(job, dict) else {}
+
+
+def resolve_job(home: str, job_id: str):
+    """(worktree, job folder, job.json) for --check, or an error text."""
+    if not JOB_ID_RE.fullmatch(job_id):
+        return f"not a job id: {job_id!r}"
+    folder = os.path.join(os.path.realpath(os.path.join(home, "jobs")), job_id)
+    if not os.path.isdir(folder):
+        return f"no job folder {folder}"
+    try:
+        with open(os.path.join(folder, "job.json")) as f:
+            job = json.load(f)
+    except (OSError, ValueError) as e:
+        return f"cannot read {folder}/job.json: {e}"
+    if not isinstance(job, dict):
+        return f"{folder}/job.json is not an object"
+    wt = job.get("worktree")
+    m = WT_RE.match(os.path.normpath(os.path.expanduser(wt))) if isinstance(wt, str) and wt else None
+    if not m or m.group(2) != job_id or not os.path.isdir(m.group(1)):
+        return f"job.json names no existing factory worktree for {job_id} ({wt!r})"
+    return m.group(1), folder, job
+
+
+# line 1 SKIPPED reasons that are a failed gate, not a pass: git could not
+# say what changed, so nothing was checked
+GIT_FAILED = ("RELATED: SKIPPED git diff failed", "RELATED: SKIPPED git failed: ",
+              "RELATED: SKIPPED no merge-base", "RELATED: SKIPPED repo profile")
+# The only LINT: SKIPPED notes that still pass --check: nothing to lint with
+# (the analogue of line 1's missing venv / node_modules, carried into the PR
+# validation notes), or a BLOCKED build. Every other note is a lint tool that
+# failed: timed out, did not run, could not start, exited <n>, printed no JSON
+# report, no time left. A pin uv cannot provide (`<tool>==<v> unavailable`)
+# passes: see UNAVAILABLE_PIN.
+LINT_ENV_NOTES = ("uvx not found; python lint skipped",
+                  "node_modules not found in frontend/ or the worktree root; eslint skipped",
+                  "build.md is STATUS: BLOCKED")
+
+
+UNAVAILABLE_PIN = re.compile(r"[\w.\-\[\]]+==[\w.]+ unavailable(?: \((?:[^()]|\([^()]*\))*\))?")
+
+
+def lint_tool_failed(lint: str) -> bool:
+    """Line 2 is `LINT: SKIPPED` with a note other than LINT_ENV_NOTES (or
+    with no note at all: no reason is not a known pass)."""
+    if not lint.startswith("LINT: SKIPPED "):
+        return False
+    rest = lint[len("LINT: SKIPPED "):]
+    if not rest.strip():
+        return True
+    for n in LINT_ENV_NOTES:
+        rest = rest.replace(n, "")
+    # A pinned tool uv cannot provide offline (`black==26.5.1 unavailable (...)`)
+    # is the machine's state, not the change's: a builder cannot fix it, so it
+    # passes like a missing uvx and goes into the PR validation notes.
+    rest = UNAVAILABLE_PIN.sub("", rest)
+    return bool(rest.replace(";", "").strip())
+
+
+# The line 1 SKIPPED reasons the commit gate (--check-staged) passes, where
+# nothing of the change is left to test: no changes, docs only (nothing
+# maps: any other unmapped change runs the unit lane), a deleted frontend
+# source no test imports, a doc-snippet check script the job's base does
+# not have yet (NO_DOC_SCRIPT), doc-snippet failures only in blocks the
+# change did not touch (DOC_OLD); and DOC_PASSED, which only says the doc
+# check ran and passed.
+STAGED_SKIP_OK = ("no changes", "no changed file maps to a test")
+UNMAPPED_DELETED = "deleted frontend source(s) not mapped: "
+
+
+def staged_skip_ok(first: str) -> bool:
+    """Line 1 `RELATED: SKIPPED <why>[; <why>...]` where every reason is one
+    the commit gate passes. A side whose runner is missing (`backend: no job
+    venv`, `frontend: node_modules not found ...`) had tests mapped."""
+    whys = first[len("RELATED: SKIPPED "):].split("; ")
+    return all(w in STAGED_SKIP_OK or (w.startswith(UNMAPPED_DELETED) and w != UNMAPPED_DELETED)
+               or (w.startswith(DOC_SIDE + ": ") and w.endswith(NO_DOC_SCRIPT)
+                   and bool(DOC_SCRIPT_RE.fullmatch(w[len(DOC_SIDE) + 2:-len(NO_DOC_SCRIPT)])))
+               or (w.startswith(DOC_OLD) and w != DOC_OLD) or bool(DOC_PASSED_RE.fullmatch(w))
+               for w in whys)
+
+
+def check_exit(first: str, lint: str, staged: bool = False) -> int:
+    """--check's exit code from report lines 1-2. Fails closed: 0 only for a
+    known pass, 1 for a known failure, 2 for anything else (empty, garbled,
+    unknown).
+      1: RELATED: RED; LINT: FINDINGS; a SKIPPED test run that timed out or
+         did not start (a test the change makes hang must not pass the commit
+         gate); a git failure (GIT_FAILED); a lanes profile's change with no
+         lane and no unit lane to run (NO_UNIT_LANE); a lint tool that failed
+         (lint_tool_failed: LINT: SKIPPED with a note other than a missing
+         uvx / node_modules, an unavailable pin or a BLOCKED build); with
+         `staged` (--check-staged, the commit gate) any other SKIPPED reason
+         than STAGED_SKIP_OK (a missing venv or node_modules for mapped
+         tests).
+      0: RELATED: GREEN or RELATED: SKIPPED <why>, with LINT: CLEAN ... or
+         LINT: SKIPPED <a LINT_ENV_NOTES note or an UNAVAILABLE_PIN note>."""
+    if first == "RELATED: RED" or lint.startswith("LINT: FINDINGS"):
+        return 1
+    if first.startswith("RELATED: SKIPPED") and (
+            "timed out or did not start" in first or first.startswith(GIT_FAILED)
+            or first.startswith("RELATED: SKIPPED " + NO_UNIT_LANE)):
+        return 1
+    if staged and first.startswith("RELATED: SKIPPED ") and not staged_skip_ok(first):
+        return 1
+    if lint_tool_failed(lint):
+        return 1
+    if (first == "RELATED: GREEN" or first.startswith("RELATED: SKIPPED ")) and \
+            lint.startswith(("LINT: CLEAN ", "LINT: SKIPPED ")):
+        return 0
+    return 2
+
+
+def summary(folder: str, job_id: str, how: str, first: str, lint: str, text: str,
+            staged: bool = False) -> int:
+    """Print the result for the orchestrator; the exit code from lines 1-2.
+    The lines and text are the ones already checked (fresh_report()) or the
+    run's own report, never a second read of the file."""
+    path = os.path.join(folder, REPORT)
+    code = check_exit(first, lint, staged)
+    if first == "RELATED: SKIPPED " + SANDBOX_DENIED:
+        how = "Host blocked Factory's sandbox before tests and lint. Check the host sandbox policy."
+    out = [first, lint, f"Report: {path}", f"How: {how}"]
+    if staged and code == 0:
+        out.append("Report-SHA256: " + hashlib.sha256(text.encode("utf-8", "replace")).hexdigest())
+        out += [line[2:] for line in text.splitlines() if line.startswith("- Shell replay")]
+    if code == 2:
+        out.append("Unknown result in lines 1-2 of the report: treated as a failure (exit 2).")
+    if code:
+        fails = failing_names(text)
+        if fails:
+            out += ["Failing:"] + [f"- {n}" for n in fails]
+    print("\n".join(out))
+    return code
+
+
+def check_main(job_id: str, *, staged: bool = False) -> int:
+    home = factory_home()
+    got = resolve_job(home, job_id)
+    if isinstance(got, str):
+        print(f"factory-related-tests --check: {got}\n\n{USAGE}", file=sys.stderr, end="")
+        return 2
+    wt, folder, _ = got
+    if staged and os.path.realpath(wt) != os.path.realpath(os.getcwd()):
+        print("factory-related-tests: commit worktree differs from job.json", file=sys.stderr)
+        return 2
+    lib, why = load_lib()
+    if lib is None:
+        print(f"factory-related-tests --check: {why}; nothing checked (exit 2)", file=sys.stderr)
+        return 2
+    rdir = setup_procs(lib, folder, "related-check")
+    PROCS.exit_code = CANCEL_EXIT
+    PROCS.install_signal_handlers()
+
+    def check(waited):
+        current = resolve_job(home, job_id)
+        if isinstance(current, str) or current[:2] != (wt, folder):
+            why = current if isinstance(current, str) else "job worktree changed while waiting"
+            print(f"factory-related-tests --check: {why}", file=sys.stderr)
+            return 2
+        job = current[2]
+        inputs = validation_inputs(wt, folder, os.path.join(home, "venvs", job_id), job)
+        fp = tree_fingerprint(wt, inputs)
+        fresh = None if staged else fresh_report(folder, fp, REUSABLE)
+        rnd = job_value(job, "round")
+        if fresh and rnd is not None and f"Round: {rnd}" not in fresh[3].splitlines():
+            fresh = None
+        if fresh:
+            how = f"reused the {fresh[2] or 'earlier'} run's report (same tree, newer than build.md)"
+            text = fresh[3]
+        else:
+            sink: list = []
+            checked(lib, {}, "", wt, job_id, folder, job, home, "check", snapshot=(inputs, fp),
+                    sink=sink, staged=staged)
+            how = "ran the checks"
+            if not sink:
+                print(f"factory-related-tests --check {job_id}: no report written ({how})", file=sys.stderr)
+                return 2
+            text = sink[-1]
+        if waited >= CHECK_POLL:
+            how += f"; waited {waited:.0f}s for a running hook"
+        lines = text.splitlines() + ["", ""]
+        return summary(folder, job_id, how, lines[0], lines[1], text, staged)
+
+    return exclusive_run(lib, folder, "check", rdir, check)
+
+
+def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, job: dict,
+            home: str, mode: str = "stop", snapshot: tuple | None = None, sink: list | None = None,
+            *, staged: bool = False, waited: float = 0.0) -> int:
+    """One run. mode: "stop" (SubagentStop: block JSON), "handback"
+    (PreToolUse on SubagentHandback: deny JSON) or "check" (the CLI: no
+    decision, no block state; the report text written is appended to `sink`
+    for the caller)."""
+    import time
+
+    started = time.monotonic()
+    # Hooks have one host deadline, including time spent joining another run.
+    deadline = started + budget() - waited
+    report_path = os.path.join(folder, REPORT)
+    venv = os.path.join(home, "venvs", job_id)
+    hook = mode != "check"
+    verb = "hand back" if mode == "handback" else "finish"
+    if snapshot is None:
+        inputs = validation_inputs(wt, folder, venv, job)
+        fp = tree_fingerprint(wt, inputs)
+    else:
+        inputs, fp = snapshot
+
+    def report(first: str, lint: str, body: list) -> None:
+        head = [first, lint, "", f"Tree: {fp or 'unknown'}", f"Mode: {mode}"]
+        text = scrub("\n".join(head + body).rstrip() + "\n", wt, venv)
+        write_atomic(report_path, text)
+        if sink is not None:
+            sink.append(text)
+
+    try:
+        with open(os.path.join(folder, "build.md"), encoding="utf-8", errors="replace") as f:
+            line1 = f.readline().strip()
+    except OSError:
+        line1 = ""
+    if line1 == "STATUS: BLOCKED" and not staged:
+        report("RELATED: SKIPPED build.md is STATUS: BLOCKED", "LINT: SKIPPED build.md is STATUS: BLOCKED", [])
+        return 0
+    if not lib.sandbox_available():
+        report(f"RELATED: SKIPPED git failed: {lib.SANDBOX_UNAVAILABLE}",
+               f"LINT: SKIPPED {lib.SANDBOX_UNAVAILABLE}", [])
+        return 0
+    # ---- loop bound: never reset by HEAD moving (a builder that commits).
+    head = (git(wt, "rev-parse", "HEAD") or "").strip()
+    agent_key = str(payload.get("agent_id") or os.path.basename(
+        str(payload.get("agent_transcript_path") or "unknown")))
+    # round and max_rounds: job.json top level, else job.json cache (the live
+    # shape), else the prompt's Round: line (fixed for a resumed builder).
+    rnd = job_value(job, "round")
+    rnd = str(rnd) if isinstance(rnd, (int, str)) and not isinstance(rnd, bool) and str(rnd) \
+        else (field(prompt, "Round") or "?")
+    if hook:
+        modes = ("check", "handback") if mode == "stop" else ("check",)
+        if waited >= CHECK_POLL:
+            modes = ("check", "handback", "stop")
+        fresh = fresh_report(folder, fp, REUSABLE_OK, lint_ok_only=True, modes=modes)
+        if fresh and f"Round: {rnd}" in fresh[3].splitlines():
+            note(f"the {fresh[2]} check of this tree passed; report kept")
+            return 0
+    max_rounds = num(job_value(job, "max_rounds")) or 3
+    state = load_state(folder)
+    r_state = state["rounds"].setdefault(rnd, {})
+    if not isinstance(r_state.get("agents"), dict):
+        r_state["agents"] = {}
+    a_state = r_state["agents"].setdefault(agent_key, {})
+    if not isinstance(a_state, dict):
+        a_state = r_state["agents"][agent_key] = {}
+    life = state["agents"].setdefault(agent_key, {})
+    if not isinstance(life, dict):
+        life = state["agents"][agent_key] = {}
+    asked = [x for x in a_state.get("asked", []) if isinstance(x, str)] \
+        if isinstance(a_state.get("asked"), list) else []
+    caps = [
+        (num(a_state.get("blocks")), MAX_BLOCKS, f"{MAX_BLOCKS} per builder agent in round {rnd}"),
+        (num(r_state.get("total")), MAX_ROUND_BLOCKS, f"{MAX_ROUND_BLOCKS} per job round (round {rnd})"),
+        (num(life.get("blocks")), MAX_BLOCKS * max_rounds,
+         f"{MAX_BLOCKS * max_rounds} per builder agent for the whole job"),
+    ]
+    cap_hit = next((why for used, cap, why in caps if used >= cap), None) if hook else None
+    active = payload.get("stop_hook_active") is True
+
+    def save_state() -> None:
+        if hook:
+            write_atomic(os.path.join(folder, "related-tests.state.json"), json.dumps(state, indent=1) + "\n")
+
+    def block(reason: str) -> int:
+        a_state["blocks"] = num(a_state.get("blocks")) + 1
+        r_state["total"] = num(r_state.get("total")) + 1
+        life["blocks"] = num(life.get("blocks")) + 1
+        a_state["asked"] = asked
+        reason += (f"\n\n(related-tests hook: block {a_state['blocks']} of {MAX_BLOCKS} for you in "
+                   f"round {rnd}; {r_state['total']} of {MAX_ROUND_BLOCKS} for the round)")
+        save_state()
+        return deny_hook(mode, reason)
+
+    # ---- repeat call on an unchanged failing tree: Claude Code's own deny
+    # message tells the builder to call the tool again, which invites a
+    # re-call with no fix. Answer it from the report (newer than build.md,
+    # same tree) instead of running every check again; the block still counts.
+    again = red_report(folder, fp) if hook else None
+    if again and not re.search(rf"^Round: {re.escape(rnd)}$", again[3], re.M):
+        again = None  # the orchestrator moved the round since: run for this round
+    if again:
+        first, lint, _m, text = again
+        fails, tails, lint_found = report_failures(text)
+        if cap_hit:
+            what = " and ".join(x for x in ("RED tests" if first == "RELATED: RED" else "",
+                                            "lint findings" if lint.startswith("LINT: FINDINGS") else "") if x)
+            line = (f"Block cap reached ({cap_hit}): the {'hand-back' if mode == 'handback' else 'stop'} "
+                    f"was allowed with {what} (unchanged tree; checks not run again).")
+            if f"Block cap reached ({cap_hit})" not in text:
+                write_atomic(report_path, text.rstrip() + "\n\n" + line + "\n")
+            save_state()
+            note("unchanged failing tree after the block cap; allowed from the existing report")
+            return 0
+        note("unchanged failing tree; blocked again from the existing report without running the checks")
+        reason = []
+        if first == "RELATED: RED":
+            reason += [f"Nothing changed since the last check: the tests related to your change are still RED, "
+                       f"so you cannot {verb} yet."]
+            if fails:
+                reason += ["Failing:"] + [f"- {n}" for n in fails]
+        else:
+            reason += [f"Nothing changed since the last check, so you cannot {verb} yet."]
+        if lint_found:
+            reason += ["Lint: the CI changed-file gate fails on these (pinned ruff/black/isort, eslint "
+                       "with the quality-baseline ratchet). Fix them:"] + standalone_fix_lines(lint_found, job_id)[:38]
+        reason += ["Fix the code (or a test, only when the spec changed that behaviour), update build.md, "
+                   f"then {verb} again."] + rerun_reason(job_id, report_reruns(text, wt, venv)) + [""] + tails
+        return block("\n".join(reason))
+
+    prof, prof_err = job_profile(home, job)
+    doc_check = None
+    if not prof_err:
+        doc_check, prof_err = doc_snippets_of(home, job, prof)
+    if prof_err:
+        # a failed gate (GIT_FAILED): the job's repo cannot be told
+        report(f"RELATED: SKIPPED {prof_err}", f"LINT: SKIPPED {prof_err}", [f"Job: {job_id}"])
+        return 0
+    lanes = lanes_of(prof)
+    base, base_how = base_commit(wt, job)
+    if base is None:
+        # a failed git call (`git failed: <cmd> (...)`) or no base at all:
+        # nothing can be checked; --check exits 1 on both (check_exit)
+        report(f"RELATED: SKIPPED {base_how}", f"LINT: SKIPPED {base_how}", [f"Job: {job_id}"])
+        return 0
+    got = changed_files(wt, base)
+    if got is None:
+        report("RELATED: SKIPPED git diff failed", "LINT: SKIPPED git diff failed",
+               [f"Job: {job_id}", f"Base: {base} ({base_how})"])
+        return 0
+    changed, deleted = got
+    # Builders cannot stage changes. A lane using git ls-files must see the
+    # pending deletions. The commit gate always tests the real staged index.
+    from functools import partial
+
+    run_test = run
+    if deleted and not staged:
+        missing = git(wt, "ls-files", "--deleted", "-z")
+        if missing is None:
+            report("RELATED: SKIPPED git failed: ls-files --deleted", "LINT: SKIPPED git failed", [])
+            return 0
+        if missing:
+            run_test = partial(run, preview_index=True)
+    front = frontend_files(changed) if lanes is None else []
+    # a deleted frontend source: the test files that still import it
+    front_gone = deleted_frontend_sources(deleted) if lanes is None else []
+    gone_tests, gone_unmapped = map_deleted_frontend(wt, front_gone)
+    gone_all = len(gone_tests) > MAX_TESTS  # never drop one: the whole suite runs instead
+    header = [f"Job: {job_id}", f"Round: {rnd}", f"HEAD: {head or '?'}", f"Base: {base} ({base_how})",
+              f"Changed files: {len(changed) + len(deleted)} (frontend sources {len(front)}; "
+              f"deleted {len(deleted)})",
+              f"stop_hook_active: {str(active).lower()}", ""]
+    if not changed and not deleted:
+        # the raw diff and the untracked list are both empty (a full revert,
+        # e.g. after a block): nothing of the job is left to test or lint,
+        # which is a pass, not a missing check
+        report("RELATED: SKIPPED no changes", lint_line([], [], 0, 0), header)
+        save_state()
+        return 0
+    # deleted paths: nothing to lint or run, but a deleted backend module
+    # still maps to the tests that import it (and a deleted scripts/ file to
+    # the scripts tests)
+    mapped: set = set()
+    tests, notes = (map_backend(wt, changed, home, deleted=tuple(deleted), hits=mapped)
+                    if lanes is None else ([], [f"repo profile {prof['name']}: its lanes"]))
+    if gone_tests:
+        notes.append(f"deleted frontend source(s) {', '.join(f for f in front_gone if f not in gone_unmapped)}: "
+                     f"{len(gone_tests)} test file(s) import them"
+                     + (f", over the cap of {MAX_TESTS}: ran the whole suite" if gone_all else ""))
+    scripts = scripts_changed(changed + deleted) if lanes is None else False
+    # A change none of the above maps (a CI or requirements file, a
+    # stylesheet, a backend/src data file, ...) is not passed untested: it
+    # runs the unit lane, backend/tests for a path outside frontend/ and the
+    # whole vitest suite for one in it. Only docs (docs/**, *.md), deleted
+    # test files and deleted frontend sources (mapped above) never need it.
+    # GOO-1111 (owner, 2026-12-18): this holds for each path, also when
+    # other paths of the change map to tests.
+    front_all = False
+    if lanes is None:
+        mapped.update(front)
+        mapped.update(f for f in changed + deleted if scripts_changed([f]))
+        loose = [f for f in changed + deleted if not is_doc(f) and f not in mapped
+                 and not (f in deleted and (is_test_file(f) or f in front_gone))]
+        if any(not f.startswith("frontend/") for f in loose):
+            tests = [TESTS_DIR] + [t for t in tests if t != TESTS_DIR and not covered(t, TESTS_DIR)]
+            notes.append(f"no test maps to {', '.join(f for f in loose if not f.startswith('frontend/'))[:300]}: "
+                         f"ran the unit lane ({TESTS_DIR})")
+        if any(f.startswith("frontend/") for f in loose):
+            front_all = True
+            notes.append(f"no test maps to {', '.join(f for f in loose if f.startswith('frontend/'))[:300]}: "
+                         "ran the whole frontend suite")
+    # A lanes profile: the lanes whose paths a changed or deleted path starts
+    # with. A change none of them takes that is not docs (docs/**, *.md) runs
+    # the profile's unit lane (related_tests.unit_lane) instead, as above;
+    # with no unit lane line 1 says so (NO_UNIT_LANE) and every gate fails.
+    hit, no_unit = [], ""
+    if lanes is not None:
+        hit = [lane for lane in lanes if any(f.startswith(tuple(lane["paths"])) for f in changed + deleted)]
+        # GOO-1111: a path no lane takes runs the unit lane, also when
+        # another path of the change hits a lane
+        loose = [f for f in changed + deleted if not is_doc(f)
+                 and not any(f.startswith(tuple(lane["paths"])) for lane in lanes)]
+        unit = unit_lane_of(prof)
+        if loose and unit:
+            if unit not in hit:
+                hit.append(unit)
+            notes.append(f"no lane covers {', '.join(loose)[:300]}: ran the unit lane ({unit['name']})")
+        elif loose and hit:
+            notes.append(f"no lane covers {', '.join(loose)[:300]} and the profile names no "
+                         "related_tests.unit_lane to run for it")
+        elif loose:
+            more = len(loose) - 10
+            no_unit = (f"{NO_UNIT_LANE}no lane of repo profile {prof['name']} covers the change and the profile "
+                       "names no related_tests.unit_lane to run instead: " + ", ".join(loose[:10])
+                       + (f" (+{more} more)" if more > 0 else ""))
+    # the changed Markdown files the profile's doc-snippet check takes (only
+    # files still there: a deleted doc has no snippet left)
+    docs = [f for f in changed if f.endswith(".md") and f.startswith(tuple(doc_check["paths"]))] \
+        if doc_check else []
+    lint_py = [f for f in changed if f.endswith(".py")] if lanes is None else []
+    lint_fe = [f for f in changed if lib.eslint_target(f)] if lanes is None else []
+    added_py = [f for f in (added_files(wt, base) or []) if f.endswith(".py")] if lint_py else []
+
+    def run_lint():
+        findings, lnotes = [], []
+        if lint_py:
+            f, n = lib.check_python(PROCS, wt, lint_py, deadline)
+            findings += f
+            lnotes += n
+            # the rest of CI's gauntlet: mypy (added files), bandit (backend/src)
+            for check, files in ((lib.check_types, added_py), (lib.check_security, lint_py)):
+                f, n = check(PROCS, wt, files, deadline)
+                findings += f
+                lnotes += n
+        if lint_fe:
+            f, n = lib.check_frontend(PROCS, wt, lint_fe, deadline)
+            findings += f
+            lnotes += n
+        return findings, list(dict.fromkeys(lnotes))  # one "uvx not found" for every python tool
+
+    def lint_body(findings, lnotes) -> list:
+        out = ["## lint", "", f"Python: {len(lint_py)} file(s) (mypy: {len(added_py)} added); eslint (frontend/app, frontend/src): "
+               f"{len(lint_fe)} file(s)", ""]
+        if findings:
+            out += ["```"] + findings + ["```", ""]
+        out += [f"- {n}" for n in lnotes]
+        if not findings and not lnotes:
+            # The files each tool passed: LINT: CLEAN alone is also what a
+            # profile with lanes prints, and it runs no linter here.
+            tools = ", ".join(tool for tool, _ in lib.PY_PINS)
+            out += [f"- {tools}: {f}" for f in lint_py] + [f"- eslint: {f}" for f in lint_fe]
+        return out + [""]
+
+    def lint_reason(findings) -> list:
+        if not findings:
+            return []
+        lines = ["Lint: CI fails on these (pinned ruff/black/isort over every changed .py file, tests "
+                 "included; mypy over added .py files; bandit over backend/src against its baseline; "
+                 "eslint with the quality-baseline ratchet). Fix them:"] + standalone_fix_lines(findings, job_id)
+        if len(lines) > 40:
+            lines = lines[:39] + [f"... ({len(lines) - 39} more lines; see {report_path})"]
+        return lines
+
+    vitest = lib.node_tool(wt, "vitest")  # frontend/, else the hoisted root node_modules
+    py = os.path.join(venv, "bin", "python")
+    missing = []
+    if (front or gone_tests or front_all) and not vitest:
+        missing.append("node_modules")
+    if (tests or scripts) and not os.path.exists(py):
+        missing.append("venv")
+    ask = [x for x in missing if x not in asked]
+    if hook and ask and cap_hit is None:
+        asked += ask
+        findings, lnotes = run_lint()
+        lines = [f"Before you {verb}, the factory runs the tests related to your change, and they need:"]
+        if "node_modules" in ask:
+            pnpm = NODE24_PNPM if os.path.exists(NODE24_PNPM) else COREPACK_PNPM
+            lines.append(f"- frontend dependencies: {pnpm} --dir {wt} "
+                         "install --frozen-lockfile --prefer-offline  (one Bash call, no cd; pnpm only; keep "
+                         "node_modules out of the commit)")
+        if "venv" in ask:
+            how = field(prompt, "Backend venv") or "build it with uv per the repo's CI requirements"
+            lines.append(f"- the backend venv at {venv} ({how})")
+        lines.append(f"Set it up, update build.md, then {verb} again.")
+        lines += rerun_reason(job_id, [])
+        if findings:
+            lines += [""] + lint_reason(findings)
+        report(f"RELATED: SKIPPED asked the builder for {', '.join(ask)}",
+               lint_line(findings, lnotes, len(lint_py), len(lint_fe)), header + lint_body(findings, lnotes))
+        return block("\n".join(lines))
+
+    venv_path = os.path.realpath(venv)
+    expected_venv = os.path.join(os.path.realpath(home), "venvs", job_id)
+    venv_reads = (venv_path, lib.python_runtimes()) if venv_path == expected_venv else ()
+    # NOUS only (GOO-1033): its backend imports load tiktoken's cl100k_base,
+    # and the sandbox has no network, so the backend lane reads the cache the
+    # verifier seeded. Other repo profiles' lanes get no grant.
+    tiktoken = lib.tiktoken_cache() if prof is None else None
+    backend_reads = (tiktoken,) if tiktoken else ()
+    backend_env = {"TIKTOKEN_CACHE_DIR": tiktoken} if tiktoken else None
+    ci_tests = any(re.fullmatch(r"backend/tests/unit/ci/test_\w+\.py", f) for f in changed)
+    shell_edit = any(f.endswith((".sh", ".bash")) for f in changed + deleted)
+    shell_ci = prof is None and (ci_tests or (shell_edit and any(
+        t.startswith("backend/tests/unit/ci/") or t == TESTS_DIR for t in tests)))
+    if shell_ci and venv_reads:
+        # A job-supplied interpreter takes precedence. Never silently replace
+        # a broken or linked job entry with a different interpreter.
+        bash = os.path.join(venv_path, "bin", "bash")
+        if os.path.realpath(bash) == bash and os.path.isfile(bash) and os.access(bash, os.X_OK):
+            backend_env = dict(backend_env or {}, RUN_CI_BASH=bash)
+            notes.append("Shell regression uses RUN_CI_BASH from the job venv.")
+        elif not os.path.lexists(bash) and (fallback := brew_bash()):
+            backend_env = dict(backend_env or {}, RUN_CI_BASH=fallback)
+            notes.append("Shell regression uses RUN_CI_BASH from Homebrew Bash 5.")
+    front_dir = os.path.join(wt, "frontend")
+
+    def shown(argv: list) -> str:
+        import shlex
+
+        return " ".join(shlex.quote(a) for a in argv)
+
+    def run_vitest(side: str, sub: str, files: list, flags: list):
+        """(side, shown command, rc | "skipped", output) for vitest <sub>
+        <files> <flags> from frontend/ (Node 24 first on PATH). The shown
+        command is the standalone form a builder can rerun from any
+        directory: absolute paths and `--root <worktree>/frontend`."""
+        rels = [f[len("frontend/"):] for f in files]
+        exe = vitest or os.path.join(wt, "node_modules", ".bin", "vitest")
+        cmd_show = shown([exe, sub, *[os.path.join(front_dir, r) for r in rels], *flags, "--root", front_dir])
+        if not vitest:
+            return (side, cmd_show, "skipped", lib.NO_NODE_MODULES)
+        rc, out = run_test([vitest, sub, *rels, *flags], wt, front_dir, deadline - time.monotonic(), node=True)
+        return (side, cmd_show, rc, out)
+
+    def run_front():
+        """vitest related for changed frontend files, then vitest run for the
+        tests that import a deleted frontend source (one after the other: two
+        vitest processes in one frontend/ at once would share its cache), or
+        the whole suite (front_all; gone_all). --passWithNoTests only for
+        `related` over source files: a mapped test file that vitest does not
+        run is a failure, not a pass."""
+        out = []
+        if front:
+            mapped = any(f.startswith(tuple(d + "/" for d in FRONTEND_TEST_DIRS)) and is_test_file(f) for f in front)
+            out.append(run_vitest("frontend", "related", front, ["--run"] + ([] if mapped else ["--passWithNoTests"])))
+        if gone_tests:
+            out.append(run_vitest("frontend-deleted", "run", [] if gone_all else gone_tests, []))
+        if front_all:
+            out.append(run_vitest("frontend", "run", [], []))
+        return out
+
+    r_docs = None
+
+    def run_back():
+        if not tests:
+            return None
+        if prof is None:
+            problem = fake_path_problem(wt, changed)
+            if problem:
+                return ("fixture", "Check fake command isolation", 1, problem)
+        opts = ["-m", PYTEST_MARK, "-q", "-x", "-p", "no:cacheprovider", "--color=no"]
+        if shell_ci:
+            opts.extend(["-vv", "-rs"])
+
+        def go(targets: list):
+            nonlocal r_docs
+            cmd = ["-P", "-m", "pytest", "-c", "backend/pytest.ini", *opts, *targets]
+            # standalone: the same run from any directory (-P keeps the current
+            # directory off sys.path; the config, rootdir and tests are absolute)
+            back = os.path.join(wt, "backend")
+            cmd_show = shown([py, "-P", "-m", "pytest", "-c", os.path.join(back, "pytest.ini"), f"--rootdir={back}",
+                              *opts, *[os.path.join(wt, t) for t in targets]])
+            if not os.path.exists(py):
+                return ("backend", cmd_show, "skipped", "no job venv")
+            end = deadline
+            if not hook and prof is None and TESTS_DIR in targets:
+                end = started + budget(full_backend=True) - waited
+                # A long pytest run would leave no time for the doc check.
+                # Run it first under its original deadline in this worker.
+                if end > deadline and docs and r_docs is None:
+                    r_docs = run_docs()
+            rc, out = run_test([py, *cmd], wt, wt, end - time.monotonic(), venv_reads + backend_reads,
+                               env_extra=backend_env)
+            if shell_ci and rc in (0, 5) and skipped_shell_test(out):
+                notes.append(BASH_REQUIRED)
+            return ("backend", cmd_show, rc, out)
+
+        if prof is None and not (tiktoken and os.path.isfile(os.path.join(tiktoken, TIKTOKEN_CL100K))):
+            # without it every backend import of cl100k_base fails offline (GOO-1033)
+            notes.append(f"tiktoken cache not seeded (<factory home>/cache/tiktoken/{TIKTOKEN_CL100K} "
+                         f"missing): backend tests that load cl100k_base fail offline in the sandbox; "
+                         f"`F verify-prep {job_id} <round>` seeds it")
+        got = go(tests)
+        if BASH_REQUIRED in notes:
+            # A passing static test or a green full suite cannot establish
+            # the skipped script behaviour. Don't launch unrelated tests.
+            return got
+        passed, line = pytest_passed(got[3]) if got[2] in (0, 5) else (None, "")
+        if passed == 0 and tests != [TESTS_DIR]:
+            # the mapped tests ran none in the unit lane (all deselected or
+            # skipped): the unit lane decides, as when nothing maps
+            notes.append(f"the mapped tests passed none ({line}): ran the unit lane ({TESTS_DIR})")
+            got = go([TESTS_DIR])
+        elif staged and shell_ci and shell_edit and passed and not deleted:
+            try:
+                evidence = shell_replay(wt, base, changed, py, venv_reads, backend_env, deadline)
+            except OSError:
+                evidence = "Shell replay inconclusive (temporary fixture unavailable)"
+            if evidence:
+                notes.append(evidence)
+        return got
+
+    def run_scripts():
+        if not scripts:
+            return None
+        # the CI step "Script and NOUS instruction contracts" (no -P: like CI's
+        # `python3 -m pytest`, the repo root is on sys.path)
+        cmd = ["-m", "pytest", "tests/unit/scripts/", "--confcutdir=tests/unit/scripts", "-q", "-x",
+               "-p", "no:cacheprovider", "--color=no"]
+        if has_pytest_cov(venv):
+            cmd.append("--no-cov")
+        # no standalone form: some of these tests read paths relative to the
+        # current directory (e.g. Path("scripts/nous")), so from anywhere but
+        # the worktree root they read the main checkout. A builder reruns
+        # them through --check; the report says where they ran.
+        cmd_show = f"(in <worktree>) {shown([py, *cmd])}"
+        if not os.path.exists(py):
+            return ("scripts", cmd_show, "skipped", "no job venv")
+        rc, out = run_test([py, *cmd], wt, wt, deadline - time.monotonic(), venv_reads)
+        return ("scripts", cmd_show, rc, out)
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    def run_lanes():
+        """The lanes in `hit` (whose paths a changed or deleted file starts
+        with, else the unit lane), in parallel (one budget: their timeouts
+        may add up to more than it), each in the worktree root; results in
+        the profile's order."""
+        def one(lane):
+            left = min(float(lane.get("timeout", 600)), deadline - time.monotonic())
+            cmd_show = f"(in <worktree>) {shown(lane['argv'])}"
+            if left <= 0:
+                return (lane["name"], cmd_show, None, "no time left")
+            argv = list(lane["argv"])
+            reads = venv_reads
+            if lane.get("pytest_python"):
+                uvx = lib.uvx_path()
+                if not uvx:
+                    return (lane["name"], cmd_show, None, "uvx required for the offline pytest environment")
+                prefix, why = lib.pinned(PROCS, uvx, "pytest", "", wt, time.monotonic() + left,
+                                         python_version=lane["pytest_python"])
+                if not prefix:
+                    return (lane["name"], cmd_show, None, why)
+                argv = [prefix[0] if arg == "{pytest-python}" else arg for arg in argv]
+                reads += (os.path.dirname(os.path.dirname(prefix[0])), lib.python_runtimes())
+            rc, o = run_test(argv, wt, wt, min(left, deadline - time.monotonic()), reads)
+            return (lane["name"], cmd_show, rc, o)
+
+        if not hit:
+            return []
+        with ThreadPoolExecutor(max_workers=len(hit)) as ex:
+            return lib.results_of([ex.submit(one, lane) for lane in hit])
+
+    def run_docs():
+        """The profile's doc-snippet check on `docs`, in the worktree root
+        (no standalone form: the paths are relative to it); None when no
+        Markdown file it takes changed. A script neither the checkout nor
+        the job's base has (a base older than the check) is skipped; one the
+        base has and the checkout lacks is RED (the change deleted or moved
+        it), as is a git failure while asking."""
+        if not docs:
+            return None
+        argv = list(doc_check["argv"]) + docs
+        cmd_show = f"(in <worktree>) {shown(argv)}"
+        script = doc_check["script"]
+        if not os.path.isfile(os.path.join(wt, script)):
+            on_base = git(wt, "ls-tree", "--full-tree", "--name-only", "-z", base, "--", script)
+            if on_base == "":
+                return (DOC_SIDE, cmd_show, "skipped", script + NO_DOC_SCRIPT)
+            return (DOC_SIDE, cmd_show, DOC_GONE,
+                    f"{script} is on the job's base but not in this checkout: the change deleted or moved it"
+                    if on_base else f"git failed: git ls-tree {base} -- {script}")
+        left = min(float(doc_check.get("timeout", 600)), deadline - time.monotonic())
+        if left <= 0:
+            return (DOC_SIDE, cmd_show, None, "no time left")
+        rc, out = run_test(argv, wt, wt, left)
+        if rc == 1:  # --strict: a block failed
+            doc_split.update(zip(("theirs", "old"), split_doc_failures(out)))
+        return (DOC_SIDE, cmd_show, rc, out)
+
+    def split_doc_failures(out: str) -> tuple:
+        """(the failure lines that are the change's, `<path>:<line>` of the
+        failures only in blocks it did not touch; that list is empty unless
+        every failure is one). See DOC_OLD."""
+        fails, odd = doc_failures(out, docs)
+        if odd or not fails:
+            return [f[2] for f in fails] + odd, []
+        new = added_files(wt, base)
+        theirs, old = [], []
+        for path in dict.fromkeys(f[0] for f in fails):
+            touched = blocks = None
+            # a path holding "; " would split line 1's reasons where the
+            # commit gate reads them (staged_skip_ok): its failures are the
+            # job's, in every gate alike
+            if new is not None and path not in new and "; " not in path:
+                diff = git(wt, "diff", "-U0", "--text", "--no-color", "--no-renames", base, "--",
+                           ":(literal)" + path)
+                touched = touched_lines(diff) if diff is not None else None
+                doc = read_regular(os.path.join(wt, path)) if touched else None
+                # the base doc as git stores it: cat-file runs no textconv
+                was = git(wt, "cat-file", "blob", f"{base}:{path}") if doc is not None else None
+                blocks = base_blocks(doc, was) if was is not None else None
+            for _p, line, text in (f for f in fails if f[0] == path):
+                block = next((b for b in blocks or () if b[0] <= line <= b[1]), None)
+                if block is None or any(block[0] <= t <= block[1] for t in touched):
+                    theirs.append(text)
+                else:
+                    old.append(f"{path}:{line}")
+        return theirs, ([] if theirs else old)
+
+    doc_split: dict = {}
+    if lanes is not None:
+        results, findings, lnotes = run_lanes(), [], []
+    else:
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            # results_of, not Future.result(): a signal must reach the main thread (GOO-901)
+            r_front, r_back, r_scripts, (findings, lnotes) = lib.results_of(
+                [ex.submit(fn) for fn in (run_front, run_back, run_scripts, run_lint)])
+            results = r_front + [r for r in (r_back, r_scripts) if r]
+    if r_docs is None:
+        r_docs = run_docs()
+
+    red, skipped, body, failing, tails, reruns = [], [], list(header), [], [], []
+    if not results:
+        if no_unit:
+            skipped.append(no_unit)
+        elif not gone_unmapped:
+            skipped.append("no changed file maps to a test")
+        body += ["Changed:"] + [f"- {c}" for c in changed[:60]] + \
+            [f"- {c} (deleted)" for c in deleted[:max(0, 60 - len(changed))]] + [""]
+    for side, cmd_show, rc, out in results + ([r_docs] if r_docs else []):
+        body += [f"## {side}", "", "```", cmd_show, "```"]
+        if rc == "skipped":
+            skipped.append(f"{side}: {out}")
+            body += [f"Exit: SKIPPED ({out})", ""]
+            continue
+        if rc is None:
+            skipped.append(f"{side}: timed out or did not start")
+            body += ["Exit: none (timed out or did not start)", "", "```", tail(out), "```", ""]
+            continue
+        green, why = rc == 0, ""
+        if lanes is None and side in ("backend", "scripts"):
+            # the venv's exit code alone is not believed: pytest's own summary
+            # must show a passed test (exit 5, nothing collected or selected,
+            # and an exit 0 with every test skipped are not GREEN)
+            passed, line = pytest_passed(out)
+            if side == "backend" and BASH_REQUIRED in notes:
+                green, why = False, BASH_REQUIRED
+                failing.append(f"{side}: {why}")
+            elif rc in (0, 5) and not passed:
+                green, why = False, f"no test passed: {line or 'no pytest summary in the output'}"
+                failing.append(f"{side}: {why}")
+        if rc == DOC_GONE:  # the check could not run, and the change is why (run_docs)
+            why = out
+            failing.append(f"{side}: {why}")
+        if side == DOC_SIDE and doc_split.get("old"):
+            # every failure is in a block this change did not touch (DOC_OLD)
+            old = doc_split["old"]
+            green, why = True, "failed only in blocks this change did not touch"
+            skipped.append(DOC_OLD + ", ".join(old[:10]) + (f" (+{len(old) - 10} more)" if len(old) > 10 else ""))
+        elif side == DOC_SIDE:
+            failing += [f"{side}: {t}" for t in doc_split.get("theirs", [])[:15]]
+        body.append(f"Exit: {rc}" + (f" ({why})" if why else ""))
+        body.append("")
+        if not green:
+            red.append(side)
+            if side not in ("scripts", "fixture", DOC_SIDE) and lanes is None:  # no standalone form
+                reruns.append(cmd_show)
+            failing += failing_names(out)
+            tails.append(f"--- {side} (exit {rc}), last {TAIL} lines ---\n{tail(out)}")
+            body += ["Failure tail:", "", "```", tail(out), "```", ""]
+    if gone_unmapped:
+        # no test file imports it: say so, instead of "no changed file maps to a test"
+        more = len(gone_unmapped) - 10
+        skipped.append("deleted frontend source(s) not mapped: " + ", ".join(gone_unmapped[:10])
+                       + (f" (+{more} more)" if more > 0 else ""))
+    if skipped and r_docs and r_docs[2] == 0:
+        # a SKIPPED line 1 (e.g. docs only) still says the doc check ran and passed
+        skipped.append(DOC_PASSED.format(n=len(docs)))
+    body += lint_body(findings, lnotes)
+    if notes:
+        body += ["## Notes", ""] + [f"- {n}" for n in notes]
+
+    if red:
+        first = "RELATED: RED"
+    elif skipped:
+        first = "RELATED: SKIPPED " + "; ".join(skipped)
+    else:
+        first = "RELATED: GREEN"
+    must_block = bool(red or findings)
+    if must_block and cap_hit:
+        body += ["", f"Block cap reached ({cap_hit}): the {'hand-back' if mode == 'handback' else 'stop'} "
+                 "was allowed with "
+                 + " and ".join(x for x in ("RED tests" if red else "", "lint findings" if findings else "") if x)
+                 + "."]
+    if inputs is not None and inputs != validation_inputs(wt, folder, venv, read_hook_job(folder)):
+        # Superseded results cannot authorize a commit or be reused by a
+        # waiter. An ordinary check reports the skip to its original caller.
+        reason = "validation inputs changed during checks"
+        report("RELATED: SKIPPED " + reason, lint_line(findings, lnotes, len(lint_py), len(lint_fe)), header)
+        return deny_hook(mode, reason + ". Run the checks again.") if hook else 0
+    report(first, lint_line(findings, lnotes, len(lint_py), len(lint_fe)), body)
+    if not hook:
+        return 1 if must_block else 0
+    if not must_block or cap_hit:
+        save_state()
+        return 0
+    reason = []
+    if red:
+        reason += [f"The tests related to your change are RED, so you cannot {verb} yet."]
+        if failing:
+            reason += ["Failing:"] + [f"- {n}" for n in failing]
+    reason += lint_reason(findings)
+    reason += ["Fix the code (or a test, only when the spec changed that behaviour), update build.md, "
+               f"then {verb} again."] + rerun_reason(job_id, reruns) + [""] + tails
+    return block("\n".join(reason))
+
+
+def cli(argv: list) -> int:
+    if argv in (["--help"], ["-h"]):
+        print(USAGE, end="")
+        return 0
+    if len(argv) == 2 and argv[0] in ("--check", "--check-staged"):
+        return check_main(argv[1], staged=argv[0] == "--check-staged")
+    print(f"factory-related-tests: bad arguments {argv!r}\n\n{USAGE}", file=sys.stderr, end="")
+    return 2
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1:  # the CLI: real exit codes, errors are not swallowed as 0
+        try:
+            sys.exit(cli(sys.argv[1:]))
+        except SystemExit:
+            raise
+        except Exception as e:  # noqa: BLE001
+            print(f"factory-related-tests: internal error: {type(e).__name__}: {e}", file=sys.stderr)
+            sys.exit(2)
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except Exception as e:  # a hook bug must never trap the builder
+        note(f"internal error, stop allowed: {type(e).__name__}: {e}")
+        sys.exit(0)

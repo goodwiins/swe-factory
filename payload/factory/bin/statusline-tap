@@ -1,0 +1,23 @@
+#!/bin/bash
+# Status-line wrapper: saves the account's rate_limits (5-hour and weekly usage)
+# for the factory's budget gate, then hands the same input to the real status line.
+# Each session writes its own usage/<session_id>.json, which is all `factory
+# budget` reads for that session; usage.json (last writer wins) stays for
+# older readers.
+in=$(cat)
+rl=$(printf '%s' "$in" | jq -c '.rate_limits // empty' 2>/dev/null)
+if [ -n "$rl" ]; then
+  dir="$HOME/.claude/factory"
+  line=$(printf '{"seen_at":%s,"rate_limits":%s}' "$(date +%s)" "$rl")
+  f="$dir/usage.json"
+  printf '%s\n' "$line" > "$f.$$.tmp" && mv "$f.$$.tmp" "$f"
+  # Match the reader's filename check before passing the ID to the shell.
+  # Stripping characters can overwrite a different session's reading.
+  sid=$(printf '%s' "$in" | jq -r '.session_id | strings | select(length > 0 and (test("[^A-Za-z0-9_-]") | not))' 2>/dev/null)
+  if [ -n "$sid" ]; then
+    mkdir -p "$dir/usage"
+    f="$dir/usage/$sid.json"
+    printf '%s\n' "$line" > "$f.$$.tmp" && mv "$f.$$.tmp" "$f"
+  fi
+fi
+printf '%s' "$in" | bash "$HOME/.claude/hooks/caveman-statusline.sh"

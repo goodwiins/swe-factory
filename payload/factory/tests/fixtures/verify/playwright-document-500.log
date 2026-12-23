@@ -1,0 +1,126 @@
+[WebServer] (node:10969) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:10971) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:10972) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] ▲ Next.js 16.4.5 (Turbopack)
+[WebServer] - Local:         http://127.0.0.1:4316
+[WebServer] - Network:       http://127.0.0.1:4316
+[WebServer] ✓ Ready in 220ms
+[WebServer] [@sentry/nextjs] Importing `withSentryConfig` from `@sentry/nextjs` is deprecated and will stop working in v11. Import it from `@sentry/nextjs/config` instead:
+[WebServer]   import { withSentryConfig } from '@sentry/nextjs/config';
+[WebServer] ⚠ React 18 support is deprecated in Next.js 16 and will be removed in Next.js 17. Please upgrade to React 19. Learn more: https://nextjs.org/docs/messages/react-version
+[WebServer] ✓ Running next.config.js took 325ms
+[WebServer] - Experiments (use with caution):
+[WebServer]   · clientTraceMetadata
+[WebServer]   ✓ optimizeCss
+[WebServer]   · optimizePackageImports
+[WebServer] 
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+
+Running 2 tests using 1 worker
+
+(node:10989) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+[WebServer] (node:11005) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] ⨯ Error: verify-throw500: server render failed
+[WebServer]     at VerifyThrow500 (app/visual-test/verify-throw500/page.tsx:7:9)
+[WebServer]   5 | export default function VerifyThrow500(): React.ReactElement {
+[WebServer]   6 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] > 7 |   throw new Error('verify-throw500: server render failed');
+[WebServer]     |         ^
+[WebServer]   8 | }
+[WebServer]   9 | {
+[WebServer]   digest: '3075372693'
+[WebServer] }
+[WebServer]  GET /visual-test/verify-throw500 500 in 1490ms (next.js: 820ms, proxy.ts: 3ms, application-code: 667ms)
+[WebServer] [browser] Encountered a script tag while rendering React component. Scripts inside React components are never executed when rendering on the client. Consider using template tag instead (https://developer.mozilla.org/en-US/docs/Web/HTML/Element/template). 
+[WebServer] [browser] Uncaught Error: verify-throw500: server render failed
+[WebServer]     at VerifyThrow500 (app/visual-test/verify-throw500/page.tsx:7:9)
+[WebServer]   5 | export default function VerifyThrow500(): React.ReactElement {
+[WebServer]   6 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] > 7 |   throw new Error('verify-throw500: server render failed');
+[WebServer]     |         ^
+[WebServer]   8 | }
+[WebServer]   9 |
+  ✘  1 e2e/verify/document-500.spec.ts:3:1 › document-500: server component throws during render (11.8s)
+(node:11163) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+[WebServer] ⨯ Error: verify-throw500: server render failed
+[WebServer]     at VerifyThrow500 (app/visual-test/verify-throw500/page.tsx:7:9)
+[WebServer]   5 | export default function VerifyThrow500(): React.ReactElement {
+[WebServer]   6 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] > 7 |   throw new Error('verify-throw500: server render failed');
+[WebServer]     |         ^
+[WebServer]   8 | }
+[WebServer]   9 | {
+[WebServer]   digest: '3075372693'
+[WebServer] }
+[WebServer]  GET /visual-test/verify-throw500 500 in 602ms (next.js: 55ms, proxy.ts: 9ms, application-code: 537ms)
+[WebServer] [browser] Encountered a script tag while rendering React component. Scripts inside React components are never executed when rendering on the client. Consider using template tag instead (https://developer.mozilla.org/en-US/docs/Web/HTML/Element/template). 
+[WebServer] [browser] Uncaught Error: verify-throw500: server render failed
+[WebServer]     at VerifyThrow500 (app/visual-test/verify-throw500/page.tsx:7:9)
+[WebServer]   5 | export default function VerifyThrow500(): React.ReactElement {
+[WebServer]   6 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] > 7 |   throw new Error('verify-throw500: server render failed');
+[WebServer]     |         ^
+[WebServer]   8 | }
+[WebServer]   9 |
+  ✘  2 e2e/verify/document-500.spec.ts:3:1 › document-500: server component throws during render (10.9s)
+
+
+  1) e2e/verify/document-500.spec.ts:3:1 › document-500: server component throws during render ─────
+
+    Error: expect(locator).toBeVisible() failed
+
+    Locator: getByTestId('verify-throw500-marker')
+    Expected: visible
+    Timeout: 10000ms
+    Error: element(s) not found
+
+    Call log:
+      - Expect "toBeVisible" getByTestId('verify-throw500-marker') with timeout 10000ms
+      - waiting for getByTestId('verify-throw500-marker')
+
+
+      3 | test('document-500: server component throws during render', async ({ page }) => {
+      4 |   await page.goto('/visual-test/verify-throw500');
+    > 5 |   await expect(page.getByTestId('verify-throw500-marker')).toBeVisible();
+        |                                                            ^
+      6 | });
+      7 |
+        at <WT>/frontend/e2e/verify/document-500.spec.ts:5:60
+
+    Error Context: ../../runs/06-document-500/pw/document-500-document-500--f5fa5-ponent-throws-during-render/error-context.md
+
+  2) e2e/verify/document-500.spec.ts:3:1 › document-500: server component throws during render ─────
+
+    Error: expect(locator).toBeVisible() failed
+
+    Locator: getByTestId('verify-throw500-marker')
+    Expected: visible
+    Timeout: 10000ms
+    Error: element(s) not found
+
+    Call log:
+      - Expect "toBeVisible" getByTestId('verify-throw500-marker') with timeout 10000ms
+      - waiting for getByTestId('verify-throw500-marker')
+
+
+      3 | test('document-500: server component throws during render', async ({ page }) => {
+      4 |   await page.goto('/visual-test/verify-throw500');
+    > 5 |   await expect(page.getByTestId('verify-throw500-marker')).toBeVisible();
+        |                                                            ^
+      6 | });
+      7 |
+        at <WT>/frontend/e2e/verify/document-500.spec.ts:5:60
+
+    Error Context: ../../runs/06-document-500/pw/document-500-document-500--f5fa5-ponent-throws-during-render-repeat1/error-context.md
+
+  2 failed
+    e2e/verify/document-500.spec.ts:3:1 › document-500: server component throws during render ──────
+    e2e/verify/document-500.spec.ts:3:1 › document-500: server component throws during render ──────

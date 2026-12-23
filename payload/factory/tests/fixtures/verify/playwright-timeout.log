@@ -1,0 +1,78 @@
+[WebServer] (node:10576) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:10578) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:10579) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] ▲ Next.js 16.4.5 (Turbopack)
+[WebServer] - Local:         http://127.0.0.1:4315
+[WebServer] - Network:       http://127.0.0.1:4315
+[WebServer] ✓ Ready in 138ms
+[WebServer] [@sentry/nextjs] Importing `withSentryConfig` from `@sentry/nextjs` is deprecated and will stop working in v11. Import it from `@sentry/nextjs/config` instead:
+[WebServer]   import { withSentryConfig } from '@sentry/nextjs/config';
+[WebServer] ⚠ React 18 support is deprecated in Next.js 16 and will be removed in Next.js 17. Please upgrade to React 19. Learn more: https://nextjs.org/docs/messages/react-version
+[WebServer] ✓ Running next.config.js took 154ms
+[WebServer] - Experiments (use with caution):
+[WebServer]   · clientTraceMetadata
+[WebServer]   ✓ optimizeCss
+[WebServer]   · optimizePackageImports
+[WebServer] 
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+
+Running 2 tests using 1 worker
+
+(node:10583) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+[WebServer] (node:10588) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer]  GET /visual-test/verify-ok 200 in 526ms (next.js: 401ms, proxy.ts: 2ms, application-code: 123ms)
+  ✘  1 e2e/verify/timeout.spec.ts:3:1 › timeout: click on an element that never appears (15.0s)
+(node:10798) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+[WebServer]  GET /visual-test/verify-ok 200 in 64ms (next.js: 38ms, proxy.ts: 5ms, application-code: 21ms)
+  ✘  2 e2e/verify/timeout.spec.ts:3:1 › timeout: click on an element that never appears (15.0s)
+
+
+  1) e2e/verify/timeout.spec.ts:3:1 › timeout: click on an element that never appears ──────────────
+
+    Test timeout of 15000ms exceeded.
+
+    Error: locator.click: Test timeout of 15000ms exceeded.
+    Call log:
+      - waiting for getByTestId('button-only-the-head-has')
+
+
+       7 |   await page.goto('/visual-test/verify-ok');
+       8 |   await expect(page.getByTestId('verify-ok-label')).toHaveText('mocked-ok');
+    >  9 |   await page.getByTestId('button-only-the-head-has').click();
+         |                                                      ^
+      10 | });
+      11 |
+        at <WT>/frontend/e2e/verify/timeout.spec.ts:9:54
+
+    Error Context: ../../runs/05-timeout/pw/timeout-timeout-click-on-an-element-that-never-appears/error-context.md
+
+  2) e2e/verify/timeout.spec.ts:3:1 › timeout: click on an element that never appears ──────────────
+
+    Test timeout of 15000ms exceeded.
+
+    Error: locator.click: Test timeout of 15000ms exceeded.
+    Call log:
+      - waiting for getByTestId('button-only-the-head-has')
+
+
+       7 |   await page.goto('/visual-test/verify-ok');
+       8 |   await expect(page.getByTestId('verify-ok-label')).toHaveText('mocked-ok');
+    >  9 |   await page.getByTestId('button-only-the-head-has').click();
+         |                                                      ^
+      10 | });
+      11 |
+        at <WT>/frontend/e2e/verify/timeout.spec.ts:9:54
+
+    Error Context: ../../runs/05-timeout/pw/timeout-timeout-click-on-an-element-that-never-appears-repeat1/error-context.md
+
+  2 failed
+    e2e/verify/timeout.spec.ts:3:1 › timeout: click on an element that never appears ───────────────
+    e2e/verify/timeout.spec.ts:3:1 › timeout: click on an element that never appears ───────────────

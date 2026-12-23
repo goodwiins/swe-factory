@@ -1,0 +1,283 @@
+{
+ "runner": "pytest 9.2.0, Python 3.11.13, prototype 3 plugin sha256 b9db5887bea92af441558b76ac9791cea2b3a067e9f4c0916f6c1c3e8e84541e",
+ "argv": "<venv>/bin/python -P -m pytest -c backend/pytest.ini -p no:cacheprovider -p no:timeout --no-cov -p factory_verify_plugin <target>",
+ "fixtures": [
+  {
+   "fixture": "pytest-ok-plain-assert.json",
+   "process_exit": 1,
+   "secs": 0.71,
+   "plugin_labels": [
+    "assert-fail"
+   ],
+   "expected": "assert-fail",
+   "mislabel": false
+  },
+  {
+   "fixture": "pytest-ok-pytest-fail.json",
+   "process_exit": 1,
+   "secs": 0.65,
+   "plugin_labels": [
+    "assert-fail"
+   ],
+   "expected": "assert-fail",
+   "mislabel": false
+  },
+  {
+   "fixture": "pytest-ok-did-not-raise.json",
+   "process_exit": 1,
+   "secs": 0.75,
+   "plugin_labels": [
+    "assert-fail"
+   ],
+   "expected": "assert-fail",
+   "mislabel": false
+  },
+  {
+   "fixture": "pytest-ok-mock-assert.json",
+   "process_exit": 1,
+   "secs": 0.65,
+   "plugin_labels": [
+    "assert-fail"
+   ],
+   "expected": "assert-fail",
+   "mislabel": false
+  },
+  {
+   "fixture": "pytest-ok-real-crash-wrapped.json",
+   "process_exit": 1,
+   "secs": 0.63,
+   "plugin_labels": [
+    "assert-fail"
+   ],
+   "expected": "assert-fail",
+   "mislabel": false
+  },
+  {
+   "fixture": "pytest-bad-launder-missing-module.json",
+   "process_exit": 1,
+   "secs": 0.65,
+   "plugin_labels": [
+    "wrong-fail"
+   ],
+   "expected": "wrong-fail",
+   "mislabel": false
+  },
+  {
+   "fixture": "pytest-bad-launder-missing-attribute.json",
+   "process_exit": 1,
+   "secs": 0.7,
+   "plugin_labels": [
+    "wrong-fail"
+   ],
+   "expected": "wrong-fail",
+   "mislabel": false
+  },
+  {
+   "fixture": "pytest-bad-launder-new-kwarg.json",
+   "process_exit": 1,
+   "secs": 0.71,
+   "plugin_labels": [
+    "wrong-fail"
+   ],
+   "expected": "wrong-fail",
+   "mislabel": false
+  },
+  {
+   "fixture": "pytest-bad-assert-inside-production-code.json",
+   "process_exit": 1,
+   "secs": 0.76,
+   "plugin_labels": [
+    "wrong-fail"
+   ],
+   "expected": "wrong-fail",
+   "mislabel": false
+  },
+  {
+   "fixture": "pytest-bad-respx-unmocked-route.json",
+   "process_exit": 1,
+   "secs": 0.74,
+   "plugin_labels": [
+    "wrong-fail"
+   ],
+   "expected": "wrong-fail",
+   "mislabel": false
+  },
+  {
+   "fixture": "pytest-bad-blocked-network-swallowed.json",
+   "process_exit": 1,
+   "secs": 0.84,
+   "plugin_labels": [
+    "wrong-fail"
+   ],
+   "expected": "wrong-fail",
+   "mislabel": false
+  },
+  {
+   "fixture": "pytest-bad-raw-crash.json",
+   "process_exit": 1,
+   "secs": 1.42,
+   "plugin_labels": [
+    "wrong-fail"
+   ],
+   "expected": "wrong-fail",
+   "mislabel": false
+  },
+  {
+   "fixture": "pytest-bad-raw-attribute-error.json",
+   "process_exit": 1,
+   "secs": 1.04,
+   "plugin_labels": [
+    "wrong-fail"
+   ],
+   "expected": "wrong-fail",
+   "mislabel": false
+  },
+  {
+   "fixture": "pytest-hole-hasattr-symbol.json",
+   "process_exit": 1,
+   "secs": 0.88,
+   "plugin_labels": [
+    "assert-fail"
+   ],
+   "expected": "wrong-fail (ideal); spec M7 documents plugin gives assert-fail, lint refuses hasattr",
+   "mislabel": true,
+   "mislabel_note": "plugin assert-fail; ideal wrong-fail (spec M7 known hole, lint refuses hasattr)"
+  },
+  {
+   "fixture": "pytest-passes.json",
+   "process_exit": 0,
+   "secs": 0.57,
+   "plugin_labels": [
+    "pass"
+   ],
+   "expected": "pass",
+   "mislabel": false
+  },
+  {
+   "fixture": "pytest-setup-error.json",
+   "process_exit": 1,
+   "secs": 1.27,
+   "plugin_labels": [
+    "wrong-fail"
+   ],
+   "expected": "wrong-fail",
+   "mislabel": false
+  },
+  {
+   "fixture": "pytest-teardown-error-after-assert-fail.json",
+   "process_exit": 1,
+   "secs": 0.91,
+   "plugin_labels": [
+    "wrong-fail"
+   ],
+   "expected": "wrong-fail",
+   "mislabel": false
+  },
+  {
+   "fixture": "pytest-skipped-at-runtime.json",
+   "process_exit": 0,
+   "secs": 0.74,
+   "plugin_labels": [
+    "skipped"
+   ],
+   "expected": "skipped (flip rule 4 fails on head)",
+   "mislabel": false
+  },
+  {
+   "fixture": "pytest-bad-connect-ex-swallowed.json",
+   "process_exit": 1,
+   "secs": 0.8,
+   "plugin_labels": [
+    "assert-fail"
+   ],
+   "expected": "wrong-fail (rule d; plugin guard misses connect_ex)",
+   "mislabel": true,
+   "mislabel_note": "plugin assert-fail; spec rule (d) wants wrong-fail; guard wraps only socket.connect"
+  },
+  {
+   "fixture": "pytest-collect-error-missing-module.json",
+   "process_exit": 2,
+   "secs": 0.8,
+   "plugin_labels": [
+    "collect-error"
+   ],
+   "expected": "wrong-fail (exit 2, collection error)",
+   "mislabel": false,
+   "note": "no test rows; the helper must classify from process exit (2 or 5) per spec 4.5"
+  },
+  {
+   "fixture": "pytest-no-tests-exit5.json",
+   "process_exit": 5,
+   "secs": 0.56,
+   "plugin_labels": [
+    "no-tests"
+   ],
+   "expected": "wrong-fail (exit 5)",
+   "mislabel": false,
+   "note": "no test rows; the helper must classify from process exit (2 or 5) per spec 4.5"
+  },
+  {
+   "fixture": "pytest-hang-pytest-timeout-active.json",
+   "process_exit": 1,
+   "secs": 2.65,
+   "plugin_labels": [
+    "wrong-fail"
+   ],
+   "expected": "wrong-fail (timeout); run WITHOUT -p no:timeout, pytest-timeout 2.4.0, -o timeout=2",
+   "mislabel": false
+  },
+  {
+   "fixture": "pytest-real-collect-blocked-tiktoken.json",
+   "process_exit": 2,
+   "secs": 9.82,
+   "plugin_labels": [
+    "collect-error"
+   ],
+   "expected": "wrong-fail; real repo file, no TIKTOKEN_CACHE_DIR: import-time download blocked",
+   "mislabel": false,
+   "note": "no test rows; the helper must classify from process exit (2 or 5) per spec 4.5"
+  },
+  {
+   "fixture": "pytest-real-setup-blocked-tiktoken.json",
+   "process_exit": 1,
+   "secs": 9.96,
+   "plugin_labels": [
+    "wrong-fail"
+   ],
+   "expected": "wrong-fail; real repo file, no TIKTOKEN_CACHE_DIR: blocked in setup",
+   "mislabel": false
+  },
+  {
+   "fixture": "pytest-real-module-skip-exit5.json",
+   "process_exit": 5,
+   "secs": 0.53,
+   "plugin_labels": [
+    "no-tests"
+   ],
+   "expected": "wrong-fail (exit 5); recipe venv lacks respx, module-level importorskip; plugin records nothing",
+   "mislabel": false,
+   "note": "no test rows; the helper must classify from process exit (2 or 5) per spec 4.5"
+  },
+  {
+   "fixture": "pytest-real-all-skipped-no-postgres.json",
+   "process_exit": 0,
+   "secs": 9.32,
+   "plugin_labels": [
+    "skipped"
+   ],
+   "expected": "skipped; needs Postgres at localhost:54322",
+   "mislabel": false
+  },
+  {
+   "fixture": "pytest-real-pass-with-xpass.json",
+   "process_exit": 0,
+   "secs": 7.54,
+   "plugin_labels": [
+    "pass"
+   ],
+   "expected": "pass (18 passed, 3 xpassed)",
+   "mislabel": false
+  }
+ ],
+ "hang_without_report": "test_hang with -p no:timeout and no pytest-timeout: killed by helper timeout (10 s), exit -9, plugin wrote NO report file; no fixture exists for it"
+}

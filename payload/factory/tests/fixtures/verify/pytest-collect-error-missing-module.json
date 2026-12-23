@@ -1,0 +1,12 @@
+{
+ "exit": 2,
+ "tests": {},
+ "collect_errors": [
+  {
+   "nodeid": "tests/verify_probe/test_verify_collect_error.py",
+   "line": "E   ModuleNotFoundError: No module named 'src.module_the_pr_adds'"
+  }
+ ],
+ "blocked": [],
+ "foreign_modules": []
+}

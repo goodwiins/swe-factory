@@ -1,0 +1,15 @@
+{
+ "exit": 1,
+ "tests": {
+  "tests/verify_probe/test_verify_shapes.py::test_bad_raw_attribute_error": {
+   "status": "wrong-fail",
+   "when": "call",
+   "exc": "AttributeError",
+   "why": "call: AttributeError",
+   "line": "module 'src.verify_probe_prod' has no attribute 'function_the_pr_adds'"
+  }
+ },
+ "collect_errors": [],
+ "blocked": [],
+ "foreign_modules": []
+}

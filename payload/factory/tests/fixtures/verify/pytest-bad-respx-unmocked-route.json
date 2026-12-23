@@ -1,0 +1,15 @@
+{
+ "exit": 1,
+ "tests": {
+  "tests/verify_probe/test_verify_shapes.py::test_bad_respx_unmocked_route": {
+   "status": "wrong-fail",
+   "when": "call",
+   "exc": "AllMockedAssertionError",
+   "why": "assertion raised outside the reproduction: router.py",
+   "line": "RESPX: <Request('GET', 'http://127.0.0.1:1/new-path')> not mocked!"
+  }
+ },
+ "collect_errors": [],
+ "blocked": [],
+ "foreign_modules": []
+}

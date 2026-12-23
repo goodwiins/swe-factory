@@ -1,0 +1,32 @@
+
+ RUN  v3.2.7 <WT>/frontend
+
+ ✓ |unit| src/utils/__tests__/verify-unhandled-error.test.ts (1 test) 53ms
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+     Errors  1 error
+   Start at  01:00:30
+   Duration  550ms (transform 15ms, setup 109ms, collect 5ms, tests 53ms, environment 198ms, prepare 35ms)
+
+JSON report written to <OUT>/vitest-unhandled-error.json
+
+--- stderr
+ DEPRECATED  The workspace file is deprecated and will be removed in the next major. Please, use the `test.projects` field in <WT>/frontend/vitest.config.mts instead.
+⎯⎯⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯⎯⎯
+
+Vitest caught 1 unhandled error during the test run.
+This might cause false positive tests. Resolve unhandled errors to make sure your tests are not affected.
+
+⎯⎯⎯⎯⎯ Uncaught Exception ⎯⎯⎯⎯⎯
+TypeError: late crash
+ ❯ Timeout._onTimeout src/utils/__tests__/verify-unhandled-error.test.ts:3:28
+ ❯ listOnTimeout node:internal/timers:685:17
+ ❯ processTimers node:internal/timers:618:7
+
+This error originated in "src/utils/__tests__/verify-unhandled-error.test.ts" test file. It doesn't mean the error was thrown inside the file itself, but while it was running.
+The latest test that might've caused the error is "passes but leaves an unhandled error". It might mean one of the following:
+- The error was thrown, while Vitest was running this test.
+- If the error occurred after the test had been completed, this was the last documented test before it was thrown.
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯
+

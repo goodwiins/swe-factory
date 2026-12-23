@@ -1,0 +1,74 @@
+{
+ "exit": 1,
+ "tests": {
+  "tests/unit/test_api_key_auth.py::test_get_api_key_data_success": {
+   "status": "wrong-fail",
+   "when": "setup",
+   "exc": "RuntimeError",
+   "why": "network call blocked",
+   "line": "factory verify: network call to 57.150.192.193 blocked"
+  },
+  "tests/unit/test_api_key_auth.py::test_get_api_key_data_invalid_key": {
+   "status": "wrong-fail",
+   "when": "setup",
+   "exc": "RuntimeError",
+   "why": "network call blocked",
+   "line": "factory verify: network call to 57.150.192.193 blocked"
+  },
+  "tests/unit/test_api_key_auth.py::test_get_api_key_data_hash_mismatch": {
+   "status": "wrong-fail",
+   "when": "setup",
+   "exc": "RuntimeError",
+   "why": "network call blocked",
+   "line": "factory verify: network call to 57.150.192.193 blocked"
+  },
+  "tests/unit/test_api_key_auth.py::test_get_api_key_data_rate_limited_sets_retry_after": {
+   "status": "wrong-fail",
+   "when": "setup",
+   "exc": "RuntimeError",
+   "why": "network call blocked",
+   "line": "factory verify: network call to 57.150.192.193 blocked"
+  }
+ },
+ "collect_errors": [],
+ "blocked": [
+  {
+   "test": "tests/unit/test_api_key_auth.py::test_get_api_key_data_success",
+   "host": "57.150.192.193"
+  },
+  {
+   "test": "tests/unit/test_api_key_auth.py::test_get_api_key_data_invalid_key",
+   "host": "57.150.192.193"
+  },
+  {
+   "test": "tests/unit/test_api_key_auth.py::test_get_api_key_data_hash_mismatch",
+   "host": "57.150.192.193"
+  },
+  {
+   "test": "tests/unit/test_api_key_auth.py::test_get_api_key_data_rate_limited_sets_retry_after",
+   "host": "57.150.192.193"
+  }
+ ],
+ "foreign_modules": [
+  "<SPIKE>/env/tmp/tmpu9_mf9e6/_remote_module_non_scriptable.py",
+  "<SPIKE>/lib/factory_verify_plugin.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/ExifTags.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/GimpGradientFile.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/GimpPaletteFile.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/Image.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/ImageColor.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/ImageMode.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/ImageOps.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/ImagePalette.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/ImageStat.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/PaletteFile.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/TiffTags.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/__init__.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/_binary.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/_deprecate.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/_imaging.cpython-311-darwin.so",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/_util.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/_version.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/_brotli.cpython-311-darwin.so"
+ ]
+}

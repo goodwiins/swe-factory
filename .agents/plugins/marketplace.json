@@ -1,0 +1,12 @@
+{
+  "name": "swe-factory",
+  "interface": { "displayName": "SWE Factory" },
+  "plugins": [
+    {
+      "name": "swe-factory",
+      "source": { "source": "local", "path": "./" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}

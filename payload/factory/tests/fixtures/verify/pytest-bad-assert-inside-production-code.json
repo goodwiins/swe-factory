@@ -1,0 +1,15 @@
+{
+ "exit": 1,
+ "tests": {
+  "tests/verify_probe/test_verify_shapes.py::test_bad_assert_inside_production_code": {
+   "status": "wrong-fail",
+   "when": "call",
+   "exc": "AssertionError",
+   "why": "assertion raised outside the reproduction: verify_probe_prod.py",
+   "line": "production invariant"
+  }
+ },
+ "collect_errors": [],
+ "blocked": [],
+ "foreign_modules": []
+}

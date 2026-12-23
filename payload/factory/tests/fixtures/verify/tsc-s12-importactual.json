@@ -1,0 +1,34 @@
+{
+ "runner": "tsc",
+ "tsc": "5.9.3",
+ "cwd": "<WT>/frontend",
+ "argv": [
+  "corepack",
+  "pnpm@10.18.2",
+  "exec",
+  "tsc",
+  "--noEmit",
+  "-p",
+  "tsconfig.verify.json",
+  "--pretty",
+  "false"
+ ],
+ "config": {
+  "extends": "./tsconfig.vitest.json",
+  "compilerOptions": {
+   "noEmit": true,
+   "incremental": true,
+   "tsBuildInfoFile": "<ENV>/tsc.tsbuildinfo",
+   "pretty": false
+  },
+  "files": [
+   "src/components/chat/__tests__/verify-s12-importactual.test.tsx"
+  ],
+  "include": []
+ },
+ "targets": [
+  "src/components/chat/__tests__/verify-s12-importactual.test.tsx"
+ ],
+ "exit": 2,
+ "output": "src/components/chat/__tests__/verify-s12-importactual.test.tsx(5,142): error TS2339: Property 'buildExportFilename' does not exist on type 'typeof import(\"<WT>/frontend/src/components/chat/ChatHeader\")'.\n"
+}

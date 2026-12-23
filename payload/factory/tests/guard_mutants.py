@@ -1,0 +1,587 @@
+"""Mutant sweep for the plain-read and dot-rule rules of bin/gh-guard (fix
+rounds 6.2 and 6.3). Not a test module (pytest does not collect it) and not shipped
+in the guard.
+
+Each mutant removes or flips one rule: an alternative of the plain-read
+regex (and the heredoc checks next to it), a SYS_BIN folder, an operator or
+group the plain-read join allows, a DOTGLOB alternative, a redirect rule of
+_plain_redirect, or a part of the shell -c option scan. Fix round 6.3 adds
+the reader checks (rg, sed, find, sort, uniq, a prefix assignment), the `$`
+and glob checks on words and `<` targets, the dot rule itself, the lookup
+budget, deadline and slow roots, and each nested site that carries the
+outer dot switch (from review 6.2's extra mutants). GOO-872 adds the
+hook's own deadline and the size limit of a risky command. For each one the
+stage tree is copied, the rule is changed in the copy's bin/gh-guard, and
+the copy's tests are run (test_owner_chat.py unless the mutant names
+others). A mutant whose tests all pass survives: no test pins that rule.
+
+Usage (from any folder; pytest must be importable by this python):
+    python guard_mutants.py --out DIR [--jobs N] [--only ID,ID] [--stage ROOT]
+ROOT is the folder that mirrors ~/.claude (default: two levels above this
+file's folder). Results: DIR/results.json and one line per mutant on stdout.
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures as cf
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+PLAIN = 'plain = not bodies and "<<" not in command and not re.search(r"\\$\\(|`|[<>]\\(", raw)'
+DOTGLOB_HEAD = r"dot_?glob|glob_?dots|globignore|setopt|shopt|\bset\s+-o|emulate".split("|")
+DOTGLOB_QUAL = r"(?-i:\(\s*[^()\s]*D)"  # a zsh qualifier list holding D
+DOTGLOB_LINE = ('DOTGLOB = re.compile(r"(?i)' + "|".join(DOTGLOB_HEAD) + '"\n'
+                '                     r"|' + DOTGLOB_QUAL + '")')
+SYS_BIN = ["/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"]
+SYS_BIN_LINE = "SYS_BIN = {" + ", ".join(f'"{d}"' for d in SYS_BIN) + "}"
+OP_LINE = 'if op and (not set(op) <= set(";&|()\\n") or ";;" in op):'
+STRIP_LINE = 'while argv and argv[0] in ("{", "}", "!"):'
+DEVNULL_OPS = [">", ">>", "&>", "&>>", ">&"]
+DEVNULL_LINE = "PLAIN_REDIRECT_DEVNULL = {" + ", ".join(f'"{o}"' for o in DEVNULL_OPS) + "}"
+FD_LINE = 'return op in (">&", "<&") and bool(re.fullmatch(r"\\d+-?|-", target))'
+
+
+# Mutants no test can kill, with why. They are still run: one that a test
+# kills is reported, since then the reason here is wrong.
+EQUIVALENT = {
+    "plain-drop-bodies": "every heredoc in `bodies` leaves its `<<` line in `command` "
+                         "(_heredoc_split keeps the line), so `\"<<\" not in command` "
+                         "already makes the call not plain",
+    "group-drop-}": "a segment that starts with `}` is `}` alone (or `} }`) in valid "
+                    "bash and zsh; the trailing-`}` strip clears it; a `}` followed by "
+                    "words is a syntax error, and the mutant only denies more",
+    # fix round 6.3 (review 6.2)
+    "prefix-assign-allowed": "an argv[0] that matches ASSIGN holds `=`: with a `/` its folder "
+                             "holds `=` and is not in SYS_BIN; with no `/` its basename holds "
+                             "`=` and is no PLAIN_READERS name, so the next checks refuse it "
+                             "anyway (prefix-assign-skipped is the form a test can kill)",
+}
+
+
+def _plain(regex: str | None = None, bodies: bool = True, heredoc: bool = True) -> str:
+    out = "plain = "
+    parts = []
+    if bodies:
+        parts.append("not bodies")
+    if heredoc:
+        parts.append('"<<" not in command')
+    parts.append(f'not re.search(r"{regex}", raw)' if regex else "True")
+    return out + " and ".join(parts)
+
+
+def mutants() -> list[dict]:
+    """id, group, [(old, new), ...], tests."""
+    ms: list[dict] = []
+
+    def add(mid, group, pairs, tests=("test_owner_chat.py",)):
+        ms.append({"id": mid, "group": group, "pairs": pairs, "tests": list(tests)})
+
+    # plain-read regex alternatives, and the two heredoc checks beside it
+    alts = [r"\$\(", "`", r"[<>]\("]
+    for i, a in enumerate(alts):
+        rest = "|".join(x for k, x in enumerate(alts) if k != i)
+        add(f"plain-drop-{['subst', 'backtick', 'procsub'][i]}", "plain-regex", [(PLAIN, _plain(rest))])
+    add("plain-procsub-only-<(", "plain-regex", [(PLAIN, _plain(r"\$\(|`|[<]\("))])
+    add("plain-procsub-only->(", "plain-regex", [(PLAIN, _plain(r"\$\(|`|[>]\("))])
+    add("plain-drop-bodies", "plain-regex", [(PLAIN, _plain("|".join(alts), bodies=False))])
+    add("plain-drop-heredoc", "plain-regex", [(PLAIN, _plain("|".join(alts), heredoc=False))])
+    # SYS_BIN folders
+    for d in SYS_BIN:
+        line = "SYS_BIN = {" + ", ".join(f'"{x}"' for x in SYS_BIN if x != d) + "}"
+        add(f"sysbin-drop-{d}", "sys-bin", [(SYS_BIN_LINE, line)])
+    add("sysbin-any-folder", "sys-bin", [('if "/" in w and os.path.dirname(w) not in SYS_BIN:',
+                                           "if False:")])
+    # operators and groups a plain read may use
+    for ch, name in [(";", "semicolon"), ("&", "amp"), ("|", "pipe"), ("(", "lparen"),
+                     (")", "rparen"), ("\\n", "newline")]:
+        chars = ";&|()\\n".replace(ch, "", 1)
+        add(f"op-drop-{name}", "operator",
+            [(OP_LINE, f'if op and (not set(op) <= set("{chars}") or ";;" in op):')])
+    add("op-allow-;;", "operator", [(OP_LINE, 'if op and (not set(op) <= set(";&|()\\n")):')])
+    add("op-allow-any", "operator", [(OP_LINE, "if False:")])
+    for tok, name in [("{", "lbrace"), ("}", "rbrace"), ("!", "bang")]:
+        kept = ", ".join(f'"{x}"' for x in ("{", "}", "!") if x != tok)
+        add(f"group-drop-{tok}", "operator", [(STRIP_LINE, f"while argv and argv[0] in ({kept},):")])
+    add("group-drop-trailing-rbrace", "operator",
+        [('while argv and argv[-1] == "}":', "while False:")])
+    # DOTGLOB alternatives, and flips
+    def dot(alts, flags="(?i)"):
+        return [(DOTGLOB_LINE, f'DOTGLOB = re.compile(r"{flags}' + "|".join(alts) + '")')]
+    dalts = DOTGLOB_HEAD + [DOTGLOB_QUAL]
+    for i, a in enumerate(dalts):
+        add(f"dotglob-drop-{a}", "dotglob", dot([x for k, x in enumerate(dalts) if k != i]))
+    add("dotglob-case-sensitive", "dotglob", dot(dalts, flags=""))
+    add("dotglob-qualifier-D-first", "dotglob", dot(DOTGLOB_HEAD + [r"\(\s*\^?D"]))
+    # redirect rules of _plain_redirect
+    add("redir-<-not-plain", "redirect", [('    if op == "<":\n        return True  # reads',
+                                           '    if op == "<":\n        return False  # reads')])
+    for o in DEVNULL_OPS:
+        line = "PLAIN_REDIRECT_DEVNULL = {" + ", ".join(f'"{x}"' for x in DEVNULL_OPS if x != o) + "}"
+        add(f"redir-devnull-drop-{o}", "redirect", [(DEVNULL_LINE, line)])
+    add("redir-devnull-any-target", "redirect",
+        [("if op in PLAIN_REDIRECT_DEVNULL and target == os.devnull:",
+          "if op in PLAIN_REDIRECT_DEVNULL:")])
+    add("redir-fd-drop->&", "redirect", [(FD_LINE, FD_LINE.replace('(">&", "<&")', '("<&",)'))])
+    add("redir-fd-drop-<&", "redirect", [(FD_LINE, FD_LINE.replace('(">&", "<&")', '(">&",)'))])
+    add("redir-fd-no-close", "redirect", [(FD_LINE, FD_LINE.replace(r"\d+-?|-", r"\d+-?"))])
+    add("redir-fd-no-move", "redirect", [(FD_LINE, FD_LINE.replace(r"\d+-?|-", r"\d+|-"))])
+    add("redir-fd-any-target", "redirect", [(FD_LINE, FD_LINE.replace(r"\d+-?|-", ".+"))])
+    add("redir-fd-none", "redirect", [(FD_LINE, "return False")])
+    add("redir-check-off", "redirect",
+        [("            if not _plain_redirect(op_, target):\n                plain = False",
+          "            if False:\n                plain = False")])
+    # the shell -c option scan (fix round 6.2) and the dot switch it carries
+    add("shellc-old-scan", "shell-c",
+        [("                b, dot = shell_c_body(argv, k)\n                if b is not None:",
+          '                b, dot = (k + 2, False) if k + 2 < len(argv) and re.fullmatch('
+          'r"-[a-z]*c", argv[k + 1]) else (None, False)\n                if b is not None:')])
+    add("shellc-named-not-dot", "shell-c",
+        [("dot = dot or bool(named) or bool(re.search(r\"\\d\", letters))",
+          "dot = dot or bool(re.search(r\"\\d\", letters))")])
+    add("shellc-digit-not-dot", "shell-c",
+        [("dot = dot or bool(named) or bool(re.search(r\"\\d\", letters))",
+          "dot = dot or bool(named)")])
+    add("shellc-long-not-dot", "shell-c",
+        [("            dot = True\n            j += 2 if a in SHELL_OPT_ARG else 1",
+          "            j += 2 if a in SHELL_OPT_ARG else 1")])
+    add("shellc-long-arg-not-skipped", "shell-c",
+        [("j += 2 if a in SHELL_OPT_ARG else 1", "j += 1")])
+    add("shellc-named-arg-not-skipped", "shell-c", [("            j += 1 + named\n", "            j += 1\n")])
+    add("shellc-no-digit-options", "shell-c",
+        [('if re.fullmatch(r"[-+][a-zA-Z0-9]+", a):', 'if re.fullmatch(r"[-+][a-zA-Z]+", a):')])
+    add("shellc-plus-c-counts", "shell-c",
+        [('has_c = has_c or (a[0] == "-" and "c" in letters)', 'has_c = has_c or "c" in letters')])
+    add("shellc-dashdash-not-end", "shell-c", [('        if a in ("--", "-"):\n            j += 1\n            break',
+                                                '        if a == "-":\n            j += 1\n            break')])
+    add("shellc-body-dot-not-passed", "shell-c",
+        [("verdict(argv[b], here or \"\", depth + 1, dotglob or dot)",
+          "verdict(argv[b], here or \"\", depth + 1, dotglob)")])
+    add("shellc-no-inherit", "shell-c",
+        [("    dotglob = dotglob or bool(DOTGLOB.search(whole))\n",
+          "    dotglob = bool(DOTGLOB.search(whole))\n")])
+    add("shellc-outer-switch-not-carried", "shell-c",
+        [("    dotglob = dotglob or bool(DOTGLOB.search(whole))\n", "")])
+    add("shellc-chat-ignores-flag", "shell-c",
+        [("prot.dotglob = dotglob or bool(DOTGLOB.search(raw))",
+          "prot.dotglob = bool(DOTGLOB.search(raw))")])
+    add("shellc-runs-helper-old-scan", "shell-c",
+        [("            b, _ = shell_c_body(argv, c)\n",
+          '            b = c + 2 if c + 2 < len(argv) and re.fullmatch(r"-[a-z]*c", argv[c + 1]) '
+          "else None\n")], tests=("test_owner_chat.py", "test_guard.py"))
+    # fix round 6.3, from review 6.2 (extra_mutants.py): the reader checks of
+    # _plain_segment, the word and redirect checks of the plain read, the dot
+    # rule, and the lookup limits
+    for mid, old, new in [
+        ("reader-any-command", "check = PLAIN_READERS.get(os.path.basename(w))",
+         "check = PLAIN_READERS.get(os.path.basename(w), _any_ok)"),
+        ("reader-rg-any", "PLAIN_READERS.update(rg=_rg_ok,", "PLAIN_READERS.update(rg=_any_ok,"),
+        ("reader-sed-any", "sed=_sed_ok", "sed=_any_ok"),
+        ("reader-sed-program-any", "return bool(progs) and all(SED_PRINT.fullmatch(p) for p in progs)",
+         "return True"),
+        ("reader-sed-options-any", "            return False  # -i, -I, -f, -s, ...",
+         "            pass  # mutant"),
+        ("reader-find-any", "find=_find_ok", "find=_any_ok"),
+        ("reader-sort-any", "sort=_sort_ok", "sort=_any_ok"),
+        ("reader-sort-no-T", 're.search(r"[oT]", a[1:])', 're.search(r"[o]", a[1:])'),
+        ("reader-sort-no-o", 're.search(r"[oT]", a[1:])', 're.search(r"[T]", a[1:])'),
+        ("reader-uniq-any", "uniq=_uniq_ok)", "uniq=_any_ok)"),
+        ("prefix-assign-allowed", "    if ASSIGN.match(argv[0]):\n        return False  # RIPGREP",
+         "    if False:\n        return False  # RIPGREP"),
+        ("prefix-assign-skipped", "    if ASSIGN.match(argv[0]):\n        return False  # RIPGREP",
+         "    if ASSIGN.match(argv[0]):\n        return _plain_segment(argv[1:])  # RIPGREP"),
+    ]:
+        add(mid, "reader", [(old, new)])
+    for mid, old, new in [
+        ("dollar-word-allowed", 'if "$" in a or OPAQUE in a:', "if OPAQUE in a:"),
+        ("glob-word-allowed", "                if globbed:\n                    plain = False  # no glob",
+         "                if False:\n                    plain = False  # no glob"),
+        ("glob-redirect-allowed", "                if w and globbed:\n                    plain = False",
+         "                if False:\n                    plain = False"),
+    ]:
+        add(mid, "plain-word", [(old, new)])
+    for mid, new in [("dot-rule-always-off", "prot.dotglob = True"),
+                     ("dot-rule-never-off", "prot.dotglob = False")]:
+        add(mid, "dotglob", [("prot.dotglob = dotglob or bool(DOTGLOB.search(raw))", new)])
+    add("deadline-off", "lookup", [("time.monotonic() + LOOKUP_SECONDS", "time.monotonic() + 1e9")])
+    add("budget-deny-off", "lookup", [("    if prot.exhausted and not plain:", "    if False:")])
+    for r in ["/net/", "/home/", "/network/", "/system/volumes/data/home/", "/system/volumes/data/net/"]:
+        add(f"slowroot-drop-{r.strip('/').replace('/', '_')}", "lookup",
+            [(f'"{r}"', '"/zz-mutant-never/"')])
+    # fix round 6.3, from review 6.2 (extra_mutants2.py): each nested verdict
+    # site that carries the outer dot switch
+    for mid, old, new in [
+        ("inherit-heredoc-off", 'else verdict(body, "" if kind == "ssh" else cwd, depth + 1, dotglob))',
+         'else verdict(body, "" if kind == "ssh" else cwd, depth + 1))'),
+        ("inherit-subst-off", "        why = verdict(inner, cwd, depth + 1, dotglob)",
+         "        why = verdict(inner, cwd, depth + 1)"),
+        ("inherit-eval-off", 'why = verdict(" ".join(argv[1:]), cur or "", depth + 1, dotglob)',
+         'why = verdict(" ".join(argv[1:]), cur or "", depth + 1)'),
+        ("inherit-c-body-outer-off", 'why = verdict(argv[b], here or "", depth + 1, dotglob or dot)',
+         'why = verdict(argv[b], here or "", depth + 1, dot)'),
+        ("inherit-ssh-off", 'why = verdict(rcmd, "", depth + 1, dotglob)',
+         'why = verdict(rcmd, "", depth + 1)'),
+    ]:
+        add(mid, "inherit", [(old, new)], tests=("test_owner_chat.py", "test_guard.py"))
+    # GOO-872 finding 3: the one deadline for the whole hook, and the size
+    # limit for a risky-shaped command
+    for mid, old, new in [
+        ("hook-deadline-off",
+         "    signal.setitimer(signal.ITIMER_REAL, max(time_left(), 0.001))\n    return old",
+         "    return old"),
+        # PR #58 review, P0: the deadline holds whatever the checks do
+        ("hook-kill-off", "        while time_left(GRACE) > 0:", "        while True:"),
+        ("hook-kill-allows",
+         '        sys.stderr.write(f"Blocked {reason}: {DEADLINE_HINT}\\n")\n        return 2',
+         "        return 0"),
+        ("hook-child-status-ignored", "if done and status == 0 else None", "if done else None"),
+        ("owner-prefix-unbounded",
+         'text = re.sub(r"<!--.*?(?:-->|$)", "", text[:4096], flags=re.S)',
+         'text = re.sub(r"<!--.*?(?:-->|$)", "", text, flags=re.S)'),
+        ("hook-deadline-allows",
+         '        why = deny(f"a call the guard could not check within {DEADLINE:g} s", DEADLINE_HINT)',
+         "        why = None"),
+        ("max-command-off", "            elif len(cmd) > MAX_COMMAND and risky(cmd):",
+         "            elif False:"),
+    ]:
+        add(mid, "deadline", [(old, new)], tests=("test_guard.py",))
+    # GOO-872 findings 6 to 14: the deny paths the guard review added
+    for mid, group, old, new in [
+        ("invisible-no-bidi", "owner-text",
+         '"\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\u3164"',
+         '"\\u200b-\\u200f\\u2060-\\u2064\\u3164"'),
+        ("file-first-path-only", "file-tool", "    for p in file_paths(tool_input):",
+         "    for p in file_paths(tool_input)[:1]:"),
+        ("mcpl-command-word-only", "mcpl",
+         '        m = next((i for i, n in enumerate(names) if n == "mcpl"), None)',
+         '        m = c if word == "mcpl" else None'),
+        ("mcpl-linear-servers-only", "mcpl",
+         '    words = [a for a in args[i + 1:] if not a.startswith("-")]',
+         '    words = [a for a in args[i + 1:] if not a.startswith("-")]\n'
+         '    if len(words) < 2 or "linear" not in words[0].lower():\n'
+         '        return None'),
+        ("mcpl-options-not-skipped", "mcpl",
+         "        i += 2 if args[i] in MCPL_VALUE_OPTS else 1",
+         "        return None"),
+        ("pr-create-unread-branch-allowed", "branch",
+         'return deny(f"gh pr create with no --head {BRANCH_UNREAD}; name --head")', "pass"),
+        ("pr-unread-branch-allowed", "branch",
+         'return deny(f"gh pr {sub} with no PR named {BRANCH_UNREAD}; name the PR")', "pass"),
+        ("pr-moved-ignored", "branch", '                             bool(state.get("moved")))',
+         "                             False)"),
+        ("call-state-per-verdict", "branch", "    git_state = CALL_STATE\n",
+         "    git_state = {}\n"),
+        ("gh-env-ignored", "branch", "state=git_state, ghenv=gh_env(argv[:g], env))",
+         "state=git_state, ghenv=None)"),
+        ("gh-repo-state-ignored", "branch", 'if state.get("repo") and repo is None',
+         "if False and repo is None"),
+        ("push-leak-off", "push", '        if src and not any(a == "--delete"',
+         '        if False and not any(a == "--delete"'),
+        ("push-delete-leak-checked", "push",
+         '        if src and not any(a == "--delete" or re.fullmatch(r"-[a-zA-Z0-9]*d[a-zA-Z0-9]*", a)\n'
+         '                           for a in args):',
+         "        if src:"),
+        ("push-leak-tip-only", "push",
+         "if s == sha), None) or leak_reached(cur, [sha], leaks)", 'if s == sha), None) or ""'),
+        ("push-leak-reach-off", "push", '    if alone == every:\n        return ""',
+         '    if True:\n        return ""'),
+        ("push-tags-reach-off", "push", '        hit = leak_reached(cur, ["--tags"], leaks)',
+         '        hit = ""'),
+        ("push-tags-leak-off", "push",
+         '    if "--tags" in args:  # GOO-872 (finding 8)',
+         "    if False:  # GOO-872 (finding 8)"),
+        ("push-head-leak-off", "push",
+         '            why = why or push_leak(cur, branches, "HEAD")', "            why = why"),
+        ("push-config-off", "push", "            why, specs = push_config(cur, remote)",
+         "            why, specs = None, []"),
+        ("push-config-specs-unread", "push",
+         "                why = push_verdict([remote, *specs], cur, branches, moved, state)",
+         "                pass"),
+        ("push-colon-spec-allowed", "push", '        if spec == ":":', "        if False:"),
+        ("push-env-ignored", "push", "        if envvars:  # GOO-872 (finding 8)",
+         "        if False:  # GOO-872 (finding 8)"),
+        ("push-env-exported-ignored", "push",
+         "    names = [k for k in env if GIT_PUSH_ENV.match(k)]", "    names = []"),
+        ("push-refs-state-ignored", "push",
+         "        why = refs_verdict(sub, args[i + 1:], cur, branches, state)", "        why = None"),
+        ("git-alias-off", "push",
+         "    if sub and sub not in GIT_BUILTINS and not unreadable(sub):", "    if False:"),
+        ("git-shell-alias-off", "push", '    if value.startswith("!"):',
+         '    if value.startswith("!"):\n        return None\n    if False:'),
+        ("git-dashed-off", "push",
+         'if n.startswith("git-") and n[4:] in GIT_BUILTINS), None)', "if False), None)"),
+        ("stdin-off", "runner",
+         "        why = stdin_verdict(argv, c, word, stdin, stdin_word, whole, here, depth, dotglob)",
+         "        why = None"),
+        ("stdin-herestring-unread", "runner", "        return reread(stdin_word, cur, depth, dotglob)",
+         "        return None"),
+        ("stdin-heredoc-cmdword-off", "runner",
+         "        elif (any(n in SHELLS for n in names[:2]) or word in SHELLS",
+         "        elif (any(n in SHELLS for n in names[:2])"),
+        ("shell-operand-unreadable-is-file", "runner",
+         '    return "unreadable" if OPAQUE in argv[j] else "file"\n\n\ndef code_letters',
+         '    return "file"\n\n\ndef code_letters'),
+        ("shells-extended-off", "runner",
+         '"ash", "csh", "tcsh", "mksh", "oksh", "pdksh", "yash", "posh", "rbash"}', '"ash"}'),
+        ("interp-options-unread", "runner", '            elif interp and a.startswith("-"):',
+         "            elif False:"),
+        ("interp-cluster-unread", "runner", "    return [m.group(2)] if m.group(2) else nxt",
+         "    return []"),
+        ("string-flags-off", "runner", "                vals = flag_strings(argv, k, STRING_FLAGS[n])",
+         "                vals = []"),
+        ("blank-runners-off", "runner", "        if word in BLANK_RUNNERS:  # GOO-872 (finding 6)",
+         "        if False:  # GOO-872 (finding 6)"),
+        ("awk-off", "runner", "                if prog is not None and AWK_RUNS.search(prog) and (",
+         "                if False and ("),
+        ("git-runs-off", "runner", "            for text in git_runs(gargs):",
+         "            for text in []:"),
+        ("config-push-key-off", "push", "        key = config_push_key(rest)", "        key = None"),
+        ("remote-set-url-push-off", "push", 'p[:1] == ["set-url"] and "--push" in rest', "False"),
+        ("remote-add-mirror-off", "push",
+         'p[:1] == ["add"] and any(a.startswith("--mirror") for a in rest)', "False"),
+        ("push-config-any-remote", "push",
+         '(remote is None or k == f"remote.{remote}.push")', "True"),
+        ("code-push-off", "push", "    for m in CODE_GIT_PUSH.finditer(code):  # GOO-872",
+         "    for m in []:  # GOO-872"),
+        ("code-push-place-off", "push", "        if text is None or CODE_GIT_PLACE.search(code):",
+         "        if text is None:"),
+        ("code-push-join-off", "push",
+         "    if close is None or CODE_JOIN.match(code, close.end()):", "    if close is None:"),
+        ("code-push-option-allowed", "push",
+         """    if re.sub(r"[\\s'\\",\\[\\](]", "", between) not in ("", "-"):""",
+         "    if False:"),
+    ]:
+        add(mid, group, [(old, new)], tests=("test_guard.py",))
+    # PR #58 review: the gaps the review of the guard fixes found
+    for mid, group, old, new in [
+        ("segments-quoted-ops-off", "lex", "    command = mark_quoted(command, QUOTED_OP)\n", ""),
+        ("chat-quoted-ops-off", "lex", "CHAT_MARKS = {**QUOTED_OP, **QUOTED_GLOB}",
+         "CHAT_MARKS = dict(QUOTED_GLOB)"),
+        ("refs-takes-off", "refs", '    takes = state.get("takes")', "    takes = None"),
+        ("refs-dest-hard-off", "refs", '    if state.get("dest_hard"):', "    if False:"),
+        ("refs-upstream-off", "refs", '    if state.get("upstream") and len(words) < 2:',
+         "    if False:"),
+        ("refs-leak-gate-off", "refs", "    if leaks == {}:  # no factory commit",
+         "    if False:  # no factory commit"),
+        ("refs-fetched-rev-off", "refs",
+         '        if state.get("fetched") and any(FETCHED_REV.match(rev)',
+         "        if False and any(FETCHED_REV.match(rev)"),
+        ("refs-hard-off", "refs", '    if state.get("refs_hard"):', "    if False:"),
+        ("refs-sources-unchecked", "refs", "        why = push_leak(where, branches, rev)",
+         "        why = None"),
+        ("push-made-ignored", "refs",
+         'why = push_leak(cur, branches, made.get(re.sub(r"^refs/(?:heads|tags)/", "", src),\n'
+         '                                                    src))',
+         "why = push_leak(cur, branches, src)"),
+        ("push-urls-ignored", "refs", "slugs[remote] = remote_slug(urls.get(remote, remote), cur)",
+         "slugs[remote] = remote_slug(remote, cur)"),
+        ("gh-checkout-takes-off", "refs", '                state.setdefault("takes", "gh pr checkout")\n',
+         ""),
+        ("rebase-always-moves", "refs", '        return {"moved", "refs"} if len(rpos) > 1 else {"refs"}',
+         '        return {"moved", "refs"}'),
+        ("code-runs-gate-off", "code", "    if lang and not CODE_RUNS[lang].search(code):",
+         "    if lang:"),
+        ("code-runs-gate-all-langs", "code", "    if lang and not CODE_RUNS[lang].search(code):",
+         '    if not CODE_RUNS["py"].search(code):'),
+        ("code-comment-skip-all", "code",
+         "    for m in CODE_GIT_PUSH.finditer(code):  # GOO-872: git push, git send-pack, git-push\n"
+         "        if in_comment(code, m.start(), interp):",
+         "    for m in CODE_GIT_PUSH.finditer(code):  # GOO-872: git push, git send-pack, git-push\n"
+         "        if True:"),
+        ("code-comment-strings-ignored", "code",
+         "        elif ch in \"'\\\"\" or (js and ch == \"`\"):\n            q = ch",
+         "        elif False:\n            q = ch"),
+        ("segment-dir-off", "dir", "        here = segment_dir(argv, names, cur, env)",
+         "        here = cur"),
+        ("segment-dir-unknown-off", "dir", "        unknown |= DIR_UNKNOWN.get(n, set())", ""),
+        ("segment-dir-moves-uncapped", "dir",
+         'if a in unknown or a.split("=", 1)[0] in unknown or moves > 4:',
+         'if a in unknown or a.split("=", 1)[0] in unknown:'),
+        ("segment-dir-named-off", "dir", "        if n not in DIR_OPTS:\n            continue",
+         "        if True:\n            continue"),
+        ("env-value-off", "dir", '    if "$" not in text or env is None:\n        return None',
+         "    return None"),
+        ("env-value-home-unset", "dir", '    env = {"HOME": [str(Path.home())], **env}', ""),
+        ("env-value-many-values", "dir", "len(set(env.get(n) or ())) != 1", "not env.get(n)"),
+        ("toplevel-off", "dir", "    if dest.startswith(TOPLEVEL) and not unreadable(dest[len(TOPLEVEL):]):",
+         "    if False:"),
+        ("toplevel-subst-off", "dir", "        command = SUBST.sub(lambda m: TOPLEVEL if TOPLEVEL_CMD.fullmatch(",
+         "        command = SUBST.sub(lambda m: TOPLEVEL if False and TOPLEVEL_CMD.fullmatch("),
+        ("cd-raw-off", "dir", "        _, d = chat_cd(argv, raw=True)", "        _, d = chat_cd(argv)"),
+        ("git-c-env-off", "dir", '            gargs = [(env_value(a, env) or a) if k and gargs[k - 1] == "-C" else a',
+         "            gargs = [a"),
+        ("outside-word-always", "words", "        elif pipe_in or not outside_word(own, env, call_text):",
+         "        elif pipe_in:"),
+        ("outside-word-never", "words", "        elif pipe_in or not outside_word(own, env, call_text):",
+         "        elif True:"),
+        ("pipe-in-ignored", "words", "        elif pipe_in or not outside_word(own, env, call_text):",
+         "        elif not outside_word(own, env, call_text):"),
+        ("own-words-ignored", "words", '        if risky_call(" ".join(own)):\n            where = "in a command"',
+         '        if False:\n            where = "in a command"'),
+        ("own-herestring-ignored", "words",
+         '        own = [*argv, *([stdin_word] if stdin == "<<<" and stdin_word else [])]',
+         "        own = list(argv)"),
+        ("loads-vars-off", "words", "    if LOADS_VARS.search(text):\n        return True", ""),
+        ("declares-off", "words", "        if m and re.search(", "        if False and re.search("),
+        ("shell-set-off", "words", "            if n in SHELL_SET or any(n in names for names in seen):",
+         "            if any(n in names for names in seen):"),
+        ("names-seen-off", "words", "            if n in SHELL_SET or any(n in names for names in seen):",
+         "            if n in SHELL_SET:"),
+        ("env-names-unreadable-ok", "words",
+         "                if len(env[n]) > 4 or any(unreadable(v) for v in env[n]):\n"
+         "                    return False",
+         "                pass"),
+        ("word-expansions-ok", "words", '        if OPAQUE in w or re.search(r"[$`]", CHAT_VAR.sub("", w)):',
+         "        if False:"),
+        ("runner-moves-off", "words", "        runner_moves(argv, c, cur)\n", ""),
+        ("runner-takes-off", "words", '        CALL_STATE.setdefault("takes", "gh pr checkout")', "        pass"),
+        ("runner-ref-effects-off", "words",
+         '        ref_effects(rest[i], rest[i + 1:], cur, TARGETS["targets"][1], CALL_STATE)', "        pass"),
+        ("home-word-off", "words", "        known = env_value(word, env)", "        known = None"),
+        ("heredoc-unknown-runner-off", "words",
+         '        elif c < len(words) and unreadable(words[c]):  # PR #58 review: "$SH" <<EOF',
+         "        elif False:"),
+        ("heredoc-unknown-runner-no-code", "words",
+         '            run += [("sh", "sh", text), ("code", words[c], text)]',
+         '            run += [("sh", "sh", text)]'),
+        ("pipe-flag-off", "words", '                pipe = op in ("|", "|&")', "                pipe = False"),
+        ("pipe-paren-group-off", "words",
+         '                if op == "(":\n                    groups.append(pipe or bool(groups and groups[-1]))',
+         '                if op == "(":\n                    groups.append(False)'),
+        ("pipe-brace-group-off", "words",
+         '            if t == "{":\n                groups.append(pipe or bool(groups and groups[-1]))',
+         '            if t == "{":\n                groups.append(False)'),
+        ("pipe-group-ignored", "words",
+         "            cur.pipe_in, pipe = pipe or bool(groups and groups[-1]), False",
+         "            cur.pipe_in, pipe = pipe, False"),
+        ("make-runner-off", "stdin", "    elif word in MAKES or word == \"crontab\":  # PR #58 review",
+         "    elif False:"),
+        ("make-eval-off", "stdin", "        for text in evals:  # make --eval='all: ; CMD'",
+         "        for text in ():"),
+        ("make-stdin-file-off", "stdin",
+         '    src = ("stdin" if any(f in STDIN_PATHS for f in files) else',
+         '    src = ("file" if any(f in STDIN_PATHS for f in files) else'),
+        ("make-glued-f-off", "stdin",
+         "        elif re.fullmatch(r\"-[a-eg-zA-Z]*f.*\", a) and not a.startswith(\"--\"):",
+         "        elif False:"),
+        ("crontab-stdin-off", "stdin", '        src = pos[0] if pos else "-"', '        src = pos[0] if pos else "x"'),
+        ("crontab-list-reads", "stdin", '        if any(a in ("-l", "-e", "-r", "-i") for a in rest):',
+         "        if False:"),
+        ("heredoc-stdin-runners-off", "stdin",
+         '              or word in STDIN_RUNNERS | MAKES | {"crontab"}):  # PR #58 review: and at',
+         "              or False):"),
+        ("risky-escapes-off", "stdin", '            "\\\\" in text and risky(ESCAPE.sub(',
+         '            False and risky(ESCAPE.sub('),
+        ("code-git-move-off", "refs", "        CALL_STATE.update(moved=True, refs=True, refs_hard=True)",
+         "        pass"),
+        ("code-git-fetch-takes-off", "refs",
+         '            CALL_STATE.setdefault("takes", f"a git {m.group(1)} in {interp} code")',
+         "            pass"),
+        ("code-git-move-comments-read", "refs",
+         "    for m in CODE_GIT_MOVE.finditer(code):  # PR #58 review: python3 -c \"...git reset...\"\n"
+         "        if in_comment(code, m.start(), interp):",
+         "    for m in CODE_GIT_MOVE.finditer(code):  # PR #58 review: python3 -c \"...git reset...\"\n"
+         "        if False:"),
+        ("alias-c-value-off", "refs", '                  and a.split("=", 1)[0].lower() == f"alias.{sub.lower()}"), None)',
+         "                  and False), None)"),
+        ("alias-c-case", "refs", '                  and a.split("=", 1)[0].lower() == f"alias.{sub.lower()}"), None)',
+         '                  and a.split("=", 1)[0] == f"alias.{sub}"), None)'),
+        ("alias-env-config-off", "refs",
+         "    if value is None and config and (runs or piped):  # PR #58 review: GIT_CONFIG_KEY_0=...",
+         "    if False:"),
+        ("alias-env-nosystem", "refs", '        n.startswith("GIT_CONFIG") and n != "GIT_CONFIG_NOSYSTEM")), None)',
+         '        n.startswith("GIT_CONFIG"))), None)'),
+        ("gate-own-timer", "deadline",
+         '            gate.guard(lambda: print(checks(), end="") or 0, "gh-guard", time_left)',
+         '            gate.guard(lambda: print(checks(), end="") or 0, "gh-guard")'),
+        ("gate-not-in-child", "deadline", "            child_checks(w, gated)",
+         "            child_checks(w)"),
+        ("gh-git-env-off", "dir",
+         '        other = next((k for k in GH_ENV if k.startswith("GIT_") and k in ghenv), None)',
+         "        other = None"),
+    ]:
+        add(mid, group, [(old, new)], tests=("test_guard.py", "test_owner_chat.py"))
+    return ms
+
+
+def apply(text: str, pairs) -> str:
+    for old, new in pairs:
+        n = text.count(old)
+        if n != 1:
+            raise SystemExit(f"anchor found {n} times: {old!r}")
+        text = text.replace(old, new)
+    return text
+
+
+def run_one(m: dict, stage: Path, out: Path) -> dict:
+    root = out / m["id"].replace("/", "_")
+    if root.exists():
+        raise SystemExit(f"{root} exists; use a new --out")
+    shutil.copytree(stage, root, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    guard = root / "factory" / "bin" / "gh-guard"
+    old = guard.read_text()
+    new = apply(old, m["pairs"]) if m["pairs"] else old
+    if m["pairs"] and new == old:
+        raise SystemExit(f"{m['id']}: no change")
+    compile(new, str(guard), "exec")
+    guard.write_text(new)
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    p = subprocess.run([sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider",
+                        *m["tests"]], cwd=root / "factory" / "tests", env=env,
+                       capture_output=True, text=True, timeout=1800)
+    tail = [ln for ln in p.stdout.splitlines() if ln.strip()][-3:]
+    failed = re.findall(r"^FAILED (\S+)", p.stdout, re.M)
+    status = {0: "survived", 1: "killed"}.get(p.returncode, f"error({p.returncode})")
+    return {"id": m["id"], "group": m["group"], "status": status,
+            "first_failure": failed[0] if failed else None, "tail": tail}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--jobs", type=int, default=6)
+    ap.add_argument("--only", default="")
+    ap.add_argument("--stage", default=str(HERE.parent.parent))
+    ap.add_argument("--baseline", action="store_true", help="also run the unchanged copy")
+    a = ap.parse_args()
+    stage, out = Path(a.stage).resolve(), Path(a.out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    ms = mutants()
+    ids = [m["id"] for m in ms]
+    assert len(ids) == len(set(ids)), "duplicate ids"
+    text = (stage / "factory" / "bin" / "gh-guard").read_text()
+    for m in ms:  # every anchor before any run
+        apply(text, m["pairs"])
+    if a.only:
+        want = set(a.only.split(","))
+        ms = [m for m in ms if m["id"] in want]
+    if a.baseline:
+        ms = [{"id": "baseline", "group": "none", "pairs": [],
+               "tests": ["test_owner_chat.py", "test_guard.py"]}] + ms
+    with cf.ThreadPoolExecutor(a.jobs) as ex:
+        res = list(ex.map(lambda m: run_one(m, stage, out), ms))
+    for r in res:
+        print(f"{r['status']:10} {r['group']:12} {r['id']:36} {r['first_failure'] or ''}")
+    base = [r for r in res if r["id"] == "baseline"]
+    res = [r for r in res if r["id"] != "baseline"]
+    surv = [r["id"] for r in res if r["status"] == "survived" and r["id"] not in EQUIVALENT]
+    equiv = [r["id"] for r in res if r["status"] == "survived" and r["id"] in EQUIVALENT]
+    wrong = [r["id"] for r in res if r["status"] == "killed" and r["id"] in EQUIVALENT]
+    errs = [r["id"] for r in res if r["status"].startswith("error")]
+    summary = {"mutants": len(res), "survived": surv, "equivalent": equiv,
+               "equivalent_but_killed": wrong, "errors": errs,
+               "baseline": base[0]["status"] if base else None, "results": res}
+    (out / "results.json").write_text(json.dumps(summary, indent=1))
+    print(f"mutants {len(res)}, survived {len(surv)} (+{len(equiv)} equivalent), "
+          f"errors {len(errs)}, baseline {summary['baseline']}")
+    return 1 if surv or wrong or errs or (base and base[0]["status"] != "survived") else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

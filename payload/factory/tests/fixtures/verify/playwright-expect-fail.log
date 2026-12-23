@@ -1,0 +1,94 @@
+[WebServer] (node:9793) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:9795) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:9796) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] ▲ Next.js 16.4.5 (Turbopack)
+[WebServer] - Local:         http://127.0.0.1:4311
+[WebServer] - Network:       http://127.0.0.1:4311
+[WebServer] ✓ Ready in 149ms
+[WebServer] [@sentry/nextjs] Importing `withSentryConfig` from `@sentry/nextjs` is deprecated and will stop working in v11. Import it from `@sentry/nextjs/config` instead:
+[WebServer]   import { withSentryConfig } from '@sentry/nextjs/config';
+[WebServer] ⚠ React 18 support is deprecated in Next.js 16 and will be removed in Next.js 17. Please upgrade to React 19. Learn more: https://nextjs.org/docs/messages/react-version
+[WebServer] ✓ Running next.config.js took 166ms
+[WebServer] - Experiments (use with caution):
+[WebServer]   · clientTraceMetadata
+[WebServer]   ✓ optimizeCss
+[WebServer]   · optimizePackageImports
+[WebServer] 
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+
+Running 2 tests using 1 worker
+
+(node:9800) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+[WebServer] (node:9807) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:9808) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer]  GET /visual-test/verify-ok 200 in 1848ms (next.js: 1707ms, proxy.ts: 5ms, application-code: 137ms)
+  ✘  1 e2e/verify/expect-fail.spec.ts:3:1 › expect-fail: wrong text on a page that renders (12.1s)
+(node:9989) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+[WebServer]  GET /visual-test/verify-ok 200 in 85ms (next.js: 57ms, proxy.ts: 9ms, application-code: 19ms)
+  ✘  2 e2e/verify/expect-fail.spec.ts:3:1 › expect-fail: wrong text on a page that renders (10.3s)
+
+
+  1) e2e/verify/expect-fail.spec.ts:3:1 › expect-fail: wrong text on a page that renders ───────────
+
+    Error: expect(locator).toHaveText(expected) failed
+
+    Locator:  getByTestId('verify-ok-label')
+    Expected: "value-only-the-head-shows"
+    Received: "mocked-ok"
+    Timeout:  10000ms
+
+    Call log:
+      - Expect "toHaveText" getByTestId('verify-ok-label') with timeout 10000ms
+      - waiting for getByTestId('verify-ok-label')
+        24 × locator resolved to <p data-testid="verify-ok-label">mocked-ok</p>
+           - unexpected value "mocked-ok"
+
+
+       6 |   await page.goto('/visual-test/verify-ok');
+       7 |   await shot(page, 'expect-fail');
+    >  8 |   await expect(page.getByTestId('verify-ok-label')).toHaveText('value-only-the-head-shows');
+         |                                                     ^
+       9 | });
+      10 |
+        at <WT>/frontend/e2e/verify/expect-fail.spec.ts:8:53
+
+    Error Context: ../../runs/02-expect-fail/pw/expect-fail-expect-fail-wrong-text-on-a-page-that-renders/error-context.md
+
+  2) e2e/verify/expect-fail.spec.ts:3:1 › expect-fail: wrong text on a page that renders ───────────
+
+    Error: expect(locator).toHaveText(expected) failed
+
+    Locator:  getByTestId('verify-ok-label')
+    Expected: "value-only-the-head-shows"
+    Received: "mocked-ok"
+    Timeout:  10000ms
+
+    Call log:
+      - Expect "toHaveText" getByTestId('verify-ok-label') with timeout 10000ms
+      - waiting for getByTestId('verify-ok-label')
+        24 × locator resolved to <p data-testid="verify-ok-label">mocked-ok</p>
+           - unexpected value "mocked-ok"
+
+
+       6 |   await page.goto('/visual-test/verify-ok');
+       7 |   await shot(page, 'expect-fail');
+    >  8 |   await expect(page.getByTestId('verify-ok-label')).toHaveText('value-only-the-head-shows');
+         |                                                     ^
+       9 | });
+      10 |
+        at <WT>/frontend/e2e/verify/expect-fail.spec.ts:8:53
+
+    Error Context: ../../runs/02-expect-fail/pw/expect-fail-expect-fail-wrong-text-on-a-page-that-renders-repeat1/error-context.md
+
+  2 failed
+    e2e/verify/expect-fail.spec.ts:3:1 › expect-fail: wrong text on a page that renders ────────────
+    e2e/verify/expect-fail.spec.ts:3:1 › expect-fail: wrong text on a page that renders ────────────

@@ -1,0 +1,459 @@
+{
+  "config": {
+    "argv": [
+      "/opt/homebrew/Cellar/node@24/24.22.3_1/bin/node",
+      "<WT>/node_modules/.bin/playwright",
+      "test",
+      "--config=playwright.verify.config.ts",
+      "--repeat-each=2"
+    ],
+    "configFile": "<WT>/frontend/playwright.verify.config.ts",
+    "rootDir": "<WT>/frontend/e2e/verify",
+    "failOnFlakyTests": false,
+    "forbidOnly": false,
+    "fullyParallel": false,
+    "globalSetup": null,
+    "globalTeardown": null,
+    "globalTimeout": 0,
+    "grep": {},
+    "grepInvert": null,
+    "maxFailures": 0,
+    "metadata": {
+      "actualWorkers": 1
+    },
+    "preserveOutput": "always",
+    "projects": [
+      {
+        "outputDir": "<OUT>/pw",
+        "repeatEach": 2,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "",
+        "name": "",
+        "testDir": "<WT>/frontend/e2e/verify",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 60000
+      }
+    ],
+    "filteredProjects": [
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "<OUT>/pw",
+        "repeatEach": 2,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "name": "",
+        "testDir": "<WT>/frontend/e2e/verify",
+        "snapshotDir": "<WT>/frontend/e2e/verify",
+        "testIgnore": [],
+        "testMatch": "**/*.@(spec|test).?(c|m)[jt]s?(x)",
+        "timeout": 60000,
+        "use": {
+          "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.8127.18 Safari/537.36",
+          "viewport": {
+            "width": 1280,
+            "height": 800
+          },
+          "screen": {
+            "width": 1920,
+            "height": 1080
+          },
+          "deviceScaleFactor": 1,
+          "isMobile": false,
+          "hasTouch": false,
+          "defaultBrowserType": "chromium",
+          "baseURL": "http://127.0.0.1:4317",
+          "colorScheme": "light",
+          "trace": "off",
+          "video": "off"
+        },
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "__projectId": ""
+      }
+    ],
+    "quiet": false,
+    "reporter": [
+      [
+        "list",
+        null
+      ],
+      [
+        "json",
+        {
+          "outputFile": "<OUT>/report.json"
+        }
+      ]
+    ],
+    "reportSlowTests": {
+      "max": 5,
+      "threshold": 300000
+    },
+    "shard": null,
+    "tags": [],
+    "updateSnapshots": "default",
+    "updateSourceMethod": "patch",
+    "version": "1.65.0",
+    "workers": 1,
+    "webServer": {
+      "command": "env NEXT_TELEMETRY_DISABLED=1 NEXT_PUBLIC_VISUAL_TEST_FIXTURES=1 BACKEND_URL=http://127.0.0.1:9 NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:4317/api/v1 NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:9 NEXT_PUBLIC_SUPABASE_ANON_KEY=visual-test-anon-key corepack pnpm@10.18.2 exec next dev --hostname 127.0.0.1 --port 4317",
+      "url": "http://127.0.0.1:4317/verify-ready.txt",
+      "reuseExistingServer": false,
+      "timeout": 150000,
+      "stdout": "pipe",
+      "stderr": "pipe"
+    }
+  },
+  "suites": [
+    {
+      "title": "dialog-probe2.spec.ts",
+      "file": "dialog-probe2.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "probe2 /visual-test/verify-ok mock=true",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 4086,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "PROBE2 {\"path\":\"/visual-test/verify-ok\",\"mock\":true,\"status\":200,\"roleDialog\":0,\"roleDialogFiltered\":0,\"dialogAttr\":0,\"dialogAttrVisible\":false,\"labels\":[],\"issuesCount\":[],\"issuesPill\":[]}\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-11-25T06:08:49.859Z",
+                  "annotations": [],
+                  "attachments": []
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 1,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 3233,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "PROBE2 {\"path\":\"/visual-test/verify-ok\",\"mock\":true,\"status\":500,\"roleDialog\":1,\"roleDialogFiltered\":1,\"dialogAttr\":1,\"dialogAttrVisible\":true,\"labels\":[\"Build Error\"],\"issuesCount\":[\"1\"],\"issuesPill\":[\"01 Issue\"]}\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-11-25T06:09:08.076Z",
+                  "annotations": [],
+                  "attachments": []
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "34e4e9551f2abe5a38e5-091adb56359b6cd3b4f3",
+          "file": "dialog-probe2.spec.ts",
+          "line": 11,
+          "column": 3
+        },
+        {
+          "title": "probe2 /visual-test/verify-ok mock=false",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 3230,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "PROBE2 {\"path\":\"/visual-test/verify-ok\",\"mock\":false,\"status\":200,\"roleDialog\":0,\"roleDialogFiltered\":0,\"dialogAttr\":0,\"dialogAttrVisible\":false,\"labels\":[],\"issuesCount\":[],\"issuesPill\":[]}\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-11-25T06:08:54.166Z",
+                  "annotations": [],
+                  "attachments": []
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 1,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 3173,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "PROBE2 {\"path\":\"/visual-test/verify-ok\",\"mock\":false,\"status\":500,\"roleDialog\":1,\"roleDialogFiltered\":1,\"dialogAttr\":1,\"dialogAttrVisible\":true,\"labels\":[\"Build Error\"],\"issuesCount\":[\"1\"],\"issuesPill\":[\"01 Issue\"]}\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-11-25T06:09:11.406Z",
+                  "annotations": [],
+                  "attachments": []
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "34e4e9551f2abe5a38e5-82b13475edd04235bb4b",
+          "file": "dialog-probe2.spec.ts",
+          "line": 11,
+          "column": 3
+        },
+        {
+          "title": "probe2 /visual-test/verify-pageerror mock=false",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 3235,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "PROBE2 {\"path\":\"/visual-test/verify-pageerror\",\"mock\":false,\"status\":200,\"roleDialog\":0,\"roleDialogFiltered\":0,\"dialogAttr\":1,\"dialogAttrVisible\":false,\"labels\":[\"Runtime Error\"],\"issuesCount\":[\"1\"],\"issuesPill\":[\"01 Issue\"]}\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-11-25T06:08:57.402Z",
+                  "annotations": [],
+                  "attachments": []
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 1,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 3203,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "PROBE2 {\"path\":\"/visual-test/verify-pageerror\",\"mock\":false,\"status\":500,\"roleDialog\":1,\"roleDialogFiltered\":1,\"dialogAttr\":1,\"dialogAttrVisible\":true,\"labels\":[\"Build Error\"],\"issuesCount\":[\"1\"],\"issuesPill\":[\"01 Issue\"]}\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-11-25T06:09:14.583Z",
+                  "annotations": [],
+                  "attachments": []
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "34e4e9551f2abe5a38e5-c5a30d3c76f441528f93",
+          "file": "dialog-probe2.spec.ts",
+          "line": 11,
+          "column": 3
+        },
+        {
+          "title": "probe2 /visual-test/verify-throw500 mock=false",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 3811,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "PROBE2 {\"path\":\"/visual-test/verify-throw500\",\"mock\":false,\"status\":500,\"roleDialog\":1,\"roleDialogFiltered\":0,\"dialogAttr\":1,\"dialogAttrVisible\":true,\"labels\":[\"Console Error\"],\"issuesCount\":[\"2\"],\"issuesPill\":[\"12 Issues\"]}\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-11-25T06:09:00.641Z",
+                  "annotations": [],
+                  "attachments": []
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 1,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 3188,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "PROBE2 {\"path\":\"/visual-test/verify-throw500\",\"mock\":false,\"status\":500,\"roleDialog\":1,\"roleDialogFiltered\":1,\"dialogAttr\":1,\"dialogAttrVisible\":true,\"labels\":[\"Build Error\"],\"issuesCount\":[\"1\"],\"issuesPill\":[\"01 Issue\"]}\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-11-25T06:09:17.790Z",
+                  "annotations": [],
+                  "attachments": []
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "34e4e9551f2abe5a38e5-0b5727cdcedd55d3457a",
+          "file": "dialog-probe2.spec.ts",
+          "line": 11,
+          "column": 3
+        },
+        {
+          "title": "probe2 /visual-test/verify-broken mock=false",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 3420,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "PROBE2 {\"path\":\"/visual-test/verify-broken\",\"mock\":false,\"status\":500,\"roleDialog\":1,\"roleDialogFiltered\":1,\"dialogAttr\":1,\"dialogAttrVisible\":true,\"labels\":[\"Build Error\"],\"issuesCount\":[\"1\"],\"issuesPill\":[\"01 Issue\"]}\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-11-25T06:09:04.456Z",
+                  "annotations": [],
+                  "attachments": []
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 1,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 3195,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "PROBE2 {\"path\":\"/visual-test/verify-broken\",\"mock\":false,\"status\":500,\"roleDialog\":1,\"roleDialogFiltered\":1,\"dialogAttr\":1,\"dialogAttrVisible\":true,\"labels\":[\"Build Error\"],\"issuesCount\":[\"1\"],\"issuesPill\":[\"01 Issue\"]}\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-11-25T06:09:20.985Z",
+                  "annotations": [],
+                  "attachments": []
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "34e4e9551f2abe5a38e5-1a9ea405be8382cd9ba5",
+          "file": "dialog-probe2.spec.ts",
+          "line": 11,
+          "column": 3
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-11-25T06:08:48.147Z",
+    "duration": 36090.864,
+    "expected": 10,
+    "skipped": 0,
+    "unexpected": 0,
+    "flaky": 0
+  }
+}

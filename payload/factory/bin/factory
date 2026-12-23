@@ -1,0 +1,1830 @@
+#!/usr/bin/python3 -IS
+"""SWE factory helper: the deterministic parts of the pipeline.
+
+The swe-factory skill owns the flow: ~/.claude/skills/swe-factory/SKILL.md
+routes to job.md (one job) and loop.md (the autonomous pass), with
+reference.md beside them. It calls this script for everything that must not
+depend on model judgment: job ids, worktrees, ports, job leases, lens
+selection, verdict parsing, the commit and push gates, every write to a
+factory PR, and the cleanup of finished jobs.
+
+Exit code 3 always means: another live session holds this job's lease.
+
+Commands:
+  session                         print this caller's lease identity (no job or network access)
+  init <request...> [--slug S] [--linear GOO-n] [--parallel]
+  profile <job> | --repo NAME | --list
+                                  print the job's (or NAME's, or every) repo
+                                  profile as JSON, `autonomous` filled in (true
+                                  when absent): the skills read gh_repo, base,
+                                  path, linear (team, project, project_id),
+                                  autonomous and sync_host from it
+  --repo NAME <command> ...       run a command that names no job (claimable,
+                                  ci-stale, evidence, ci-refresh, gc, stats...)
+                                  against profile NAME; with a job command it
+                                  must match the job's own repo
+                                  create job, worktree, port; refuses while another
+                                  job is unfinished unless --parallel. Exit 4 with
+                                  everything kept when Linear cannot confirm a
+                                  failed init's job is absent or abandoned.
+  init <request...> --repo NAME   the same for repo profile NAME
+                                  (factory/repos/NAME.json), stored as the job's
+                                  `repo`; without it NOUS (also for jobs that
+                                  have no `repo`)
+  init <request...> --autonomous  the autonomous loop's init: exit 1 for a
+                                  manual-only profile (`autonomous: false`) or
+                                  an issue in its Linear project
+  show <job>                      print job.json, plus `here` (home is this Mac)
+                                  and `pr_review_doc_matches` (the Linear
+                                  pr-review document is for the CHANGES head)
+  list                            all jobs with phase and lease
+  list --json                     the same jobs as one JSON object, a stable
+                                  shape for other tools (the factory UI):
+                                  {"offline": null, "jobs": [{"id", "phase",
+                                  "round", "pr", "home", "linear", "lease",
+                                  "owner_status"}]} in
+                                  `list`'s order. round and pr: an integer or
+                                  null; home: a host name or null; linear: the
+                                  Linear issue id or null; lease: free, mine,
+                                  stale, remote or other (lease_state), null for
+                                  a job that is not active. owner_status: decision,
+                                  terminal, captured, processing, checking, held,
+                                  dependency or null. Linear unreachable:
+                                  exit 4 as in the text form, `offline` says why,
+                                  the jobs are this Mac's cache, every lease null.
+                                  Keys may be added; none changes meaning
+  waiting [--answers|--summary]   one line per job waiting on a human (escalated,
+                                  or a [needs decision] PR), with its question
+                                  or next action. Delivery and cleanup appear
+                                  separately under FACTORY PROCESSING.
+                                  --answers lists local jobs to collect in an
+                                  attended session, oldest first (JSON).
+                                  --summary shows counts without question text.
+  waiting --since TOKEN           use - to get a digest token. Pass it back
+                                  to shorten an unchanged, live report.
+  active                          the unfinished job to drive, as JSON
+                                  (exit 0 drive it, 1 none, 3 held by another session)
+                                  (parallel mode on: 3 also when this Mac runs its
+                                  full number of jobs, and the JSON adds `running`
+                                  and `deferred`). A job of a manual-only profile
+                                  is never handed out (exit 1 lists it under
+                                  `manual`), nor woken by `slot`
+  active --slot K                 K of 2 or more: this session's own job (lease
+                                  mine) first, in every mode; else {"idle":
+                                  ...}, exit 1 (mode on: a queued job that
+                                  passes admission, up to the slots). K 1 is
+                                  `active`
+  slot [--slot K]                 may this session wake, start or resume a job
+                                  now? Parallel advice: no lease, no lock. Mode
+                                  off: this Mac's caches only, no Linear call,
+                                  no log row. Exit 0 go, 1 no-go. --with-pending
+                                  includes chat-pending rows on go without a
+                                  wake in mode on only.
+  claim <job> | release <job>     take or drop the job's lease explicitly
+                                  (parallel mode on: claim admits a free or stale lease;
+                                  exit 3 `no room to drive <job> now: <reason>`)
+  handoff <job>                   pass this session's lease to the next F claim
+                                  on this Mac (the job's own session): the job
+                                  stays held, and keeps its slot, for 15 min
+  who <job>                       who holds the job's lease (session, host, last
+                                  beat, lapse) and whether this caller may drive it
+  wake <job>                      send a waiting job (blocked, waits_on) back to
+                                  the spec with this session's lease: exit 0,
+                                  1 not waiting, 3 no room, 4 (mode on) a holder
+                                  still blocks it (prints blocked_by and the
+                                  unblock action), 5 fetch or lock. Exit 0 has
+                                  respec: false when the spec still holds
+  decisions <job>                 spec.md "Decisions needed" (exit 0 none, 1 some,
+                                  2 section missing or empty). With the verify
+                                  mode on it also reads "Verification" (gate:
+                                  exit 2 when malformed; shadow: printed as
+                                  verify_problems) and pins the plan on exit 0
+                                  Exit 0 with `provisional`: only PROVISIONAL_RULES
+                                  fire and each item names a recommended option
+                                  (built now, asked on a [needs decision] PR)
+  files <job>                     check spec.md's `## Files` section (parallel
+                                  mode shadow or on): the paths, the implied
+                                  files, their classes and problems; mode on:
+                                  exit 2 on a problem, else the claim (exit 0)
+                                  or the park as waiting (exit 1); outside the
+                                  spec stage {"claim": "kept"} or exit 2; exit
+                                  3 without this session's lease. Mode shadow: also
+                                  writes the claim (files.claimed_at) and logs
+                                  the relations; exit 3 when another session
+                                  holds the lease. Mode off: {"mode":
+                                  "off"}, exit 0, nothing read
+  lenses <job>                    reviewers to run for the current diff, and the
+                                  verify plan (verify is listed when needed)
+  verify-mode [off | shadow | gate [--since YYYY-MM-DD]]
+                                  print this Mac's verify mode; with an argument
+                                  the owner sets it from their own terminal (gate
+                                  records today, or --since, as the gate date)
+  parallel [off | shadow | on [--slots N]]
+                                  print this Mac's parallel mode (mode, slots,
+                                  since, host, version); with an argument the
+                                  owner sets it from their own terminal (on: N
+                                  is 0 to 4, default 2, and today is stored as
+                                  the date unless the mode is on already).
+                                  Makes no Linear call. Modes shadow and on:
+                                  commit also records the real file set
+                                  (files.actual, drift), best effort, and
+                                  stats adds the `parallel` block; doctor
+                                  prints the `parallel` key (mode,
+                                  PAR_VERSION, free disk, waiting jobs,
+                                  unmerged migration holders) in every mode
+  lease-store [off | on | reset]  print whether this Mac keeps leases and claims
+                                  in the lease store (a git ref on each repo's
+                                  origin, compare-and-swap writes; GOO-883); with
+                                  an argument the owner turns it on (after one
+                                  probe write per repo; exit 5 when it fails)
+                                  or off, or resets a malformed store to an
+                                  empty one. Off by default
+  verify-env <job> <round> [--remove]
+                                  decide and make the verify env of a round
+                                  (JSON: run agent|confirm|collect|none|skip;
+                                  exit 2 when the pinned plan changed);
+                                  --remove tears an env down
+  verify-env <job> backtest --proof <pytest|vitest|playwright> [--head SHA]
+                [--base SHA] [--spec FILE] [--expect PASS|CHANGES]
+                                  an agent env on a parked or merged job, by
+                                  hand (8.1): no lease, no Linear; head, base
+                                  and spec default to this Mac's job state
+  verify-prep <job> <round>       background: venvs, tiktoken cache, installs
+                                  for the env (exit 1: the reason is recorded)
+  verify-run <token>              the verifier agent's only way to run its
+                                  reproduction: one phase (red on the base,
+                                  then green on the head); writes last-run.json
+  verify-confirm <job> <round>    the deciding runs in fresh worktrees: base,
+                                  head, base, head; the committed tests; on a
+                                  flip, the fix-only tree and up to 3 mutants
+  verify-collect <job> <round> [--tokens N] [--agent-secs N]
+                                  the verdict, the review file, the state entry.
+                                  Exit 2 with first stdout line `RETRY`: run a
+                                  second attempt (usage errors go to stderr).
+                                  With `backtest`: one row appended to
+                                  verify-backtest.jsonl, no shared state
+  head <job>                      current branch head SHA
+  diffbase <job>                  fetch the base, record and print the merge-base
+                                  SHA. Retry exit 5 on a failed fetch.
+  diffbase <job> --with-head      same fetch, print base_sha and head as JSON
+  diffbase <job> --review         also include the lenses output in that JSON.
+                                  With either flag, retry exit 5 if refs moved.
+  codex-writer <job> <role>       independent code, security, ui, ux or approve writer
+  xreview <job> <round|canary>    run the cross-model review lens (Codex CLI)
+                                  Codex builds use the Claude CLI for this lens.
+  verdicts <job> <round>          gate a review round
+  cap <job> <round>               at the round cap with CHANGES: extend (one more
+                                  round, once, when findings fell), dissent (only
+                                  xmodel CHANGES), adjudicate (authorized
+                                  code review rework), auto-repair (one more
+                                  round, once, when code findings name one
+                                  defect with a fix), or exit 1 escalate
+                                  (no extension when not converging: every finding
+                                  is in a file no earlier round named)
+  cap <job> <round> --repair      use one authorized round for a confirmed review
+                                  DEFECT; exit 1 if ineligible
+  authorize-rework <job> <rounds> grant up to four such repair rounds for this
+                                  job's current spec, once, from the owner's terminal
+  findings <job> <round>          the round's CHANGES findings as one list,
+                                  deduplicated across lenses, each marked new or
+                                  with the round that first named its file
+  growth <job>                    JSON: added lines at the round-1 head and now,
+                                  their ratio, the run of xmodel-only CHANGES
+                                  rounds, and rebuild (true: rebuild narrow
+                                  from base instead of another rework round)
+  commit <job> [-m MSG]           commit the builder's changes (MSG defaults to
+                                  build.md line 2 COMMIT:)
+  preflight <job>                 pre-push privacy + conflict gate
+  push <job>                      preflight, then push the job branch
+  pr-create <job> --title T       open the draft PR with pr-body.md
+  pr-create <job> --confirm-absent
+                                  owner-only: clear an unresolved draft attempt after checking GitHub
+  pr-edit <job> [--title T]       replace the PR body with pr-body.md
+                                  (pr-create and pr-edit set the title's
+                                  `[needs decision] ` prefix from decision.md:
+                                  ESCALATE adds it, APPROVE drops it)
+  pr-comment <job|PR> <file>      comment on a PR through the privacy scan
+  escalate <job> <KIND>           park an active or pr-open job as escalated;
+                                  decision.md must start ESCALATE / KIND:
+                                  POLICY|DEFECT|SENSITIVE. It first puts the
+                                  label factory-escalated on the job's issue
+                                  and moves it to Todo (exit 4, job unchanged,
+                                  when Linear does not confirm both). Once
+                                  parked, POLICY and DEFECT get a question
+                                  thread (retry answers <job> --ask on a
+                                  failed post). On an already escalated
+                                  job of that KIND it only puts the
+                                  label and Todo back
+  reopen <job>                    resume an escalation with its recorded
+                                  answer and clear factory-escalated after
+                                  the job moves
+  reopen <job> --to spec|build|review|approve [--note FILE]
+                                  send a parked job back into the pipeline
+                                  (review: re-review commits pushed to its PR
+                                  outside the factory)
+                                  (parallel mode on: --to build, review or
+                                  approve needs a current claim; a waiting job
+                                  only F wake sends back)
+                                  (GOO-827: an escalated job refuses, naming
+                                  F resolve, a reopen other than --to approve
+                                  while the owner's waiver of a CHANGES on its
+                                  head stands (pr_review or a lens), and a
+                                  reopen --to approve while a CHANGES on
+                                  its head stands that nothing waives)
+  resolve <job> --to approve --waive WHAT[,WHAT...] [--note FILE]
+                                  the owner ships an escalated job's head as
+                                  it is, from their own terminal, behind one
+                                  authentication: (1) waive each WHAT on the
+                                  head (pr_review, screenshots, verify_ok, or
+                                  a lens of the round), (2) post the `Owner:`
+                                  answer on the Linear issue (FILE's text in
+                                  it; a SENSITIVE job needs it), (3) answers,
+                                  (4) reopen --to approve, (5) take
+                                  factory-escalated off, in that order. Every
+                                  check runs first; a failed step stops with
+                                  what was done, and the same command finishes
+                                  it. Sessions are refused (exit 1)
+  set <job> key=value...          update job fields. A session sets only phase,
+                                  round (up, to max_rounds), lenses:<N> (code and
+                                  security, plus ui,ux for rendered frontend,
+                                  plus verify when the gate needs it),
+                                  rebuild=yes with phase=abandoned for a narrow
+                                  rebuild (`claimable` then lists its issue free),
+                                  pr (once), screenshots=<count>,
+                                  verify_shots=<count>, hold (a session
+                                  clears only its own) and model_<role>; every
+                                  other key and every `waived` value is the
+                                  owner's, from their own terminal (the owner
+                                  may also clear pr_review_changes=null; the
+                                  owner's verify_ok=waived, verify_reproducible=no,
+                                  verify_review=real|false-alarm|unclear)
+                                  (GOO-827: the owner's lens waiver
+                                  waive:<lens>=<head>, the head's first 7 or
+                                  more hex: a CHANGES of that lens in the
+                                  job's round on that head then counts for
+                                  push and evidence; waive:<lens>=null clears
+                                  it. lenses:<N> refuses, exit 2, to drop a
+                                  lens that wrote its verdict for round N)
+                                  (the owner's phase=abandoned also closes an
+                                  active job homed on another Mac: that Mac
+                                  off, its lease lapsed or free, a live lease
+                                  exits 3; only Linear changes, home stays)
+                                  (parallel mode on: phase build, review, approve
+                                  or pushed needs a current claim; no session
+                                  moves a waiting job's phase)
+  sheets <job>                    before/after screenshot sheets for the human
+  sheets <job> --verify           the verifier's base/head pairs, from
+                                  verify/screenshots/ (exit 1: none)
+  put-upload <file> <json|file>   PUT a file to a signed upload URL (Linear)
+  canary <job> [--force]          seed a known bug in a throwaway copy of the
+                                  branch, for a hidden test of the reviewers
+  canary-score <job>              score whether the canary reviews caught it
+  stats                           review verdicts and canary catches per lens,
+                                  and the verifier's counts (gate, shadow,
+                                  backtests)
+  gc [--apply]                    sync PR states; remove venvs and worktrees of
+                                  finished jobs, and the verifier's leftovers,
+                                  and lease store entries no job needs
+                                  (dry run without --apply)
+  shortlist [--with-claims | --with-dependencies [--compact]]
+                                  up to four ranked windows of Linear issue ids.
+                                  With --read-only, --with-claims also checks
+                                  ownership per repo and lists ids to review.
+                                  --with-dependencies includes those checks
+                                  and fresh issue text and blockers for review.
+                                  --compact previews likely bundles. Read the
+                                  full issue before any action.
+                                  No form takes a lease or starts work.
+  shortlist --expand KEY ...      --read-only. Fetch a window of complete
+                                  requests by previewKey. Stop on drift.
+  claimable GOO-n [GOO-m ...]     which issues are free to start or to resume
+                                  (escalated jobs homed on the other Mac or on
+                                  hold are listed under elsewhere / held.
+                                  Check replies even with factory-escalated
+                                  present. Always collect before reopening). The
+                                  autonomous loop's check: an issue with a job
+                                  of a manual-only profile, or in its Linear
+                                  project, is taken; under --repo of such a
+                                  profile every issue is taken. On NOUS,
+                                  ci_audits may flag free CI measurements for
+                                  the loop to check against the full issue.
+                                  unchecked ids need a GitHub retry. On Codex,
+                                  needs_claude maps unclaimed ids to null and
+                                  possible resumes to their job ids
+  budget                          may a new job start, given the account's
+                                  Claude usage limits? FACTORY_BUDGET_LIMITS
+                                  (e.g. "five_hour=90,seven_day=97") is an
+                                  owner pacing knob for one session: it moves
+                                  those windows' limits (1..100) for that
+                                  session only; the factory loops and skills
+                                  never set it. A bad value keeps every default
+                                  and says why in `limits_error`
+  constants                       the helper constants other tools read instead
+                                  of copying them (the factory UI), as one JSON
+                                  object: budget_limits (budget's default
+                                  limits, per window), usage_max_age_s and
+                                  usage_trust_s (budget's reading ages),
+                                  job_ports and verify_ports ([lo, hi]) and
+                                  verify_deny_ports (local services no test may
+                                  reach). Reads no job, file or network. Keys
+                                  may be added; none changes meaning
+  evidence <pr-number>            may the merge loop count factory reviews as
+                                  review evidence? (`--repo NAME evidence` for
+                                  another profile's PR.) ci-stale mode shadow:
+                                  also logs whether the PR's CI saw today's
+                                  develop. Mode on: `EVIDENCE: NONE stale CI`,
+                                  `CI running` or `CI freshness unknown` (exit 1)
+                                  hold the merge
+  ready <pr-number> [--repo NAME]
+                                  mark a factory PR ready for review, and
+  merge <pr-number> [--repo NAME]
+                                  squash-merge it: the only way (gh-guard
+                                  denies raw `gh pr ready` / `gh pr merge` of
+                                  factory PRs). Both run `evidence` on the PR's
+                                  current head and refuse unless it is OK and
+                                  the PR is the job's own; merge passes
+                                  --match-head-commit <that head> and refuses a
+                                  draft (ready first); ready leaves a PR that is
+                                  not a draft as it is. --repo NAME (or a
+                                  leading `--repo NAME`) for another profile's
+                                  PR. Exit 0 merged / ready (or nothing to do),
+                                  1 refused (`EVIDENCE: NONE ...`, or
+                                  `MERGE|READY: REFUSED <why>`: a moved head, a
+                                  closed PR or a draft, GitHub's refusal), 2
+                                  usage or gh failed, 4 Linear unreachable, 5
+                                  GitHub did not answer (read the PR's state
+                                  before running it again); `next` says what
+                                  to do
+  ci-report <pr-number> [--record-timing]  report revision-bound CircleCI evidence for the PR
+                                  (a profile with a CircleCI Checks App);
+                                  --record-timing also logs the timing locally
+  ci-stale [off | shadow | on]    print this Mac's ci-stale mode; with an
+                                  argument the owner sets it from their own
+                                  terminal
+  ci-refresh <pr-number>          ci-stale mode on: close and reopen a factory
+                                  PR so its CI tests today's develop (once per
+                                  develop tip, one PR at a time, 3 per head);
+                                  exit 2: run it again now
+  checks <pr-number> [--repo NAME] [--json]
+                                  the PR's checks: CHECKS: GREEN, PENDING,
+                                  FAILED or NONE (none reported yet), the
+                                  counts and the failing and pending names. A
+                                  run is judged by .status (a cancelled or
+                                  stale one reads pending), a status context
+                                  by .state; a factory PR skips the checks of
+                                  the run F ci-refresh cancelled. Exit 0
+                                  green, 1 otherwise; `next` says what to do
+  review-target ISSUE [factory-pr]  resolve the implementing PR before syncing Linear
+  review-context PR HEAD BASE     check the revision, retry time and advisory CI results
+  review-blocked PR HEAD BASE hook|dependency|runner
+                                  defer a failed review locally, without recording a verdict
+  pr-review <job>                 record the review loop's Claude Code review of
+                                  the job's PR (gate for evidence; exit 1 on a
+                                  head the owner waived; a PASS counts only from
+                                  the factory-pr-reviewer agent's file, GOO-906)
+  pr-review --outside <pr-number> < review.md
+                                  archive an advisory review of a non-Factory PR
+                                  locally, without granting merge approval
+  external <job> <file> [--source NAME]
+                                  keep an outside review (independent agent,
+                                  /code-review, Codex rescue) in the job folder's
+                                  external/, not a scratchpad
+  answers <job>                   collect replies in the current Linear thread,
+                                  verified Claude Code and Codex forms and older
+                                  `Owner:` comments on Linear or by the GitHub
+                                  repository OWNER, given after the
+                                  question into answers.md (exit 0 some, 1 none,
+                                  4 Linear/GitHub failing, 5 question or job
+                                  changed). Verified dialog answers on the
+                                  job's Mac stay local. Check
+                                  deferred before using the file. Chat details
+                                  (new, accepted, rejected with reasons). Without a recorded ask
+                                  it counts from the PR's (else the job's)
+                                  creation: `"asked_from": "fallback"`.
+                                  `asked_at` is printed in UTC (`...Z`)
+  answers <job> --ask             post the current question once on Linear
+  answers <job> --defer           wait for a newer decision or owner waiver
+  answers <job> --cleanup         retry pending label removal and confirmation
+  chat-pending                    uncollected chat records or pending cleanup.
+                                  Run answers <job> for each row, adding
+                                  --cleanup only when cleanup is true.
+                                  Read-only. Exit 1 none, 4 Linear failing.
+  chat-ready                      check this Claude session's owner-chat hook
+                                  and print the collection start timestamp
+  answers <job> --asked-since TIME
+                                  require a verified dialog answer from this
+                                  session after TIME from chat-ready. Exit 4
+                                  if the current answer has not been recorded
+  ask-marker <job>                the marker every AskUserQuestion about the
+                                  job's question carries: `[owner-answer <job>
+                                  q=<hash>]`, the hash of decision.md's `## For
+                                  the human` (fix round 4: `answers` rejects an
+                                  ask answer whose hash is not the current
+                                  question's). Exit 2: no question here. Writes
+                                  nothing. Add --question for the ready-to-ask
+                                  text with a short issue marker when unique.
+  adopt <job>                     the owner moves an active job to this Mac
+                                  (pushed branch only; owner terminal only)
+  migrate [--dry-run] [--skip-done]
+                                  copy pre-Linear job.json files into Linear
+  --read-only <cmd> ...           run a read command without writing anything (no
+                                  job.json cache, factory-targets.json, Linear,
+                                  git ref, lock, log or temp file): list, show,
+                                  stats, verdicts, doctor, budget, evidence,
+                                  ci-report, gc without --apply, shortlist, claimable (git
+                                  ls-remote in place of a fetch), chat-pending, chat-ready,
+                                  ask-marker, profile, findings, growth, who,
+                                  waiting, session, host, constants, checks, review-target,
+                                  review-context. Any other
+                                  command exits 2 `read-only: <cmd> changes
+                                  state`; a write attempt is an internal
+                                  error, exit 2
+  doctor                          host name, Linear key present, Linear reachable;
+                                  the verify mode, its tools and leftovers;
+                                  `helper_files`: the self-check below
+  host                            this Mac's name as the helper uses it (homes,
+                                  leases; `mini` on the Mac mini):
+                                  ~/.config/nous-factory/host, else the
+                                  hostname; FACTORY_HOST overrides
+  publish <job>                   mirror spec, build notes, reviews and decisions
+                                  into Linear documents on the issue (save does
+                                  this too, on the job's home Mac)
+
+Shared job state lives in Linear: one attachment per job on its issue, url
+https://github.com/<repo>/tree/factory/<job>, JSON in its metadata (see
+~/.claude/factory/LINEAR-STATE-DESIGN.md). jobs/<job>/ holds this Mac's files:
+job.json (worktree, port, cache of the last read), spec, reviews, decision.
+Exit 4: Linear unreachable or failing; stop and retry later (show and list
+print this Mac's cache). Exit 5: a concurrent write, or GitHub unreachable
+(git ls-remote/fetch, gh pr list in pr-create); run again later. Exit 6: an
+internal error (a helper bug, traceback on stderr); stop and report it, never
+retry it or read it as a refusal.
+
+The helper runs on /usr/bin/python3 -IS (its first line): no PYTHONPATH, no
+user or system site-packages, so no sitecustomize or .pth file runs in it.
+Installed (run from ~/.claude/factory/bin), it first checks its own files,
+this file and its parts, against the sha256 factory-sync recorded for each in
+~/.claude/factory/.plugin-sync.json. On a mismatch or with no record, no
+part runs, even with --read-only. Help prints this text and doctor reports
+only helper_files. Other commands exit 1 and name the files and the fix.
+The next successful session sync restores the files. While
+factory-sync holds its lock (~/.claude/factory/.plugin-sync.lock: it writes
+the files first and the record last), a mismatch waits for it a few seconds
+and is checked again; a sync still writing then is exit 5 (GOO-911, stage 1).
+"""
+from __future__ import annotations
+
+import datetime as dt
+import difflib
+import errno
+import fcntl
+import hashlib
+import hmac
+import json
+import mimetypes
+import math
+import os
+import re
+import signal
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unicodedata
+from fnmatch import fnmatchcase
+from pathlib import Path
+
+HOME = Path.home()
+
+
+class RepoContext:
+    """GOO-882: the repo constants of the profile the helper runs against
+    (REPO_KEYS: REPO, GH_REPO, BASE, ...), held on one object, CTX, instead
+    of module globals. The code reads them as CTX.REPO, CTX.GH_REPO, ...;
+    use_repo points CTX at a profile, and repo_ctx and in_job_repo put back
+    the values they found. F.REPO, F.GH_REPO, ... read and set CTX too (the
+    helper module's class, below dispatch)."""
+
+
+CTX = RepoContext()
+CTX.REPO = HOME / "development" / "RAG_system"
+CTX.GH_REPO = "goodwiins/NOUS-Research-Assistant"  # GOO-876: as GitHub returns it
+CTX.GH_OWNER = "goodwiins"  # the repository owner's login today (Goodwiinz redirects to it)
+# GOO-876: NOUS under the owner's old login. It stays the key of NOUS's jobs in
+# Linear (JOB_URL): every NOUS job's attachment url starts with it, and helpers
+# on other Macs look jobs up by it. Helpers before GOO-876 also recorded it in
+# a job's draft_intent; same_gh_repo accepts it for NOUS.
+GH_REPO_OLD = "Goodwiinz/NOUS-Research-Assistant"
+FACTORY = HOME / ".claude" / "factory"
+CTX.WORKTREES = CTX.REPO / ".claude" / "worktrees"
+JOBS = FACTORY / "jobs"
+VENVS = FACTORY / "venvs"
+CANARIES = FACTORY / "canaries.jsonl"
+# Canary files live outside the job folder: the approver reads the job folder
+# while a canary review runs, and must never see the planted bug.
+CANARY_DIR = FACTORY / "canary"
+# The canary reviewer works in a neutral folder and worktree: a path that says
+# "canary" would tell it what it is looking at.
+REVIEW_DIR = FACTORY / "review"
+XREVIEW_SCHEMA = FACTORY / "xreview-schema.json"
+XMODEL_OFF = FACTORY / "xmodel.off"  # create this file to switch the cross-model lens off
+BIN = Path(__file__).resolve().parent
+CTX.BASE = "origin/develop"
+MAX_ROUNDS = 3
+MAX_REPAIR_ROUNDS = 4
+# Owner decision 2026-11-29 (policy.md "Rules the owner delegated"): a
+# spec-stage question that cites only these rules does not park the job when
+# every decision names a recommended option. The factory builds that option
+# and the approver asks on a [needs decision] draft PR instead.
+PROVISIONAL_RULES = ("P1", "P3")
+# The one option a decision recommends, as spec writers mark it: `(a,
+# recommended)`, `(recommended)`, `**B (recommended): ...**`, `(a)
+# **Recommended:** ...`. "not recommended", "Neither is recommended" and
+# "recommended against" are no marker.
+# Matched with `*` and code spans taken out of the block.
+RECOMMENDED = re.compile(
+    r"(?im)\((?:[a-z0-9]{1,3}\s*,\s*)?recommended\s*[);,:]"          # (a, recommended) / (recommended: why)
+    r"|\([a-z0-9]{1,3}\)[ \t]*(?:(?:yes|no),[ \t]*)?recommended[ \t]*[:.]"   # (a) Recommended: / (a) Yes, recommended:
+    r"|^[ \t]*(?:[-+][ \t]*)?\([a-z0-9]{1,3}\)[^\n]*?(?<!not )(?<!never )\brecommended\.?[ \t]*$"  # (a) ... Recommended.
+    r"|^[ \t]*(?:[-+][ \t]*)?recommended[ \t]*:[ \t]*\(?[a-z0-9]{1,3}\)(?P<rest>.*)$")  # Recommended: (a)
+# After `Recommended: (a)`, the rest of the line may not name a second
+# option or take the pick back.
+RECOMMENDED_UNSURE = re.compile(r"(?i)\([a-z0-9]{1,3}\)|\b(?:or|and|none|neither|depends|against)\b|\+")
+# Every rule id the section names, in any spelling (the provisional path
+# only: RULE_ID skips ids it reads as names, and a miss there would build).
+ANY_RULE = re.compile(r"(?i)(?<![a-z0-9])([ps])[\s_-]?([1-7])(?![0-9])")
+# An S rule in any spelling, or the word: asks the owner.
+SENSITIVE_MARK = re.compile(r"(?i)(?<![a-z0-9])s[\s_-]?[1-3](?![0-9])|sensitive")
+CODE_SPAN = re.compile(r'`[^`\n]*`|"[^"\n]*"')
+PORT_LO, PORT_HI = 4100, 4699  # 3 ports per job: builder, ui, ux
+
+ACTIVE = ("spec", "build", "review", "approve", "pushed")
+PARKED = ("pr-open", "escalated", "blocked")
+DONE = ("merged", "closed", "abandoned")
+KINDS = ("POLICY", "DEFECT", "SENSITIVE")
+# A lease lapses after this long with no helper call and no file activity in
+# the job folder or the worktree. A builder editing files keeps it alive.
+LEASE_STALE = 2 * 3600
+# File activity counts for the lease only this long past the holder's last
+# beat (any process may touch the files): a lease ends at most this plus
+# LEASE_STALE after its holder's last helper call.
+LEASE_ACTIVITY_MAX = 4 * 3600
+# A lease handed to the job's own session (F handoff) waits this long for its
+# F claim; then it lapses like any stale lease and F active hands it out again.
+HANDOFF_TTL = 15 * 60
+
+ALWAYS_LENSES = ["code", "security"]
+UI_LENSES = ["ui", "ux"]
+# Frontend source that renders. Tests, generated types and config alone do not
+# need a visual review.
+CTX.UI_PATH = re.compile(r"^frontend/(app|src|components|public|styles)/")
+UI_EXCLUDE = re.compile(
+    r"(^frontend/src/test/|/__tests__/|\.test\.[jt]sx?$|\.spec\.[jt]sx?$|"
+    r"^frontend/src/types/generated/)"
+)
+
+
+def die(msg: str, code: int = 2) -> None:
+    print(f"factory: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+# GOO-884: one machine-readable `next` per command. Seven exit codes carry
+# about 40 outcomes, and the skills mapped each to an action by hand; they
+# read `next` instead. A command in NEXT_PLAN ends its stdout with one JSON
+# object that holds the key `next`: its own JSON answer when it prints one
+# (with_next), else a last line `NEXT: {"next": "<action>"}` (dispatch_next).
+# Nothing printed before changes, and the exit codes stay. Exit 6 (a crash)
+# prints no `next`. The actions, each named here only (`F --help` lists them):
+NEXT_ACTIONS = {
+    "continue": "done, or nothing here stops you: go on with the next step of your flow",
+    "none": "nothing to do: go on as your flow does when nothing waits",
+    "merge": "merge the PR at the head the output names, once the loop's own gates (green "
+             "checks, ready, mergeStateStatus CLEAN) pass",
+    "hold": "leave this PR or job as it is and look again next tick; report a new reason once",
+    "refresh_ci": "run F ci-refresh <pr> for this PR, once",
+    "rework": "the factory PR needs a fix from the factory: the review loop sends it back "
+              "(F reopen <job> --to build); every other loop holds it",
+    "escalate": "escalate the job DEFECT with the message (swe-factory step 7)",
+    "fix_input": "the command line, or a file it reads (pr-body.md, decision.md, a note), is "
+                 "wrong: fix it as the message says, then run the command again, once",
+    "retry_now": "run the same command again now, once; a second retry_now in a row is "
+                 "reported, and the item waits for the next tick",
+    "retry_next_tick": "GitHub, Linear, git or a lock did not answer and nothing changed: hold "
+                       "this item and run the same command again next tick",
+    "stop_tick": "stop this pass now (the factory loop lost Linear, or no job may start now): "
+                 "nothing more on any item; the next pass starts over",
+    "report": "stop acting on this item and report the message to the human: it does not "
+              "clear by itself",
+}
+# Each covered command's action per exit code. A site whose outcome differs
+# from its exit code's names its own: next_is() before a text answer or an
+# exit, with_next() in a JSON answer.
+NEXT_PLAN = {
+    # The PR loops' commands: a Linear outage holds the PR (4), as a merge
+    # loop's named set may hold PRs that need no Linear at all.
+    "evidence": {0: "merge", 1: "hold", 4: "retry_next_tick"},
+    "ci-refresh": {0: "hold", 1: "hold", 4: "retry_next_tick"},
+    "checks": {0: "continue", 1: "hold", 4: "retry_next_tick"},
+    "who": {0: "continue", 4: "retry_next_tick"},
+    # GOO-872: merged (0) goes on; marked ready (0) waits a tick, as GitHub
+    # reads a fresh ready PR as DRAFT until then (one not a draft: continue).
+    # A refusal (1: no evidence, a moved head, a draft or closed PR, GitHub's
+    # refusal) holds the PR; the evidence's own refresh_ci and
+    # retry_next_tick stand. gh did not answer (5): run it again next tick,
+    # which reads the PR's state first and refuses a merged or closed PR.
+    "merge": {0: "continue", 1: "hold", 4: "retry_next_tick", 5: "retry_next_tick"},
+    "ready": {0: "hold", 1: "hold", 4: "retry_next_tick", 5: "retry_next_tick"},
+    # The factory loop's: a Linear outage stops the pass (4, NEXT_BY_EXIT).
+    "claimable": {0: "continue"},
+    "init": {0: "continue", 1: "stop_tick", 5: "stop_tick"},
+    "active": {0: "continue", 1: "none", 3: "hold"},
+    "push": {0: "continue", 1: "escalate", 2: "report", 4: "retry_now", 5: "retry_now"},
+    "reopen": {0: "continue", 1: "report"},
+    "gc": {0: "continue"},
+}
+# Any covered command: 2 a usage error or malformed input, 3 another session
+# holds the job, 4 Linear unreachable (the factory loop stops its pass), 5
+# GitHub, git or a lock did not answer. Any other unplanned exit is reported.
+NEXT_BY_EXIT = {2: "fix_input", 3: "hold", 4: "stop_tick", 5: "retry_next_tick"}
+_NEXT: dict = {"action": None, "sent": False}
+# `python -OO` strips docstrings: __doc__ is None then.
+__doc__ = (__doc__ or "") + (
+    f"\n`next`: {', '.join(NEXT_PLAN)} end their stdout with one JSON\n"
+    "object holding the key `next`: their own JSON answer, else a last line\n"
+    "`NEXT: {\"next\": \"<action>\"}`. Read the action there, not from the exit code.\n"
+    "Exit 6 prints none. The actions:\n"
+    + "".join(f"    {k:<16} {v}\n" for k, v in NEXT_ACTIONS.items()))
+
+
+def next_name(action: str) -> str:
+    if action not in NEXT_ACTIONS:
+        raise ValueError(f"unknown next action {action!r}")   # a helper bug: exit 6
+    return action
+
+
+def next_is(action: str) -> None:
+    """The action of the outcome this site ends with, over its exit code's
+    (NEXT_PLAN). Call it right before that outcome's print or exit."""
+    _NEXT["action"] = next_name(action)
+
+
+def no_next() -> None:
+    """The outcome is a help text, not a result: no `NEXT:` line (GOO-840)."""
+    _NEXT["sent"] = True
+
+
+def with_next(obj: dict, action: str) -> dict:
+    """A JSON answer with its `next` key, last."""
+    _NEXT["sent"] = True
+    return {**obj, "next": next_name(action)}
+
+
+def next_line(cmd: str, code) -> None:
+    """The `NEXT:` line of a covered command that printed no JSON answer
+    with `next`. A SystemExit code that is not an int is Python's exit 1."""
+    if _NEXT["sent"]:
+        return
+    code = 0 if code is None else code if isinstance(code, int) else 1
+    action = _NEXT["action"] or NEXT_PLAN[cmd].get(code) or NEXT_BY_EXIT.get(code, "report")
+    print("NEXT: " + json.dumps({"next": action}), flush=True)
+
+
+def asks_help(a: list) -> bool:
+    """Whether a command line asks for help: no command, `help`, `-h` or
+    `--help` as the command, or `-h` / `--help` among its words before `--`
+    (GOO-840: `F claim <job> --help` claimed the job)."""
+    words = a[1:a.index("--")] if "--" in a else a[1:]
+    return not a or a[0] in ("-h", "--help", "help") or bool({"-h", "--help"} & set(words))
+
+
+def dispatch_next(a: list) -> None:
+    """dispatch(a); a command in NEXT_PLAN then gets its `next` line, unless
+    its JSON answer carried `next`. A printed help text gets none, and an
+    uncaught exception (exit 6, a helper bug) none. `init` reads its own
+    help words (GOO-840): `init x --slug --help` is a usage error and ends
+    with `NEXT: fix_input` like any other."""
+    if not a or a[0] not in NEXT_PLAN or (asks_help(a) and a[0] != "init"):
+        dispatch(a)
+        return
+    _NEXT.update(action=None, sent=False)
+    try:
+        dispatch(a)
+    except SystemExit as e:
+        next_line(a[0], e.code)
+        raise
+    next_line(a[0], 0)
+
+
+TIMING_EVENTS = {"eligible", "claimed", "build-completed", "ci-completed", "owner-escalated"}
+TIMING_ID = re.compile(r"[0-9a-f]{64}")
+
+
+def timing_key() -> bytes | None:
+    """The local key enables the collection pilot on an opted-in Mac."""
+    try:
+        fd = os.open(FACTORY / "attempt-metrics.key", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                return None
+            key = stream.read(33)
+        return key if len(key) == 32 else None
+    except OSError:
+        return None
+
+
+def timing_id(key: bytes, *parts) -> str:
+    return hmac.new(key, json.dumps(parts, separators=(",", ":")).encode(), hashlib.sha256).hexdigest()
+
+
+def timing_event(event: str, job: dict, *, admitted_from: int | None = None,
+                 head_sha: str | None = None, at: float | None = None) -> None:
+    """Append only pseudonymous timestamps and transition identifiers."""
+    try:
+        _record_timing_event(event, job, admitted_from, head_sha, at)
+    except (OSError, AttributeError, TypeError, ValueError):
+        pass  # measurements must not change a workflow outcome
+
+
+def _record_timing_event(event: str, job: dict, admitted_from: int | None,
+                         head_sha: str | None, at: float | None) -> None:
+    if READ_ONLY or event not in TIMING_EVENTS:
+        return
+    key = timing_key()
+    generation = job.get("lease_generation")
+    repo = job_repo(job)
+    if (not key or not isinstance(repo, str) or not PROFILE_NAME.fullmatch(repo)
+            or not isinstance(job.get("id"), str)):
+        return
+    if not draft_recovery_enabled(job):
+        return
+    if event != "eligible" and (type(generation) is not int or generation < 1):
+        return
+    opaque_job = timing_id(key, "job", repo, job["id"])
+    row = {"kind": event, "repo": repo, "job": opaque_job, "host": timing_id(key, "host", host()),
+           "at": time.time() if at is None else at}
+    if admitted_from is not None:
+        row["admission"] = timing_id(key, "admission", opaque_job, admitted_from)
+    if event in {"build-completed", "ci-completed"}:
+        if not head_sha or not re.fullmatch(r"[0-9a-f]{40}", head_sha):
+            return
+        row["revision"] = timing_id(key, "revision", opaque_job, head_sha)
+    if event == "ci-completed":
+        # Saving a parked PR clears the writer lease. Recover the originating
+        # attempt from this Mac's build event on the exact observed revision.
+        rows, _ = timing_rows()
+        builds = [r for r in rows if r.get("kind") == "build-completed" and
+                  r.get("revision") == row["revision"] and r.get("host") == row["host"]]
+        attempt = builds[-1].get("attempt") if builds else None
+        if not isinstance(attempt, str) or not TIMING_ID.fullmatch(attempt):
+            attempt = timing_id(key, "unattributed-ci", opaque_job, row["revision"])
+        row["attempt"] = attempt
+    elif event != "eligible":
+        row["attempt"] = timing_id(key, "attempt", opaque_job, generation)
+    episode = row.get("attempt") or row.get("admission")
+    if not episode:
+        return
+    row["event_id"] = timing_id(key, "event", opaque_job, episode, event, row.get("revision"))
+    data = (json.dumps(row, separators=(",", ":")) + "\n").encode()
+    path = FACTORY / "attempt-metrics.jsonl"
+    fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077:
+            os.write(fd, data)
+    finally:
+        os.close(fd)
+
+
+def log_row(path: Path, mode: str, kind: str, row: dict) -> None:
+    """One row of a decision log (par_log's writer; the ci-stale log uses
+    it too): the base keys, the scrub, the size cut, one O_APPEND write.
+    Never raises. Under --read-only it writes nothing (merge stage-final:
+    the log is state, as the job.json cache is)."""
+    if READ_ONLY:
+        return
+    try:
+        row = dict(row)
+        try:
+            sid = session_id()
+        except Exception:
+            sid = None
+        base = {"at": now(), "host": host(), "mode": mode, "kind": kind, "job": row.pop("job", None),
+                "sid": hashlib.sha1(sid.encode()).hexdigest()[:8] if sid else None}
+        out = _par_scrub({**base, **row})
+        data = json.dumps(out, separators=(",", ":"), default=str) + "\n"
+        if len(data.encode()) > PAR_LOG_ROW_MAX:
+            out = {k: (v[:5] if isinstance(v, list) else v) for k, v in out.items()}
+            out["cut"] = True
+            data = json.dumps(out, separators=(",", ":"), default=str) + "\n"
+        if len(data.encode()) > PAR_LOG_ROW_MAX:
+            data = json.dumps({**{k: out[k] for k in base}, "cut": True},
+                              separators=(",", ":"), default=str) + "\n"
+        if len(data.encode()) > PAR_LOG_ROW_MAX:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(path), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        try:
+            os.write(fd, data.encode())
+        finally:
+            os.close(fd)
+    except Exception:
+        pass
+
+
+class _FileLock:
+    """One of the two parallel locks (spec 5.5): an fcntl.flock on an empty
+    file under FACTORY, in modes shadow and on only. In mode off it is a
+    no-op and the file is never opened or made. Re-entrant within one
+    process: one file descriptor per lock and a depth counter, since a
+    second flock of the same file by this process would wait on itself.
+    The descriptor is not inherited by child processes (os.open's default),
+    so a git or a runner the helper starts never holds a lock."""
+
+    def __init__(self, attr: str | Path, *, always: bool = False):
+        self.attr, self.fd, self.depth, self._took = attr, None, 0, []
+        self.always = always
+
+    def path(self) -> Path:
+        return self.attr if isinstance(self.attr, Path) else globals()[self.attr]
+
+    def acquire(self, wait: float | None = None, where: str | None = None) -> bool | None:
+        """None: mode off, nothing taken. True: held (or held already by
+        this process, one level deeper). False: still busy after `wait`
+        seconds (at most PAR_LOCK_WAIT). `where` names the caller in the
+        lock-busy row (exit-5, gc, verify-add), for the hygiene split.
+        Under --read-only: None as in mode off (merge stage-final: a read
+        command takes no lock; a lock is state other runs see)."""
+        if self.fd is not None:
+            self.depth += 1
+            return True
+        if READ_ONLY or (not self.always and par_mode()[0] == "off"):
+            return None
+        if self is _PAR_LOCK and _GIT_LOCK.fd is not None:
+            raise RuntimeError("parallel.lock taken while git.lock is held: the order is "
+                               "parallel.lock, then git.lock (a helper bug)")
+        if self in (_PAR_LOCK, _GIT_LOCK) and any(lock.fd is not None for lock in JOB_WRITER_LOCKS.values()):
+            raise RuntimeError("take parallel and git locks before the job writer lock")
+        p = self.path()
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(str(p), os.O_RDWR | os.O_CREAT, 0o600)
+        except PermissionError:
+            die(f"host denied access to {p.name}. No lock acquired. "
+                "Retry from a session with access to the Factory state directory.", 5)
+        limit = PAR_LOCK_WAIT if wait is None else max(0.0, min(wait, PAR_LOCK_WAIT))
+        deadline = time.monotonic() + limit
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                pass
+            except BaseException:
+                os.close(fd)
+                raise
+            left = deadline - time.monotonic()
+            if left <= 0:
+                os.close(fd)
+                # The hygiene count of spec 10.2 (exit 5 from a lock, and
+                # gc's or the verifier's kept work): one row per busy lock.
+                par_log("lock-busy", lock=p.name, waited=round(limit, 1),
+                        **({"where": where} if where else {}))
+                return False
+            time.sleep(min(0.2, left))
+        self.fd, self.depth = fd, 1
+        return True
+
+    def release(self, took: bool | None) -> None:
+        """Undo one acquire that returned `took`; the file is let go at
+        depth 0 only."""
+        if not took or self.fd is None:
+            return
+        self.depth -= 1
+        if self.depth <= 0:
+            fd, self.fd, self.depth = self.fd, None, 0
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+
+    def __enter__(self):
+        soft = self is _GIT_LOCK and self.fd is None and bool(_GIT_SOFT)
+        took = self.acquire(wait=_GIT_SOFT[-1] if soft else None, where="gc" if soft else "exit-5")
+        if took is False:
+            if soft:
+                _GIT_SOFT[-1] = 0   # one full wait per gc run; the rest try once
+                raise GitLockBusy(self.path().name)
+            die(f"lock busy; run again ({self.path().name} is held by another helper process)", 5)
+        self._took.append(took)
+        return self
+
+    def __exit__(self, *exc) -> bool:
+        self.release(self._took.pop())
+        return False
+
+
+_PAR_LOCK, _GIT_LOCK = _FileLock("PAR_LOCK"), _FileLock("PAR_GIT_LOCK")
+
+
+class GitLockBusy(Exception):
+    """git.lock stayed busy inside gc_git_soft(): the caller keeps what it
+    would have removed, for the next run. Raised nowhere else."""
+
+
+# Step 1-2 review minor: `F gc --apply` must not exit 5 as a whole on a busy
+# git.lock, nor wait PAR_LOCK_WAIT once per worktree. Inside gc_git_soft()
+# a busy git.lock raises GitLockBusy instead of exit 5, and after the first
+# busy wait the others try the lock once (the list holds that wait).
+_GIT_SOFT: list = []
+
+
+class gc_git_soft:
+    def __enter__(self):
+        _GIT_SOFT.append(PAR_LOCK_WAIT)
+        return self
+
+    def __exit__(self, *exc) -> bool:
+        _GIT_SOFT.pop()
+        return False
+
+    @staticmethod
+    def acquire():
+        """git.lock for one direct git call of gc: None (mode off), True,
+        or False (busy: keep that worktree)."""
+        took = _GIT_LOCK.acquire(wait=_GIT_SOFT[-1] if _GIT_SOFT else None, where="gc")
+        if took is False and _GIT_SOFT:
+            _GIT_SOFT[-1] = 0
+        return took
+
+
+def par_lock() -> _FileLock:
+    """`with par_lock():` around a lease acquisition, a claim or a wake."""
+    return _PAR_LOCK
+
+
+def git_lock() -> _FileLock:
+    """`with git_lock():` around one git call that writes the shared .git."""
+    return _GIT_LOCK
+
+
+def init_lock() -> _FileLock:
+    """`with init_lock():` around F init outside mode on, in every mode (mode
+    on holds parallel.lock instead): <factory>/init.lock."""
+    return _FileLock(FACTORY / "init.lock", always=True)
+
+
+def _git_writes(args) -> bool:
+    """A git call that writes refs, the worktree list or .git/config of the
+    shared repo (spec P20): it runs under git.lock in modes shadow and on."""
+    a = list(args)
+    if not a:
+        return False
+    if a[0] in ("fetch", "push"):
+        return True
+    if a[0] == "worktree":
+        return len(a) > 1 and a[1] in ("add", "remove", "prune")
+    if a[0] == "branch":
+        return "-D" in a[1:] or "--unset-upstream" in a[1:]
+    return False
+
+
+def _git_net(args) -> bool:
+    """A git call that talks to GitHub: PAR_GIT_TIMEOUT in modes shadow and on."""
+    return bool(args) and args[0] in ("fetch", "ls-remote", "push")
+
+
+_ENV_UNSET = object()   # _git_run: no env given, so ro_call_env(cwd) decides
+
+
+def _git_run(args, cwd: Path, errors: str | None = None, env=_ENV_UNSET) -> subprocess.CompletedProcess:
+    """Run `git <args>` in `cwd` and return the finished process. Mode off:
+    exactly today's subprocess.run. Modes shadow and on: a writing call
+    holds git.lock, and a call that talks to GitHub runs in its own process
+    group that is killed after PAR_GIT_TIMEOUT, which exits 5 with the text
+    of an unreachable remote. Under --read-only every path runs with
+    ro_call_env(cwd), the worktree's filter drivers emptied (merge
+    stage-final; None, so inherit, outside the flag). An `env` given (git()
+    passes stage-ro's env=ro_call_env(cwd)) goes to the call as it is."""
+    kw = {"errors": errors} if errors else {}
+    publication_refresh()   # a publication command's pins, read again (no-op elsewhere)
+    if _PUB_CWDS and _git_net(args):
+        publication_remote_check(args, cwd)   # GOO-1070: origin is github.com/<GH_REPO>
+    if env is _ENV_UNSET:
+        env = ro_call_env(cwd)
+        if env is not None:
+            kw["env"] = env
+    else:
+        kw["env"] = env
+    if par_mode()[0] == "off":
+        return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, **kw)
+    if _git_writes(args):
+        with git_lock():
+            return _git_call(args, cwd, kw)
+    return _git_call(args, cwd, kw)
+
+
+def _git_call(args, cwd: Path, kw: dict) -> subprocess.CompletedProcess:
+    if not _git_net(args):
+        return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, **kw)
+    p = subprocess.Popen(["git", *args], cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True, start_new_session=True, **kw)
+    try:
+        out, err = p.communicate(timeout=PAR_GIT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            p.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass   # a child that left the group still holds the pipes: give up on them
+        die(f"git remote unreachable ({' '.join(list(args)[:2])}: no answer in {PAR_GIT_TIMEOUT}s); "
+            "run again later", 5)
+    except BaseException:
+        # Step 1-2 review minor: the git runs in its own process group, so an
+        # interrupt of the helper (Ctrl-C, a handled SIGTERM) would leave it
+        # running with no timeout and no lock. Kill it before the exception
+        # goes on. A SIGKILL of the helper still orphans it (spec 5.5).
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            p.wait(timeout=2)
+        except BaseException:
+            pass
+        raise
+    return subprocess.CompletedProcess(["git", *args], p.returncode, out, err)
+
+
+def git(*args: str, cwd: Path | None = None, check: bool = True, net: bool = False) -> str:
+    """Run git. net=True marks a call that talks to GitHub (ls-remote,
+    fetch): its failure is the network, never an answer such as "the branch
+    was never pushed" or "the branch is gone", so it exits 5 (run again).
+    Modes shadow and on add git.lock and the timeout (_git_run)."""
+    if READ_ONLY and args and args[0] == "ls-remote":
+        res = ro_ls_remote(list(args[1:]))  # fix round 5: no config file is read
+    else:
+        # errors="replace": one non-UTF-8 byte in a diff must never crash a gate.
+        # env as stage-ro passed it (None outside --read-only); merge stage-final.
+        res = _git_run(args, cwd or CTX.REPO, errors="replace", env=ro_call_env(cwd))
+    if net and res.returncode != 0:
+        die(f"git remote unreachable ({' '.join(args[:2])}: "
+            f"{res.stderr.strip()[-200:]}); run again later", 5)
+    if check and res.returncode != 0:
+        die(f"git {' '.join(args)} failed: {res.stderr.strip()}")
+    return res.stdout.strip()
+
+
+def git_net_timed(*args: str, cwd: Path | None = None) -> str:
+    """git(*args, net=True) with PAR_GIT_TIMEOUT in every mode, for a new
+    command's network call (fix round m56, Step 6 review 1 nit 7: F wake's
+    fetch). Mode off has no git.lock, as today; shadow and on are git()."""
+    if par_mode()[0] != "off":
+        return git(*args, cwd=cwd, net=True)
+    res = _git_call(list(args), cwd or CTX.REPO, {"errors": "replace"})
+    if res.returncode != 0:
+        die(f"git remote unreachable ({' '.join(args[:2])}: "
+            f"{res.stderr.strip()[-200:]}); run again later", 5)
+    return res.stdout.strip()
+
+
+def gh(*args: str, timeout: float | None = None, input: str | None = None) -> subprocess.CompletedProcess:
+    # Without a timeout the call is today's; the parallel reads pass one.
+    kw = {"timeout": timeout} if timeout else {}
+    if input is not None:
+        kw.update(input=input, encoding="utf-8")
+    return subprocess.run(["gh", *args], capture_output=True, text=True, **kw)
+
+
+def now() -> int:
+    return int(time.time())
+
+
+def stamp() -> str:
+    """This moment as an ISO time with its UTC offset."""
+    return dt.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+# ------------------------------------------------------------- the parts --
+# GOO-882: most of the helper's code is in parts, one file each in
+# bin/helper/ beside this file (bin/helper/store.py, ...); not in lib/,
+# which a verify run may read (VERIFY_LIB) and has on its PYTHONPATH.
+# load_parts() runs them here, in the order of HELPER_PARTS, in this
+# module's own namespace, as if each part's text stood at this line: every
+# part reads every name the helper has, and F.<name>, which the tests patch,
+# is the one name all of them read. Each part is compiled under its own file
+# name, so a traceback names the part and its line. No part is imported on
+# its own, and no .pyc is written. A part's first lines say what it holds.
+# The order counts where a part uses another's names while it loads: store
+# reads VERIFY_LENS (verify) and CTX.CI_WORKFLOW (ci); jobs and parallel
+# decorate functions with store's in_job_repo.
+HELPER_PARTS = ("readonly", "ci", "verify", "store", "lease", "jobs", "parallel", "reviews",
+                "sandbox", "repro", "publish", "chat", "choice")
+
+
+# ------------------------------------------------------ the self-check --
+# GOO-911, stage 1. Code that runs as the owner's user could change what
+# the helper runs. The first line pins the interpreter (/usr/bin/python3
+# -IS: no PYTHONPATH, no site-packages, so no sitecustomize or .pth file),
+# and this check covers the helper's own files: an installed helper (run
+# from <home>/.claude/factory/bin) compares this file and each part with the
+# sha256 factory-sync recorded when it wrote them ("files" in
+# .plugin-sync.json beside bin/: the record its SessionStart check reads to
+# report "N file(s) differ"). A part is hashed from the bytes load_parts
+# then runs, before any part runs, so a changed part cannot change the
+# answer. A missing or unreadable record, or a file it does not list, fails
+# the check (fail closed). A helper run from anywhere else (a source
+# checkout, the plugin's folder, a test's copy) has no record to compare:
+# not checked.
+# Stage 1 does not stop an edit of this file that also takes the check out,
+# nor a copy of the helper run from another folder (policy.md; stage 2 is
+# GOO-911's signer).
+SYNC_RECORD_NAME = ".plugin-sync.json"
+SYNC_RECORD_MAX = 8 << 20
+# factory-sync's lock beside the record: it holds an exclusive flock on it
+# while it writes the files, and saves the record last (scripts/factory-sync,
+# SyncLock and apply). A mismatch while it is held waits this long for it.
+SYNC_LOCK_NAME = ".plugin-sync.lock"
+SYNC_LOCK_WAIT = 3.0
+# Set (to "1") on the one re-exec of a run that waited for a sync and then
+# checked clean (load_parts); the re-exec'd run removes it at once.
+SELF_REEXEC_ENV = "FACTORY_SELF_CHECK_AGAIN"
+# The record's key for this file, whatever name it was started by (a link
+# such as ~/bin/F to it).
+SELF_DST = ".claude/factory/bin/factory"
+_SELF_CHECK: list = []   # the answer, once per process
+
+
+def install_root() -> Path | None:
+    """The factory folder of the install this helper runs from: the
+    <home>/.claude/factory above bin/ by the path it was started with or by
+    its real path, or this HOME's ~/.claude/factory. None for a source
+    checkout, the plugin's folder or a test's copy. A doubt counts as an
+    install (checked)."""
+    try:
+        for b in (Path(os.path.abspath(__file__)).parent, BIN):
+            if b.parts[-3:] == (".claude", "factory", "bin"):
+                return b.parent
+        return BIN.parent if BIN == (FACTORY / "bin").resolve() else None
+    except (OSError, RuntimeError, ValueError):
+        return FACTORY
+
+
+def sync_record(root: Path) -> tuple[dict | None, str]:
+    """({dst: sha256}, "") from factory-sync's record in the install's
+    factory folder, or (None, why): missing, not a regular file,
+    unreadable. A link is never followed."""
+    try:
+        fd = os.open(root / SYNC_RECORD_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None, "missing"
+    except OSError:
+        return None, "not a regular file"
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > SYNC_RECORD_MAX:
+            return None, "not a regular file"
+        with os.fdopen(fd, "rb", closefd=False) as fh:
+            files = json.loads(fh.read(SYNC_RECORD_MAX + 1)).get("files")
+    except (OSError, ValueError, AttributeError):
+        return None, "unreadable"
+    finally:
+        os.close(fd)
+    return (files, "") if isinstance(files, dict) else (None, "unreadable")
+
+
+def self_check(sources: list | None = None, core: bytes | None = None) -> list | None:
+    """The helper's own files that are not what factory-sync recorded, as
+    (path under the home, why); [] when all are; None when the helper is
+    not installed. `sources`: (path, bytes) of each part as load_parts runs
+    them; None reads them. `core`: this file's bytes as load_parts read
+    them; None reads them. Computed once per process."""
+    if _SELF_CHECK:
+        return _SELF_CHECK[0]
+    out, root = None, install_root()
+    if root is not None:
+        files, why = sync_record(root)
+        if files is None:
+            out = [(f".claude/factory/{SYNC_RECORD_NAME}", f"{why}: no record of what factory-sync installed")]
+        else:
+            if sources is None:
+                sources = [(BIN / "helper" / f"{n}.py", None) for n in HELPER_PARTS]
+            out = []
+            for dst, path, data in [(SELF_DST, Path(__file__), core),
+                                    *((f".claude/factory/bin/helper/{p.name}", p, d) for p, d in sources)]:
+                why = record_mismatch(files, dst, path, data)
+                if why:
+                    out.append((dst, why))
+    _SELF_CHECK.append(out)
+    return out
+
+
+def record_mismatch(files: dict, dst: str, path: Path, data: bytes | None = None) -> str:
+    """Why the file at `path` (its bytes `data`, else read now) is not what
+    the record `files` holds for `dst`: "not in the record", "changed",
+    "unreadable"; "" when it is."""
+    want = files.get(dst)
+    try:
+        got = hashlib.sha256(path.read_bytes() if data is None else data).hexdigest()
+    except OSError:
+        got = None
+    if not (isinstance(want, str) and re.fullmatch(r"[0-9a-f]{64}", want)):
+        return "not in the record"
+    return "" if got == want else "changed" if got else "unreadable"
+
+
+def checked_bytes(dst: str, path: Path) -> tuple[bytes | None, str]:
+    """(bytes, "") of a file the helper loads besides its parts (GOO-911:
+    lib/gate_integrity.py), once they are what factory-sync recorded for
+    `dst`; (None, why) when not. A helper that is not installed has no
+    record: its bytes, unchecked. The caller runs these bytes, so no .pyc
+    is ever read in their place."""
+    try:
+        data = path.read_bytes()
+    except OSError as e:
+        return None, f"unreadable ({type(e).__name__})"
+    root = install_root()
+    if root is None:
+        return data, ""
+    files, why = sync_record(root)
+    if files is None:
+        return None, f"~/.claude/factory/{SYNC_RECORD_NAME} {why}: no record of what factory-sync installed"
+    why = record_mismatch(files, dst, path, data)
+    return (None, why) if why else (data, "")
+
+
+def sync_lock(root: Path, wait: float = SYNC_LOCK_WAIT) -> tuple[bool, int | None]:
+    """factory-sync's lock (<factory>/.plugin-sync.lock) taken shared:
+    (False, the fd that holds it) once no sync holds it, within `wait`
+    seconds; (True, None) when a sync still holds it then; (False, None)
+    when there is no lock to take (no file, a link, not a regular file)."""
+    try:
+        fd = os.open(root / SYNC_LOCK_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return False, None
+    deadline = time.monotonic() + wait
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("not a regular file")
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                return False, fd
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    os.close(fd)
+                    return True, None
+                time.sleep(0.1)
+    except OSError:
+        os.close(fd)
+        return False, None
+
+
+def self_check_line(problems: list) -> str:
+    """One line: what differs, and the owner's fix."""
+    paths = [d for d, _ in problems if not d.endswith(SYNC_RECORD_NAME)] or [".claude/factory/bin/factory"]
+    return (f"the helper's own files are not what factory-sync installed: "
+            f"{', '.join(f'~/{d} ({why})' for d, why in problems)}. Fix: from the owner's terminal, run "
+            f"`/usr/bin/python3 -I <plugin folder>/scripts/factory-sync --force {' '.join(paths)}`")
+
+
+def core_diagnostic(a: list) -> str | None:
+    """The only answers the core can give without executing any parts."""
+    for flag, width in (("--repo", 2), ("--read-only", 1), ("--repo", 2)):
+        if a[:1] == [flag]:
+            if len(a) <= width:
+                return None
+            a = a[width:]
+    if a[:1] != ["init"] and asks_help(a):
+        return "help"
+    return "doctor" if a == ["doctor"] else None
+
+
+def part_error() -> None:
+    """In an except block of load_parts, run as a script: a helper bug."""
+    import traceback
+    print("factory: INTERNAL ERROR (a helper bug: stop and report it; never retry it or "
+          "read it as a refusal)", file=sys.stderr)
+    traceback.print_exc(file=sys.stderr)
+    sys.exit(6)
+
+
+def read_parts() -> list:
+    """(path, bytes) of each part. Run as a script, a part that cannot be
+    read is a helper bug (part_error); loaded, the error is raised."""
+    sources = []
+    for name in HELPER_PARTS:
+        path = BIN / "helper" / f"{name}.py"
+        try:
+            sources.append((path, path.read_bytes()))
+        except Exception:
+            if __name__ != "__main__":
+                raise
+            part_error()
+    return sources
+
+
+def read_core() -> bytes | None:
+    """This file's bytes on disk now; None when they cannot be read."""
+    try:
+        return Path(__file__).read_bytes()
+    except OSError:
+        return None
+
+
+def sync_busy(problems: list, why: str) -> None:
+    """Exit 5 (a concurrent write: run again later) while a sync writes the
+    helper's files, in one line that names what differs and the fix, should
+    the sync never finish."""
+    die(f"factory-sync is writing the helper's files ({why}): a concurrent write, run again "
+        f"later. If it stays so: {self_check_line(problems)}", 5)
+
+
+def reexec_self(problems: list) -> None:
+    """Run this file again in this process (execve: the same pid), on the
+    same interpreter with the same flags (-IS) and arguments, marked with
+    SELF_REEXEC_ENV so it happens once. Exit 5 when it cannot."""
+    try:
+        argv = [sys.executable, *subprocess._args_from_interpreter_flags(),
+                os.path.abspath(__file__), *sys.argv[1:]]
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.execve(sys.executable, argv, {**os.environ, SELF_REEXEC_ENV: "1"})
+    except Exception as e:
+        sync_busy(problems or [(SELF_DST, "the running copy may be older")],
+                  f"it wrote them while this run waited, and the run could not start again: "
+                  f"{type(e).__name__}")
+
+
+def load_parts() -> None:
+    """Run the parts. Run as a script, a part that cannot be read, compiled
+    or run is a helper bug, as in run(): the INTERNAL ERROR line, the
+    traceback and exit 6, never exit 1, which callers read as an answer (a
+    call that starts while a sync writes the parts). Loaded by a test or
+    factory-bisect, the error is raised. Check the exact bytes before
+    executing any part, including on import and for --read-only. A sync
+    writes the files first and its record last, under its lock: a mismatch
+    while the lock is held waits for it (SYNC_LOCK_WAIT), then checks the
+    files again under the lock taken shared; a sync still holding it then is
+    exit 5 (a concurrent write: run again later), never the exit 1. A run
+    that waited may run an old core: a sync writes bin/factory first, often
+    before this run reads it to check, so both reads can be the new core while
+    the old one runs. So a run that waited and then checks clean, or finds
+    bin/factory changed, runs itself again (reexec_self), once; a run that is
+    that re-exec and has to do so again exits 5."""
+    sources = read_parts()
+    if __name__ != "__main__":
+        # Embedded callers cannot safely restart the process that loaded us.
+        problems = self_check(sources)
+        if problems:
+            raise ImportError(self_check_line(problems))
+    else:
+        again = os.environ.pop(SELF_REEXEC_ENV, None) is not None
+        core = read_core()
+        problems, held, restart = self_check(sources, core), False, False
+        if problems:
+            held, fd = sync_lock(install_root() or FACTORY)
+            if fd is not None:
+                try:
+                    _SELF_CHECK.clear()
+                    now = read_core()
+                    sources = read_parts()
+                    problems = self_check(sources, now)
+                    restart = not problems or (now is not None and now != core)
+                finally:
+                    os.close(fd)
+        if restart:
+            # The core that runs may not be the one on disk: never run the
+            # parts with it (they may need names only the new core has).
+            if not again:
+                reexec_self(problems)
+            sync_busy(problems or [(SELF_DST, "the running copy may be older")],
+                      "it wrote them again while this restarted run waited")
+        if problems:
+            if held:
+                sync_busy(problems, f"it holds ~/.claude/factory/{SYNC_LOCK_NAME}")
+            line = self_check_line(problems)
+            diagnostic = core_diagnostic(sys.argv[1:])
+            if diagnostic == "help":
+                print(__doc__)
+                die(f"warning: {line}", 0)
+            if diagnostic == "doctor":
+                print(json.dumps({"helper_files": f"CHANGED: {line}"}))
+                sys.exit(1)
+            die(f"refused: {line}. The next successful session sync restores the files. A sync cut off "
+                "part way (a SessionStart timeout, a kill) leaves the same mismatch, and the same "
+                "`factory-sync --force` fixes it, even where it says \"not a conflict, nothing "
+                "to force\".", 1)
+    for path, data in sources:
+        try:
+            exec(compile(data, str(path), "exec", dont_inherit=True), globals())
+        except Exception:
+            if __name__ != "__main__":
+                raise
+            part_error()
+
+
+load_parts()
+
+
+# ------------------------------------------------------- plugin state --
+# The guards and gates run only from the swe-factory plugin's hooks. With the
+# plugin disabled, what it installed under ~/.claude (this helper, the
+# agents, the skills) stays runnable but unguarded: `doctor` reports it, and
+# an agent session's state-changing commands refuse (GOO-866). Only a
+# setting that positively says disabled refuses; a missing or unreadable one
+# never does (a hand install, a Codex-only Mac, a test home).
+PLUGIN_KEY = "swe-factory@"
+MANAGED_SETTINGS = Path("/Library/Application Support/ClaudeCode/managed-settings.json")
+
+
+def _claude_plugin_flag(path: Path) -> str:
+    """What one Claude Code settings file says of the plugin: enabled,
+    disabled, not listed or unreadable (enabledPlugins, key swe-factory@...)."""
+    try:
+        data = json.loads(path.read_text())
+    except FileNotFoundError:
+        return "not listed"
+    except (OSError, ValueError):
+        return "unreadable"
+    plugins = data.get("enabledPlugins") if isinstance(data, dict) else None
+    vals = [v for k, v in plugins.items() if isinstance(k, str) and k.startswith(PLUGIN_KEY)] \
+        if isinstance(plugins, dict) else []
+    if any(v is True for v in vals):
+        return "enabled"
+    return "disabled" if vals and all(v is False for v in vals) else "not listed"
+
+
+def claude_plugin_state() -> str:
+    """The user settings decide; when they say disabled, the managed or the
+    current project's settings can still turn the plugin on."""
+    cfg = Path(os.environ.get("CLAUDE_CONFIG_DIR") or HOME / ".claude")
+    state = _claude_plugin_flag(cfg / "settings.json")
+    if state != "disabled":
+        return state
+    try:
+        cwd = Path.cwd()
+        more = [cwd / ".claude" / "settings.json", cwd / ".claude" / "settings.local.json"]
+    except OSError:
+        more = []
+    if any(_claude_plugin_flag(p) == "enabled" for p in [MANAGED_SETTINGS, *more]):
+        return "enabled"
+    return "disabled"
+
+
+def codex_plugin_state() -> str:
+    """What ~/.codex/config.toml says: [plugins."swe-factory@..."] enabled."""
+    cfg = Path(os.environ.get("CODEX_HOME") or HOME / ".codex") / "config.toml"
+    try:
+        text = cfg.read_text()
+    except FileNotFoundError:
+        return "not listed"
+    except (OSError, ValueError):
+        return "unreadable"
+    vals, table, listed = [], None, False
+    for line in text.splitlines():
+        s = line.split("#", 1)[0].strip()
+        if s.startswith("["):
+            m = re.fullmatch(r'\[\s*plugins\s*\.\s*"([^"]+)"\s*\]', s)
+            table = m.group(1) if m else None
+            listed = listed or bool(table and table.startswith(PLUGIN_KEY))
+        elif table and table.startswith(PLUGIN_KEY):
+            m = re.fullmatch(r"enabled\s*=\s*(true|false)", s)
+            if m:
+                vals.append(m.group(1) == "true")
+    if any(vals):
+        return "enabled"
+    if vals:
+        return "disabled"
+    return "listed" if listed else "not listed"
+
+
+def plugin_disabled() -> str | None:
+    """The host whose settings positively disable the plugin for this
+    session (Codex when its session variables are set, else Claude Code), or
+    None. A terminal (owner_terminal) is never refused: no hook guards a
+    terminal anyway, and owner-only steps still authenticate (is_owner)."""
+    if any(k in os.environ for k in CODEX_ENV):
+        host_name, state = "Codex", codex_plugin_state()
+    else:
+        host_name, state = "Claude Code", claude_plugin_state()
+    if state != "disabled" or owner_terminal():
+        return None
+    return host_name
+
+
+def plugin_doctor() -> dict:
+    out = {"claude": claude_plugin_state(), "codex": codex_plugin_state()}
+    off = [name for name, k in (("Claude Code", "claude"), ("Codex", "codex")) if out[k] == "disabled"]
+    if off:
+        out["warning"] = (f"the swe-factory plugin is disabled in {' and '.join(off)}: its hooks (the "
+                          "PR and Linear write guards, the builder gates) do not run there, and the "
+                          "helper refuses state-changing commands from such a session")
+    elif "enabled" not in out.values() and "listed" not in out.values():
+        out["warning"] = ("the swe-factory plugin is not enabled in ~/.claude/settings.json "
+                          "(enabledPlugins) or ~/.codex/config.toml: unless the factory hooks are in "
+                          "settings.json by hand, nothing runs the guards and gates")
+    return out
+
+
+def cmd_doctor() -> None:
+    out = {"host": host(), "key_file": KEY_FILE.name}
+    if not KEY_FILE.exists():
+        out["key"] = "missing"
+    else:
+        out["key"] = "present (0600)" if not KEY_FILE.stat().st_mode & 0o077 else "BAD MODE (chmod 600)"
+    jobs = None
+    try:
+        out["linear"] = STORE.ping()
+        jobs = STORE.list()
+        out["jobs_in_linear"] = len(jobs)
+    except StoreError as e:
+        out["linear"] = str(e)
+    # GOO-911: the self-check (load_parts); a mismatch is a failed doctor.
+    own = self_check()
+    out["helper_files"] = ("ok: as factory-sync installed them" if own == [] else
+                           f"not checked: the helper runs from {BIN}, not from ~/.claude/factory/bin"
+                           if own is None else f"CHANGED: {self_check_line(own)}")
+    blocked = codex_writers_problem()
+    if blocked:
+        out["new_job_blocked"] = blocked
+    out["verify"] = verify_doctor()
+    out["owner_chat"] = chat_shape_doctor()
+    if out["owner_chat"].get("warning"):
+        print(f"factory: warning: {out['owner_chat']['warning']}", file=sys.stderr)
+    out["plugin"] = plugin_doctor()
+    out["parallel"] = par_doctor(jobs)
+    print(json.dumps(out, indent=2))
+    sys.exit(0 if out.get("linear") == "ok" and not own else 1)
+
+
+# Commands whose first argument is a job id: dispatch switches the repo
+# constants to that job's profile before running them.
+JOB_COMMANDS = {
+    "show", "adopt", "publish", "claim", "wake", "release", "handoff", "who", "decisions", "files", "lenses",
+    "head", "diffbase", "codex-writer", "xreview", "verdicts", "findings", "growth", "cap", "authorize-rework", "commit", "preflight", "push",
+    "pr-create", "pr-edit", "escalate", "reopen", "resolve", "set", "sheets", "canary", "canary-score",
+    "pr-review", "external", "answers", "ask-marker", "verify-env", "verify-prep", "verify-confirm",
+    "verify-collect",
+}
+
+
+def repo_flag(a: list) -> list:
+    """Take a leading `--repo NAME` off the arguments and switch to it."""
+    if a[:1] != ["--repo"]:
+        return a
+    if len(a) < 3:
+        die("--repo needs a profile name and a command")
+    name, a = a[1], a[2:]
+    # GOO-840: no Linear lookup for an option or a help request; dispatch
+    # refuses the one and prints the usage text for the other.
+    if a[0] in JOB_COMMANDS and len(a) > 1 and not a[1].startswith("-") and not asks_help(a):
+        own = repo_of_job_known(a[1])
+        if own != name:
+            die(f"job {a[1]} belongs to repo {own!r}, not {name!r}", 2)
+    if a[0] == "init":
+        # cmd_init reads its own `--repo`; after a `--` that would be request
+        # text (GOO-912), so it goes before the first `--`.
+        i = a.index("--") if "--" in a else len(a)
+        a = a[:i] + ["--repo", name] + a[i:]
+    else:
+        use_repo(name)
+    return a
+
+
+def main() -> None:
+    a = sys.argv[1:]
+    if a and a[0] == "--repo":
+        a = repo_flag(a)
+    if a and a[0] == "--read-only":
+        a = a[1:]
+        a = repo_flag(a)
+        c = a[0] if a else ""
+        if c not in RO_COMMANDS or (c == "gc" and "--apply" in a[1:]):
+            die(f"read-only: {c or '(no command)'} changes state", 2)
+        store, locks = STORE, os.environ.get("GIT_OPTIONAL_LOCKS")
+        try:
+            ro_enable()  # fix round 5: inside the try, so a refusal in it exits 2
+            dispatch_next(a)
+        except ReadOnlyViolation as e:
+            die(f"read-only: internal error: a write was attempted under --read-only: {e}", 2)
+        finally:
+            ro_disable(store)
+            if locks is None:
+                os.environ.pop("GIT_OPTIONAL_LOCKS", None)
+            else:
+                os.environ["GIT_OPTIONAL_LOCKS"] = locks
+        return
+    c = a[0] if a else ""
+    if c and c not in RO_COMMANDS and not asks_help(a):
+        off = plugin_disabled()
+        if off:
+            die(f"the swe-factory plugin is disabled in {off}, so its hooks (the PR and Linear "
+                f"write guards, the builder gates) are not running: `{c}` changes state and is "
+                "refused. Enable the plugin and start a new session; read-only commands "
+                "(list, show, stats, doctor, ...) still work.", 2)
+    dispatch_next(a)
+
+
+def dispatch(a: list) -> None:
+    # Help runs nothing: `<command> --help` must not reach a command that
+    # would read `--help` as a job id, a request or a default run. init
+    # reads its own words (cmd_init prints its usage).
+    if asks_help(a) and a[:1] != ["init"]:
+        print(__doc__); sys.exit(0)
+    c, rest = a[0], a[1:]
+    if c == "pr-review" and rest[:1] == ["--outside"]:
+        if len(rest) != 2:
+            bad_usage(a)
+        return cmd_outside_review(rest[1])
+    if (c in JOB_COMMANDS and rest) or (c == "pr-comment" and rest
+                                        and not rest[0].lstrip("#").isdigit()):
+        if rest[0].startswith("-"):
+            bad_usage(a)   # GOO-840: an option is never a job id (a job id starts with a letter or digit)
+        use_repo(repo_of_job(rest[0], pending=True))
+    if c == "init": cmd_init(rest)
+    elif c == "session" and not rest: print(json.dumps({"session": session_id()}))
+    elif c == "host" and not rest: print(host())
+    elif c == "profile": cmd_profile(rest)
+    elif c == "lease-store": cmd_lease_store(rest)
+    elif c == "show" and rest: cmd_show(rest[0])
+    elif c == "adopt" and rest: cmd_adopt(rest[0])
+    elif c == "migrate": cmd_migrate(rest)
+    elif c == "doctor": cmd_doctor()
+    elif c == "publish" and rest: cmd_publish(rest[0])
+    elif c == "list" and rest in ([], ["--json"]): cmd_list(as_json=bool(rest))
+    elif c == "waiting" and rest in ([], ["--answers"], ["--summary"]):
+        cmd_waiting(answers=rest == ["--answers"], summary=rest == ["--summary"])
+    elif c == "waiting" and len(rest) == 2 and rest[0] == "--since" and re.fullmatch(r"-|[0-9a-f]{24}", rest[1]):
+        cmd_waiting(since=rest[1])
+    elif c == "active": cmd_active(rest)
+    elif c == "slot": cmd_slot(rest)
+    elif c == "claim" and rest: cmd_claim(rest[0])
+    elif c == "wake" and len(rest) == 1: cmd_wake(rest[0])
+    elif c == "release" and rest: cmd_release(rest[0])
+    elif c == "handoff" and len(rest) == 1: cmd_handoff(rest[0])
+    elif c == "who" and len(rest) == 1: cmd_who(rest[0])
+    elif c == "decisions" and rest: cmd_decisions(rest[0])
+    elif c == "files" and len(rest) == 1: cmd_files(rest[0])
+    elif c == "lenses" and rest: cmd_lenses(rest[0])
+    elif c == "head" and rest: print(head(load(rest[0])))
+    elif c == "diffbase" and len(rest) == 1: cmd_diffbase(rest[0])
+    elif c == "diffbase" and len(rest) == 2 and rest[1] in ("--review", "--with-head"):
+        cmd_diffbase(*rest)
+    elif c == "codex-writer" and len(rest) == 2: cmd_codex_writer(*rest)
+    elif c == "xreview" and len(rest) == 2: cmd_xreview(*rest)
+    elif c == "verdicts" and len(rest) == 2: cmd_verdicts(*rest)
+    elif c == "cap" and len(rest) == 2: cmd_cap(*rest)
+    elif c == "cap" and len(rest) == 3 and rest[2] == "--repair": cmd_cap(rest[0], rest[1], repair=True)
+    elif c == "authorize-rework" and len(rest) == 2: cmd_authorize_rework(*rest)
+    elif c == "findings" and len(rest) == 2: cmd_findings(*rest)
+    elif c == "growth" and len(rest) == 1: cmd_growth(rest[0])
+    elif c == "commit" and rest: cmd_commit(rest[0], rest[1:])
+    elif c == "preflight" and rest: cmd_preflight(rest[0])
+    elif c == "push" and rest: cmd_push(rest[0])
+    elif c == "pr-create" and rest: cmd_pr_create(rest[0], rest[1:])
+    elif c == "pr-edit" and rest: cmd_pr_edit(rest[0], rest[1:])
+    elif c == "pr-comment" and len(rest) == 2: cmd_pr_comment(*rest)
+    elif c == "escalate" and len(rest) == 2: cmd_escalate(*rest)
+    elif c == "reopen" and rest: cmd_reopen(rest[0], rest[1:])
+    elif c == "resolve" and rest: cmd_resolve(rest[0], rest[1:])
+    elif c == "set" and len(rest) >= 2: cmd_set(rest[0], rest[1:])
+    elif c == "sheets" and rest: cmd_sheets(rest[0], rest[1:])
+    elif c == "put-upload" and len(rest) == 2: cmd_put_upload(*rest)
+    elif c == "canary" and rest: cmd_canary(rest[0], "--force" in rest)
+    elif c == "canary-score" and rest: cmd_canary_score(rest[0])
+    elif c == "stats": cmd_stats()
+    elif c == "gc": cmd_gc("--apply" in rest)
+    elif c == "budget": cmd_budget()
+    elif c == "constants" and not rest: cmd_constants()
+    elif c == "evidence" and rest: cmd_evidence(rest[0])
+    elif c in ("merge", "ready") and rest: cmd_merge_gate(c, rest)
+    elif c == "ci-report" and rest: cmd_ci_report(rest[0], rest[1:])
+    elif c == "ci-stale": cmd_ci_stale(rest)
+    elif c == "ci-refresh" and len(rest) == 1: cmd_ci_refresh(rest[0])
+    elif c == "checks" and rest: cmd_checks(rest[0], rest[1:])
+    elif c == "review-target" and len(rest) in (1, 2): cmd_review_target(*rest)
+    elif c == "review-context" and len(rest) == 3: cmd_review_context(*rest)
+    elif c == "review-blocked" and len(rest) == 4: cmd_review_context(*rest)
+    elif c == "pr-review" and len(rest) == 1: cmd_pr_review(rest[0])
+    elif c == "external" and rest: cmd_external(rest[0], rest[1:])
+    elif c == "answers" and len(rest) == 1: cmd_answers(rest[0])
+    elif c == "answers" and len(rest) == 2 and rest[1] == "--ask":
+        print(json.dumps({"id": rest[0], "thread": post_question(load(rest[0]))}))
+    elif c == "answers" and len(rest) == 2 and rest[1] == "--defer": cmd_defer_answer(rest[0])
+    elif c == "answers" and len(rest) == 2 and rest[1] == "--cleanup":
+        print(json.dumps({"id": rest[0], "removed": finish_answer_label(load(rest[0]))}))
+    elif c == "answers" and len(rest) == 3 and rest[1] == "--asked-since": cmd_answers(rest[0], asked_since=rest[2])
+    elif c == "shortlist" and rest in ([], ["--with-claims"], ["--with-dependencies"],
+                                       ["--with-dependencies", "--compact"]):
+        cmd_shortlist(with_claims=bool(rest), with_dependencies="--with-dependencies" in rest,
+                      compact="--compact" in rest)
+    elif c == "shortlist" and rest[:1] == ["--expand"]:
+        expand_previews(rest[1:])
+    elif c == "claimable" and rest: cmd_claimable(rest)
+    elif c == "chat-pending" and not rest: cmd_chat_pending()
+    elif c == "chat-ready" and not rest: cmd_chat_ready()
+    elif c == "ask-marker" and len(rest) == 1: cmd_ask_marker(rest[0])
+    elif c == "ask-marker" and len(rest) == 2 and rest[1] == "--question":
+        cmd_ask_marker(rest[0], question=True)
+    elif c == "verify-mode": cmd_verify_mode(rest)
+    elif c == "parallel": cmd_parallel(rest)
+    elif c == "verify-env" and rest: cmd_verify_env(rest[0], rest[1:])
+    elif c == "verify-prep" and len(rest) == 2: cmd_verify_prep(*rest)
+    elif c == "verify-run": cmd_verify_run_entry(rest)
+    elif c == "verify-confirm" and len(rest) == 2: cmd_verify_confirm(*rest)
+    elif c == "verify-collect" and rest: cmd_verify_collect(rest[0], rest[1:])
+    else:
+        bad_usage(a)
+
+
+def bad_usage(a: list) -> None:
+    # GOO-869: one usage line, not the whole 20 KB text (`--help` prints that).
+    line = usage_line(a[0])
+    die(f"bad usage: {' '.join(a)}\n" + (f"usage: factory {line}\n" if line else "")
+        + "`factory --help` lists every command")
+
+
+def usage_line(c: str) -> str | None:
+    """The usage text's signature line for command `c`, or None."""
+    for line in (__doc__ or "").split("Commands:\n", 1)[-1].splitlines():
+        m = re.match(r"  (\S.*?)(?= {2,}|$)", line)
+        if m and any(alt.split()[:1] == [c] for alt in m.group(1).split(" | ")):
+            return m.group(1)
+    return None
+
+
+def run() -> None:
+    """main() with a last guard: an uncaught exception is a helper bug, never
+    an answer. Exit 1 means CHANGES, WAIT or "nothing to do" to callers, so a
+    traceback must not end in it: exit 6, loops stop and report."""
+    try:
+        if len(sys.argv) > 1 and sys.argv[1] in VERIFY_CLEAN_CMDS:
+            verify_clean_env()   # review r1, major: never in main(), which tests call in-process
+        main()
+    except SystemExit:
+        raise
+    except Exception:
+        import traceback
+        print("factory: INTERNAL ERROR (a helper bug: stop and report it; never retry it or "
+              "read it as a refusal)", file=sys.stderr)
+        traceback.print_exc(file=sys.stderr)
+        sys.exit(6)
+    finally:
+        store_release_pending()   # GOO-883: a take whose Linear save never landed
+
+
+# ------------------------------------------------------- the module class --
+class HelperModule(type(sys)):
+    """GOO-882: the class of this module object. The repo constants are
+    CTX's attributes, not module globals, so F.REPO, F.GH_REPO, ... (the
+    tests read and set them on the loaded helper; factory-bisect reads
+    them) go to CTX: one property per name in REPO_KEYS. GOO-895: `del
+    F.<key>` resets the key to the active profile's value
+    (reset_repo_key)."""
+
+
+def this_module():
+    """This module's object: in sys.modules (run as a script, or imported),
+    else a local of a caller (a loader's exec_module(module): the tests and
+    factory-bisect load the helper so, unregistered), else a referrer of
+    this namespace."""
+    g = globals()
+    mod = sys.modules.get(g.get("__name__"))
+    if getattr(mod, "__dict__", None) is g:
+        return mod
+    f = sys._getframe(1)
+    while f is not None:
+        for v in list(f.f_locals.values()):
+            if isinstance(v, type(sys)) and v.__dict__ is g:
+                return v
+        f = f.f_back
+    import gc
+    for v in gc.get_referrers(g):
+        if isinstance(v, type(sys)) and v.__dict__ is g:
+            return v
+    raise RuntimeError("factory: the helper's module object is not reachable")
+
+
+def set_module_class() -> None:
+    for key in REPO_KEYS:
+        setattr(HelperModule, key, property(lambda self, key=key: getattr(CTX, key),
+                                            lambda self, value, key=key: setattr(CTX, key, value),
+                                            lambda self, key=key: reset_repo_key(key),
+                                            doc=f"CTX.{key}"))
+    this_module().__class__ = HelperModule
+
+
+set_module_class()
+
+
+if __name__ == "__main__":
+    run()

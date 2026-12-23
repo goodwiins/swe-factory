@@ -1,0 +1,635 @@
+#!/usr/bin/python3 -IS
+"""Hooks for owner answers to factory questions given in chat (GAPS G4;
+the owner chose "chat hook, no tap" on 2026-11-26).
+
+- PreToolUse AskUserQuestion: check the host and current question, then
+  save the tool call and scope before display. A completed, verified
+  transcript result can recover an answer if the post hook never arrives.
+  Redirect nested sessions to an owner-started Claude Code session or Linear.
+- UserPromptSubmit: a prompt whose first line is `owner:` (any case), then a
+  job id (2026-11-26-some-slug) or a Linear id (GOO-123), then the answer
+  (the rest of that line and every later line) is recorded. Anything else is
+  not.
+- PostToolUse AskUserQuestion: every question whose text holds
+  `[owner-answer <job id or GOO-n>]` is recorded with the chosen answer
+  (label or labels, as the tool returns them) and any notes from its
+  annotations.
+
+One JSON line per capture in ~/.claude/factory/owner-chat/<id>.jsonl (file
+0600, folder 0700): source (prompt|ask), id, text (or question and answer,
+the question's options with their descriptions and the chosen labels),
+session_id, transcript_path, ts, claude_ancestors (fix round 4: the number
+of Claude Code processes above the hook; `F answers` accepts only 1, so a
+session started from a session's shell, under script, unbuffer or expect,
+never makes an owner answer), chain (fix round 4.1: the processes above the
+hook up to the one launchd started; `F answers` rejects a claude
+whose parent is launchd, a host it does not list and an entrypoint that is
+not the host's; fix round 4.2: each process also by the real path of its
+executable and its code signature, since `ps` names are argv[0]), and a
+checksum. For preflight the checksum covers the job, session, tool call,
+question, options, current scope and previous deferral. The legacy formats
+cover the exact prompt or question, answer and notes. `F answers <job>` accepts a record
+only when that session transcript holds the entry the harness wrote.
+The collector keeps a local dialog answer on the job's home Mac.
+
+SessionStart and an explicit /swe-factory answers prompt record the live
+hook for `F chat-ready` (including after a plugin reload). The recording hooks print a short
+additionalContext line on success ("owner answer captured for <id>", then
+the step that collects it: `F chat-pending` lists the waiting jobs,
+`F answers <job>` verifies and records the decision), and one line per answer they could
+not record, with a retry hint. The preflight can deny a dialog before the
+user sees it. All events make no network call, keep answer text out of
+their output and exit 0 even on error (logged by type to
+logs/owner-chat.log). Runs under /usr/bin/python3 (3.9) with -I.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import fcntl
+import hashlib
+import json
+import os
+import re
+import runpy
+import stat
+import sys
+import time
+from pathlib import Path
+
+# GOO-1045: when this run began (module import, before stdin is read): the
+# walk's time budget (SIG_BUDGET) counts from here.
+T0 = time.monotonic()
+FACTORY = Path.home() / ".claude" / "factory"
+CHAT_DIR = FACTORY / "owner-chat"          # tests patch these
+LOG = FACTORY / "logs" / "owner-chat.log"
+# Same rules as the helper (CHAT_ID, CHAT_PROMPT, CHAT_MARKER in bin/factory).
+CHAT_ID = r"(?:\d{4}-\d{2}-\d{2}-[a-z0-9](?:[a-z0-9-]{0,100}[a-z0-9])?|goo-\d{1,7})"
+CHAT_PROMPT = re.compile(r"[ \t]*owner[ \t]*:[ \t]*(" + CHAT_ID + r")(?![a-z0-9-])[ \t]*(.*)",
+                         re.I)
+CHAT_MARKER = re.compile(r"\[owner-answer[ \t]+([A-Za-z0-9][A-Za-z0-9._-]{0,120})"
+                         r"(?:[ \t]+q=([0-9a-f]{12}))?\]", re.I | re.ASCII)
+TEXT_MAX = 64 * 1024  # characters of one answer kept
+HOOK_REV = 2  # matched by CHAT_HOOK_REV in bin/factory
+SESSION_ID = re.compile(r"[A-Za-z0-9-]{1,128}")
+RETRY = "Retry from a fresh owner session or answer on the job's Linear issue."
+# What collects the record (fix round 2: the hook only records; nothing else
+# would run `F answers` in a session that did not ask).
+NEXT = ("; collect it now: run `~/.claude/factory/bin/factory chat-pending`, then "
+        "`~/.claude/factory/bin/factory answers <job id>` for each job it lists "
+        "(use --cleanup only for cleanup rows)")
+
+
+PS = "/bin/ps"
+CODESIGN = "/usr/bin/codesign"
+LIBPROC = "/usr/lib/libproc.dylib"
+# The desktop app's own process is "Claude" (capital C); its Claude Code
+# session runs as .../claude.app/Contents/MacOS/claude. Only the app's main
+# process is left out of the count.
+DESKTOP_MAIN = re.compile(r"/Claude\.app/Contents/MacOS/Claude$")
+# Fix round 4.2 (review 4.2, major): `ps -o comm=` on macOS shows argv[0],
+# which any process sets (a link named cc, `exec -a`, os.execv). So each
+# process is also recorded by what the kernel says it runs: the real path of
+# its executable (proc_pidpath) and the code signature of the running code
+# (/usr/bin/codesign on the pid, checked against Apple's roots). Claude Code
+# is the code Anthropic signs as com.anthropic.claude-code (team
+# Q6L2SF6YDW): a link resolves to it, a copy keeps the signature, a re-signed
+# copy loses the team and is not Claude Code to `F answers`.
+CC_SIG = ("com.anthropic.claude-code", "Q6L2SF6YDW")
+SIG_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,200}")
+# GOO-1045: on a busy Mac (load 50 to 330) `codesign -v` on Claude Code (a
+# 300 MB binary it hashes in full) ran past the old 4 s cap per call, so the
+# session's process was recorded unsigned and the owner's answers rejected.
+# One budget now covers the run from T0 (stdin, ps, then codesign; the
+# hook's timeout is 10 s, which also covers the Python start-up before T0).
+# The session's Claude Code process is checked first and
+# may use all of it but SIG_RESERVE, which is kept for the other processes
+# (the desktop app, disclaimer, a terminal or VS Code: their checks take a
+# fraction of Claude Code's).
+SIG_BUDGET = 8.0
+SIG_RESERVE = 2.0
+# chat_host (bin/factory) matches these by path only and reads no anchor:
+# the system shells and /usr/bin/login (CHAT_SHELLS, CHAT_LOGIN), on the
+# sealed system volume, whose code is Apple's and never Claude Code's. No
+# codesign for them. herdr and the desktop app's session server are matched
+# by path only too, but at paths the user can write: their identifier is
+# still read (`codesign -dv`, fast), since the Claude count reads it (a
+# Claude Code binary put at such a path still counts); never the slow check.
+SIG_SKIP = ("/bin/zsh", "/bin/bash", "/bin/sh", "/bin/dash", "/bin/ksh", "/bin/tcsh",
+            "/bin/csh", "/usr/bin/login")
+
+
+def pidpath(pid: int):
+    """The real path of the process's executable (the kernel's, not argv[0]),
+    else None."""
+    try:
+        import ctypes
+        lib = ctypes.CDLL(LIBPROC, use_errno=True)
+        buf = ctypes.create_string_buffer(4096)
+        n = lib.proc_pidpath(ctypes.c_int(pid), buf, ctypes.c_uint32(4096))
+    except (OSError, AttributeError, ValueError):
+        return None
+    return buf.value.decode("utf-8", "replace") if n > 0 else None
+
+
+def signature(pid: int, deadline: float, full: bool = True):
+    """The running process's code signature as {"id", "team", "anchor"}, else
+    None (unsigned, gone or codesign failed). anchor is "apple"
+    (Apple's own code: `anchor apple`), "developer" (`anchor apple generic`
+    with the leaf naming that team: a Developer ID or App Store signature) or
+    None (ad hoc, self-signed or invalid: id and team then prove nothing).
+    Out of time (GOO-1045): the same keys, anchor None, plus "error":
+    "timeout", so chat_host can say a retry can work; it never counts as
+    signed. full False reads the identifier and team only (anchor None).
+
+    `codesign -v` is kept on purpose (GOO-1045): it also hashes the file on
+    disk. Security.framework's dynamic check of a pid takes milliseconds,
+    but it passes a Developer ID binary changed after signing in a page the
+    process has not loaded yet; the kernel checks pages only as they load."""
+    import subprocess
+    late = {"id": None, "team": None, "anchor": None, "error": "timeout"}
+    left = deadline - time.monotonic()
+    if left <= 0:
+        return late
+    try:
+        r = subprocess.run([CODESIGN, "-dv", str(pid)], capture_output=True, text=True,
+                           errors="replace", timeout=left)
+    except subprocess.TimeoutExpired:
+        return late
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    f = dict(re.findall(r"(?m)^(Identifier|TeamIdentifier)=(.*)$", r.stderr))
+    ident = f.get("Identifier", "").strip()
+    team = f.get("TeamIdentifier", "").strip()
+    team = None if team in ("", "not set") else team
+    out = {"id": ident or None, "team": team, "anchor": None}
+    if not full or not SIG_WORD.fullmatch(ident) or (team and not SIG_WORD.fullmatch(team)):
+        return out
+    req = (f'anchor apple generic and identifier "{ident}" and certificate leaf[subject.OU] = '
+           f'"{team}"' if team else f'anchor apple and identifier "{ident}"')
+    left = deadline - time.monotonic()
+    if left <= 0:
+        return dict(out, error="timeout")
+    try:
+        v = subprocess.run([CODESIGN, "-v", f"-R={req}", str(pid)], capture_output=True,
+                           text=True, errors="replace", timeout=left)
+    except subprocess.TimeoutExpired:
+        return dict(out, error="timeout")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if v.returncode == 0:
+        out["anchor"] = "developer" if team else "apple"
+    return out
+
+
+def sig_plan(path) -> str:
+    """How much of a process's signature the hook reads (GOO-1045): "none"
+    for SIG_SKIP, "id" for herdr and the desktop app's session server
+    (identifier and team only), else "full"."""
+    if path in SIG_SKIP:
+        return "none"
+    home = str(Path.home())
+    if path == home + "/.local/bin/herdr" or re.fullmatch(
+            re.escape(home + "/.claude/remote/srv") + r"/[0-9a-f]{40}/server", path or ""):
+        return "id"
+    return "full"
+
+
+def signatures(procs, deadline: float) -> dict:
+    """{pid: signature()} for the chain's processes [(pid, path)], read in
+    order: first the first process above the hook whose path is not in
+    SIG_SKIP (a system shell or /usr/bin/login; in an owner's chain, the
+    session's Claude Code), with all the time left but SIG_RESERVE when
+    others follow, then the others in chain order with what is left."""
+    todo = [(pid, plan) for pid, plan in ((pid, sig_plan(path)) for pid, path in procs)
+            if plan != "none"]
+    out = {}
+    for k, (pid, plan) in enumerate(todo):
+        until = deadline - SIG_RESERVE if k == 0 and len(todo) > 1 else deadline
+        out[pid] = signature(pid, until, plan == "full")
+    return out
+
+
+def signed_claude(sig) -> bool:
+    return isinstance(sig, dict) and sig.get("anchor") == "developer" \
+        and (sig.get("id"), sig.get("team")) == CC_SIG
+
+
+def is_claude(comm: str, args: str = "", path=None, sig=None) -> bool:
+    """A Claude Code process: signed as Claude Code, or carrying its
+    identifier, or named claude by `ps` or by its real path (the native
+    binary; `claude bg-pty-host` and `claude bg-spare` too), or node/bun
+    running the npm package. Counting more is the safe side: `F answers`
+    accepts exactly one, and only one that is signed."""
+    if signed_claude(sig) or (isinstance(sig, dict) and sig.get("id") == CC_SIG[0]):
+        return True
+    for name in (comm.strip(), path or ""):
+        if not name or DESKTOP_MAIN.search(name):
+            continue
+        base = name.rsplit("/", 1)[-1]
+        first = base.split()[0].lower() if base.split() else ""
+        if first == "claude":
+            return True
+        if first in ("node", "bun") and "claude-code/cli" in args:
+            return True
+    return False
+
+
+def process_chain(*, include_pid: bool = False):
+    """(count, chain): how many Claude Code processes are above this hook,
+    and the chain of processes from the hook's parent up to the one launchd
+    started, as [{"comm": <ps command name, argv[0]>, "path": <real path of
+    the executable>, "sig": <signature()>, "claude": <is_claude()>}]. The
+    count is None when `ps` cannot tell; the chain is None when the walk does
+    not reach launchd (pid 1). One Claude process for a session the owner
+    started; two or more for a session started from a session (its Bash
+    tool, script, unbuffer, expect, `claude --bg`), whatever name it runs
+    under (fix round 4.2). Fix round 4.1: a claude orphaned to launchd
+    (nohup or `( ... & )` from a shell that has exited) counts 1, so `F
+    answers` also reads the chain: the claude's parent and the host at its
+    top. No arguments are kept."""
+    import subprocess
+    deadline = T0 + SIG_BUDGET  # GOO-1045: from the run's start; ps counts too
+    try:
+        left = min(5, deadline - time.monotonic())
+        if left <= 0:
+            raise subprocess.TimeoutExpired(PS, 0)
+        res = subprocess.run([PS, "-axww", "-o", "pid=,ppid=,comm="], capture_output=True,
+                             text=True, errors="replace", timeout=left)
+    except (OSError, subprocess.SubprocessError):
+        return None, None
+    if res.returncode != 0:
+        return None, None
+    rows = {}
+    for line in res.stdout.splitlines():
+        m = re.match(r"\s*(\d+)\s+(\d+)\s+(.*)$", line)
+        if m:
+            rows[int(m.group(1))] = (int(m.group(2)), m.group(3))
+    pid, n, procs = os.getppid(), 0, []
+    if pid not in rows:
+        return None, None
+    while pid > 1 and pid in rows and len(procs) < 128:
+        ppid, comm = rows[pid]
+        path = pidpath(pid)
+        args = ""
+        if any(x.rsplit("/", 1)[-1].split()[:1] in (["node"], ["bun"]) for x in (comm, path or "")):
+            left = min(5, deadline - time.monotonic())
+            try:
+                if left <= 0:
+                    raise subprocess.TimeoutExpired(PS, 0)
+                args = subprocess.run([PS, "-ww", "-o", "args=", "-p", str(pid)],
+                                      capture_output=True, text=True, errors="replace",
+                                      timeout=left).stdout
+            except (OSError, subprocess.SubprocessError):
+                return None, None
+        procs.append((pid, comm, path, args))
+        pid = ppid
+    sigs = signatures([(p, path) for p, _, path, _ in procs], deadline)
+    chain = []
+    for p, comm, path, args in procs:
+        # The signature is read after the walk: a process that now runs
+        # another executable (exec, or its pid reused) gets none recorded.
+        # The count still reads what was read: counting more is the safe side.
+        read = sigs.get(p)
+        sig = read if p not in sigs or pidpath(p) == path else None
+        cc = is_claude(comm, args, path, read)
+        n += cc
+        chain.append({"comm": comm.strip(), "path": path, "sig": sig, "claude": cc})
+        if cc and include_pid:
+            chain[-1]["pid"] = p
+    return n, (chain if pid == 1 else None)
+
+
+def claude_ancestors():
+    """The count alone (process_chain)."""
+    return process_chain()[0]
+
+
+def chain_info(*, include_pid: bool = False) -> dict:
+    """What the hook records about the processes above it (tests patch it)."""
+    n, chain = process_chain(include_pid=include_pid)
+    return {"claude_ancestors": n, "chain": chain}
+
+
+def chat_id(text: str) -> str:
+    return text.upper() if text.lower().startswith("goo-") else text.lower()
+
+
+def parse_prompt(prompt):
+    """(id, answer text) of an `owner: <id> <answer>` prompt, else None."""
+    if not isinstance(prompt, str):
+        return None
+    first, nl, rest = prompt.partition("\n")
+    m = CHAT_PROMPT.fullmatch(first.rstrip("\r"))
+    if not m:
+        return None
+    text = (m.group(2) + (nl + rest if nl else "")).strip()
+    return (chat_id(m.group(1)), text) if text else None
+
+
+def sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def now_iso() -> str:
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def as_dict(v) -> dict:
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except ValueError:
+            return {}
+    return v if isinstance(v, dict) else {}
+
+
+def preflight_owner_question(data: dict) -> None:
+    """Check the host and every marked decision before displaying a batch."""
+    if data.get("tool_name") != "AskUserQuestion":
+        return
+    questions = as_dict(data.get("tool_input")).get("questions")
+    if not isinstance(questions, list):
+        return
+    for question in questions:
+        text = question.get("question") if isinstance(question, dict) else None
+        if isinstance(text, str) and CHAT_MARKER.search(text):
+            break
+    else:
+        return
+
+    count, chain = process_chain()
+    # GOO-1045: a count of 0 with a signature read out of time is not final;
+    # chat_host says so.
+    late = any(isinstance(p.get("sig"), dict) and p["sig"].get("error") == "timeout"
+               for p in chain or [])
+    if chain and (count == 1 or (count == 0 and late)):
+        # Use the same host policy as F answers. One Claude process can also
+        # be an unattended session started by another application.
+        try:
+            helper = runpy.run_path(str(Path(__file__).with_name("factory")))
+            _, reason = helper["chat_host"]({"chain": chain})
+        except (OSError, KeyError, ImportError, SyntaxError):
+            reason = "The hook could not load the factory host check."
+        if reason is None:
+            problems, receipts = [], []
+            sid, tid, path = (data.get(k) for k in ("session_id", "tool_use_id", "transcript_path"))
+            seen = set()
+            for i, item in enumerate(questions, 1):
+                text = item.get("question") if isinstance(item, dict) else None
+                if isinstance(text, str) and CHAT_MARKER.search(text):
+                    try:
+                        rec = {}
+                        problem = helper["chat_dialog_problem"](text, seen, rec)
+                        if not problem:
+                            options = [{"label": o["label"], "description": o.get("description")}
+                                       for o in item.get("options") or []]
+                            # The job defines the choices, even when the
+                            # session appends context to its question.
+                            explicit = rec.pop("listed_options")
+                            if explicit and (item.get("multiSelect") or [o["label"] for o in options] != explicit):
+                                problems.append(f"question {i}: offer exactly the listed choices in order.")
+                                continue
+                            rec.update(source="ask", prepared=True,
+                                       id=CHAT_MARKER.search(text).group(1),
+                                       question=text, options=options, session_id=sid, tool_use_id=tid,
+                                       transcript_path=path, ts=now_iso(), claude_ancestors=count, chain=chain)
+                            rec["sha256"] = helper["chat_sha"](rec)
+                            receipts.append(rec)
+                    except (OSError, KeyError, TypeError, ValueError, AttributeError):
+                        problem = "Could not check this decision locally."
+                    if problem:
+                        problems.append(f"question {i}: {problem}")
+            if not problems:
+                if (not all(isinstance(x, str) and x for x in (sid, tid, path))
+                        or not SESSION_ID.fullmatch(sid) or Path(path).name != f"{sid}.jsonl"):
+                    problems.append("The host did not identify this dialog. Use Reply in Linear.")
+                else:
+                    try:
+                        for rec in receipts:
+                            append(rec)
+                    except (OSError, ValueError):
+                        problems.append("Unable to save the question receipt. Use Reply in Linear.")
+            if problems:
+                print(json.dumps({"hookSpecificOutput": {
+                    "hookEventName": "PreToolUse", "permissionDecision": "deny",
+                    "permissionDecisionReason": (
+                        "No dialog shown. " + " ".join(problems) +
+                        " Correct these questions before asking. Copy 'F ask-marker <job> --question' "
+                        "verbatim, or use 'F ask-marker <job>' for the full job marker."
+                    ),
+                }}))
+            return
+    elif count is not None and count > 1:
+        reason = f"This session is nested ({count} Claude Code processes above the hook)."
+    else:
+        reason = "The hook could not verify a single Claude Code session in the process chain."
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": (
+            f"{reason} End the owner-question queue in this session. Give the owner the "
+            "Linear issue links. Click Reply under the Factory question and type a decision, "
+            "or start Claude Code directly and run "
+            "`/swe-factory answers`."
+        ),
+    }}))
+
+
+def prompt_records(data: dict) -> list[dict]:
+    prompt = data.get("prompt")
+    got = parse_prompt(prompt)
+    if not got or len(prompt) > TEXT_MAX:
+        return []
+    ident, text = got
+    return [{"source": "prompt", "id": ident, "text": text, "prompt": prompt, "sha256": sha(prompt)}]
+
+
+def ask_records(data: dict) -> tuple[list[dict], list[str]]:
+    if data.get("tool_name") != "AskUserQuestion":
+        return [], []
+    resp = as_dict(data.get("tool_response"))
+    tin = as_dict(data.get("tool_input"))
+    questions = tin.get("questions") or []
+    answers = as_dict(resp.get("answers"))
+    notes_by_q = as_dict(resp.get("annotations"))
+    tool_use_id = data.get("tool_use_id")
+    out, errors = [], []
+    for q in questions if isinstance(questions, list) else []:
+        qt = q.get("question") if isinstance(q, dict) else None
+        if not isinstance(qt, str):
+            continue
+        markers = list(CHAT_MARKER.finditer(qt))
+        if not markers:
+            continue
+        m = markers[0]
+        ident = m.group(1)
+        ans = answers.get(qt)
+        if len(markers) != 1:
+            errors.append(f"owner answer not recorded for {ident}: the question has multiple job markers")
+            continue
+        if not isinstance(tool_use_id, str) or not tool_use_id:
+            errors.append(f"owner answer not recorded for {ident}: the answer has no tool call ID")
+            continue
+        if not isinstance(ans, str) or not ans.strip() or len(ans) > TEXT_MAX:
+            errors.append(f"owner answer not recorded for {ident}: no usable answer matched the question asked")
+            continue
+        ann = notes_by_q.get(qt)
+        notes = ann.get("notes") if isinstance(ann, dict) else None
+        notes = notes if isinstance(notes, str) and notes.strip() else None
+        labels = [o.get("label") for o in q.get("options") or []
+                  if isinstance(o, dict) and isinstance(o.get("label"), str)
+                  and o["label"] in [x.strip() for x in ans.split(", ")]]
+        bare = CHAT_MARKER.sub("", qt).strip()
+        text = ans.strip() + (f"\n\nNotes: {notes.strip()}" if notes else "") + \
+            (f"\n\nQuestion: {bare}" if bare else "")
+        options = [{"label": o.get("label"), "description": o.get("description")}
+                   for o in q.get("options") or [] if isinstance(o, dict)]
+        rec = {"source": "ask", "id": ident, "question": qt, "answer": ans,
+               "labels": labels, "options": options, "notes": notes, "text": text, "tool_use_id": tool_use_id,
+               "sha256": sha(f"{qt}\n{ans}" + (f"\n{notes}" if notes else ""))}
+        out.append(rec)
+    return out, errors
+
+
+def open_chat_file(name: str, flags: int) -> int:
+    CHAT_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    st = os.lstat(CHAT_DIR)
+    if not stat.S_ISDIR(st.st_mode):
+        raise OSError("owner-chat is not a folder")
+    if stat.S_IMODE(st.st_mode) != 0o700:
+        os.chmod(CHAT_DIR, 0o700)
+    fd = os.open(str(CHAT_DIR / name),
+                 flags | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.getuid():
+        os.close(fd)
+        raise OSError("owner-chat record must be a regular file with one name owned by this user")
+    return fd
+
+
+def append(rec: dict) -> None:
+    """Append one owner record, deduplicating repeated delivery of a tool result."""
+    fd = open_chat_file(f"{rec['id']}.jsonl", os.O_RDWR | os.O_APPEND)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.fchmod(fd, 0o600)
+        if rec.get("source") == "ask" and rec.get("tool_use_id"):
+            # A delivery from a different host chain is separate evidence.
+            # A rejected capture must never suppress a later valid capture.
+            identity = ("prepared", "session_id", "transcript_path", "tool_use_id", "question", "options",
+                        "claude_ancestors", "chain")
+            with os.fdopen(fd, encoding="utf-8", errors="replace", closefd=False) as old:
+                for line in old:
+                    seen = as_dict(line)
+                    if seen.get("source") == "ask" and all(seen.get(k) == rec.get(k) for k in identity):
+                        if seen.get("sha256") != rec["sha256"]:
+                            raise ValueError("conflicting answer for this tool call")
+                        return
+        offset = os.lseek(fd, 0, os.SEEK_END)
+        line = (json.dumps(rec, ensure_ascii=False) + "\n").encode()
+        if os.write(fd, line) != len(line):
+            os.ftruncate(fd, offset)
+            raise OSError("incomplete owner-chat write")
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def record_readiness(data: dict) -> None:
+    sid = data.get("session_id")
+    if not isinstance(sid, str) or not SESSION_ID.fullmatch(sid):
+        return
+    line = (json.dumps({"revision": HOOK_REV, "session_id": sid, **chain_info(include_pid=True)})
+            + "\n").encode()
+    fd = open_chat_file(f"{sid}.ready", os.O_WRONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.fchmod(fd, 0o600)
+        os.ftruncate(fd, 0)
+        if os.write(fd, line) != len(line):
+            raise OSError("incomplete owner-chat readiness write")
+    finally:
+        os.close(fd)
+
+
+def log(msg: str) -> None:
+    try:
+        LOG.parent.mkdir(parents=True, exist_ok=True)
+        with LOG.open("a") as fh:
+            fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n")
+    except OSError:
+        pass
+
+
+def main() -> int:
+    data = None
+    try:
+        data = json.loads(sys.stdin.read() or "{}")
+        if not isinstance(data, dict):
+            return 0
+        event = data.get("hook_event_name")
+        if event == "PreToolUse":
+            preflight_owner_question(data)
+            return 0
+        errors = []
+        if event == "UserPromptSubmit":
+            # A plugin reload does not replay SessionStart. Only the live
+            # prompt hook may refresh its evidence. This is never a decision.
+            prompt = data.get("prompt")
+            if isinstance(prompt, str) and re.fullmatch(
+                    r"/swe-factory(?::swe-factory)?[ \t]+answers", prompt.strip(), re.I):
+                record_readiness(data)
+                return 0
+            recs = prompt_records(data)
+        elif event == "PostToolUse":
+            recs, errors = ask_records(data)
+        elif event == "SessionStart":
+            record_readiness(data)
+            return 0
+        else:
+            return 0
+        ids = []
+        info = chain_info() if recs else {}
+        for rec in recs:
+            rec.update(session_id=data.get("session_id"), transcript_path=data.get("transcript_path"),
+                       ts=now_iso(), claude_ancestors=info.get("claude_ancestors"),
+                       chain=info.get("chain"))
+            try:
+                append(rec)
+            except (OSError, ValueError) as e:
+                log(f"error: {type(e).__name__}")
+                errors.append(f"owner answer not recorded for {rec['id']}: the local store could not "
+                              "accept this delivery")
+                continue
+            if rec["id"] not in ids:
+                ids.append(rec["id"])
+        lines = [f"owner answer captured for {', '.join(ids)}{NEXT}"] if ids else []
+        if errors:
+            lines.extend(errors)
+            lines.append(RETRY)
+        if lines:
+            print(json.dumps({"hookSpecificOutput": {
+                "hookEventName": event,
+                "additionalContext": "\n".join(lines)}}))
+    except Exception as e:
+        log(f"error: {type(e).__name__}")
+        if isinstance(data, dict) and data.get("tool_name") == "AskUserQuestion":
+            if data.get("hook_event_name") == "PreToolUse":
+                print(json.dumps({"hookSpecificOutput": {
+                    "hookEventName": "PreToolUse", "permissionDecision": "deny",
+                    "permissionDecisionReason": "Unable to verify this question. Use Reply in Linear."}}))
+            elif data.get("hook_event_name") == "PostToolUse":
+                print(json.dumps({"hookSpecificOutput": {
+                    "hookEventName": "PostToolUse",
+                    "additionalContext": "Delivery unconfirmed. Check F answers before asking again."}}))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except BaseException:
+        pass
+    sys.exit(0)

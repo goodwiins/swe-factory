@@ -1,0 +1,251 @@
+{
+  "config": {
+    "argv": [
+      "/opt/homebrew/Cellar/node@24/24.22.3_1/bin/node",
+      "<WT>/node_modules/.bin/playwright",
+      "test",
+      "--config=playwright.verify.config.ts",
+      "--repeat-each=2"
+    ],
+    "configFile": "<WT>/frontend/playwright.verify.config.ts",
+    "rootDir": "<WT>/frontend/e2e/verify",
+    "failOnFlakyTests": false,
+    "forbidOnly": false,
+    "fullyParallel": false,
+    "globalSetup": null,
+    "globalTeardown": null,
+    "globalTimeout": 0,
+    "grep": {},
+    "grepInvert": null,
+    "maxFailures": 0,
+    "metadata": {
+      "actualWorkers": 1
+    },
+    "preserveOutput": "always",
+    "projects": [
+      {
+        "outputDir": "<OUT>/pw",
+        "repeatEach": 2,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "",
+        "name": "",
+        "testDir": "<WT>/frontend/e2e/verify",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 60000
+      }
+    ],
+    "filteredProjects": [
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "<OUT>/pw",
+        "repeatEach": 2,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "name": "",
+        "testDir": "<WT>/frontend/e2e/verify",
+        "snapshotDir": "<WT>/frontend/e2e/verify",
+        "testIgnore": [],
+        "testMatch": "**/*.@(spec|test).?(c|m)[jt]s?(x)",
+        "timeout": 60000,
+        "use": {
+          "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.8127.18 Safari/537.36",
+          "viewport": {
+            "width": 1280,
+            "height": 800
+          },
+          "screen": {
+            "width": 1920,
+            "height": 1080
+          },
+          "deviceScaleFactor": 1,
+          "isMobile": false,
+          "hasTouch": false,
+          "defaultBrowserType": "chromium",
+          "baseURL": "http://127.0.0.1:4311",
+          "colorScheme": "light",
+          "trace": "off",
+          "video": "off"
+        },
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "__projectId": ""
+      }
+    ],
+    "quiet": false,
+    "reporter": [
+      [
+        "list",
+        null
+      ],
+      [
+        "json",
+        {
+          "outputFile": "<OUT>/report.json"
+        }
+      ]
+    ],
+    "reportSlowTests": {
+      "max": 5,
+      "threshold": 300000
+    },
+    "shard": null,
+    "tags": [],
+    "updateSnapshots": "default",
+    "updateSourceMethod": "patch",
+    "version": "1.65.0",
+    "workers": 1,
+    "webServer": {
+      "command": "env NEXT_TELEMETRY_DISABLED=1 NEXT_PUBLIC_VISUAL_TEST_FIXTURES=1 BACKEND_URL=http://127.0.0.1:9 NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:4311/api/v1 NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:9 NEXT_PUBLIC_SUPABASE_ANON_KEY=visual-test-anon-key corepack pnpm@10.18.2 exec next dev --hostname 127.0.0.1 --port 4311",
+      "url": "http://127.0.0.1:4311/verify-ready.txt",
+      "reuseExistingServer": false,
+      "timeout": 150000,
+      "stdout": "pipe",
+      "stderr": "pipe"
+    }
+  },
+  "suites": [
+    {
+      "title": "expect-fail.spec.ts",
+      "file": "expect-fail.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "expect-fail: wrong text on a page that renders",
+          "ok": false,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 12137,
+                  "error": {
+                    "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoHaveText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator:  getByTestId('verify-ok-label')\nExpected: \u001b[32m\"value-only-the-head-shows\"\u001b[39m\nReceived: \u001b[31m\"mocked-ok\"\u001b[39m\nTimeout:  10000ms\n\nCall log:\n\u001b[2m  - Expect \"toHaveText\" getByTestId('verify-ok-label') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for getByTestId('verify-ok-label')\u001b[22m\n\u001b[2m    24 × locator resolved to <p data-testid=\"verify-ok-label\">mocked-ok</p>\u001b[22m\n\u001b[2m       - unexpected value \"mocked-ok\"\u001b[22m\n",
+                    "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoHaveText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator:  getByTestId('verify-ok-label')\nExpected: \u001b[32m\"value-only-the-head-shows\"\u001b[39m\nReceived: \u001b[31m\"mocked-ok\"\u001b[39m\nTimeout:  10000ms\n\nCall log:\n\u001b[2m  - Expect \"toHaveText\" getByTestId('verify-ok-label') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for getByTestId('verify-ok-label')\u001b[22m\n\u001b[2m    24 × locator resolved to <p data-testid=\"verify-ok-label\">mocked-ok</p>\u001b[22m\n\u001b[2m       - unexpected value \"mocked-ok\"\u001b[22m\n\n    at <WT>/frontend/e2e/verify/expect-fail.spec.ts:8:53",
+                    "location": {
+                      "file": "<WT>/frontend/e2e/verify/expect-fail.spec.ts",
+                      "column": 53,
+                      "line": 8
+                    },
+                    "snippet": "   6 |   await page.goto('/visual-test/verify-ok');\n   7 |   await shot(page, 'expect-fail');\n>  8 |   await expect(page.getByTestId('verify-ok-label')).toHaveText('value-only-the-head-shows');\n     |                                                     ^\n   9 | });\n  10 |"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "<WT>/frontend/e2e/verify/expect-fail.spec.ts",
+                        "column": 53,
+                        "line": 8
+                      },
+                      "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoHaveText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator:  getByTestId('verify-ok-label')\nExpected: \u001b[32m\"value-only-the-head-shows\"\u001b[39m\nReceived: \u001b[31m\"mocked-ok\"\u001b[39m\nTimeout:  10000ms\n\nCall log:\n\u001b[2m  - Expect \"toHaveText\" getByTestId('verify-ok-label') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for getByTestId('verify-ok-label')\u001b[22m\n\u001b[2m    24 × locator resolved to <p data-testid=\"verify-ok-label\">mocked-ok</p>\u001b[22m\n\u001b[2m       - unexpected value \"mocked-ok\"\u001b[22m\n\n\n   6 |   await page.goto('/visual-test/verify-ok');\n   7 |   await shot(page, 'expect-fail');\n>  8 |   await expect(page.getByTestId('verify-ok-label')).toHaveText('value-only-the-head-shows');\n     |                                                     ^\n   9 | });\n  10 |\n    at <WT>/frontend/e2e/verify/expect-fail.spec.ts:8:53"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-11-25T06:01:48.752Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "<OUT>/pw/expect-fail-expect-fail-wrong-text-on-a-page-that-renders/error-context.md"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "<WT>/frontend/e2e/verify/expect-fail.spec.ts",
+                    "column": 53,
+                    "line": 8
+                  }
+                }
+              ],
+              "status": "unexpected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 1,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 10349,
+                  "error": {
+                    "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoHaveText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator:  getByTestId('verify-ok-label')\nExpected: \u001b[32m\"value-only-the-head-shows\"\u001b[39m\nReceived: \u001b[31m\"mocked-ok\"\u001b[39m\nTimeout:  10000ms\n\nCall log:\n\u001b[2m  - Expect \"toHaveText\" getByTestId('verify-ok-label') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for getByTestId('verify-ok-label')\u001b[22m\n\u001b[2m    24 × locator resolved to <p data-testid=\"verify-ok-label\">mocked-ok</p>\u001b[22m\n\u001b[2m       - unexpected value \"mocked-ok\"\u001b[22m\n",
+                    "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoHaveText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator:  getByTestId('verify-ok-label')\nExpected: \u001b[32m\"value-only-the-head-shows\"\u001b[39m\nReceived: \u001b[31m\"mocked-ok\"\u001b[39m\nTimeout:  10000ms\n\nCall log:\n\u001b[2m  - Expect \"toHaveText\" getByTestId('verify-ok-label') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for getByTestId('verify-ok-label')\u001b[22m\n\u001b[2m    24 × locator resolved to <p data-testid=\"verify-ok-label\">mocked-ok</p>\u001b[22m\n\u001b[2m       - unexpected value \"mocked-ok\"\u001b[22m\n\n    at <WT>/frontend/e2e/verify/expect-fail.spec.ts:8:53",
+                    "location": {
+                      "file": "<WT>/frontend/e2e/verify/expect-fail.spec.ts",
+                      "column": 53,
+                      "line": 8
+                    },
+                    "snippet": "   6 |   await page.goto('/visual-test/verify-ok');\n   7 |   await shot(page, 'expect-fail');\n>  8 |   await expect(page.getByTestId('verify-ok-label')).toHaveText('value-only-the-head-shows');\n     |                                                     ^\n   9 | });\n  10 |"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "<WT>/frontend/e2e/verify/expect-fail.spec.ts",
+                        "column": 53,
+                        "line": 8
+                      },
+                      "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoHaveText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator:  getByTestId('verify-ok-label')\nExpected: \u001b[32m\"value-only-the-head-shows\"\u001b[39m\nReceived: \u001b[31m\"mocked-ok\"\u001b[39m\nTimeout:  10000ms\n\nCall log:\n\u001b[2m  - Expect \"toHaveText\" getByTestId('verify-ok-label') with timeout 10000ms\u001b[22m\n\u001b[2m  - waiting for getByTestId('verify-ok-label')\u001b[22m\n\u001b[2m    24 × locator resolved to <p data-testid=\"verify-ok-label\">mocked-ok</p>\u001b[22m\n\u001b[2m       - unexpected value \"mocked-ok\"\u001b[22m\n\n\n   6 |   await page.goto('/visual-test/verify-ok');\n   7 |   await shot(page, 'expect-fail');\n>  8 |   await expect(page.getByTestId('verify-ok-label')).toHaveText('value-only-the-head-shows');\n     |                                                     ^\n   9 | });\n  10 |\n    at <WT>/frontend/e2e/verify/expect-fail.spec.ts:8:53"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-11-25T06:02:01.267Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "<OUT>/pw/expect-fail-expect-fail-wrong-text-on-a-page-that-renders-repeat1/error-context.md"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "<WT>/frontend/e2e/verify/expect-fail.spec.ts",
+                    "column": 53,
+                    "line": 8
+                  }
+                }
+              ],
+              "status": "unexpected"
+            }
+          ],
+          "id": "cc42504fad0b6535507f-d823151a2efbd315c949",
+          "file": "expect-fail.spec.ts",
+          "line": 3,
+          "column": 1
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-11-25T06:01:47.065Z",
+    "duration": 24726.233,
+    "expected": 0,
+    "skipped": 0,
+    "unexpected": 2,
+    "flaky": 0
+  }
+}

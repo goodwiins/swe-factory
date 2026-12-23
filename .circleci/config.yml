@@ -1,0 +1,200 @@
+version: 2.1
+
+commands:
+  test-package:
+    steps:
+      - run:
+          name: Check generated files and test plugin packaging
+          command: |
+            python -I scripts/build-plugin --check
+            python -m pip install --disable-pip-version-check -r .circleci/test-requirements.txt
+            python -m pytest tests/plugin -q --junitxml=test-results/packaging.xml
+
+  verify-checkout-base:
+    steps:
+      - run:
+          name: Verify the checkout base and plugin version
+          command: |
+            if [ -n "${CIRCLE_TAG:-}" ]; then
+              echo "Version check applies to branch builds."
+              exit 0
+            elif [ "${CIRCLE_BRANCH:-}" = release ] && [ -f tools/release-base ]; then
+              base_sha=$(git rev-parse HEAD^2)
+            elif [ "${CIRCLE_BRANCH:-}" = main ]; then
+              base_sha=$(git rev-parse HEAD^)
+            else
+              git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+              base_sha=$(git rev-parse origin/main)
+            fi
+            python -I .circleci/checkout-evidence.py \
+              --repository "$CIRCLE_PROJECT_USERNAME/$CIRCLE_PROJECT_REPONAME" \
+              --base "$base_sha" --workflow-id "$CIRCLE_WORKFLOW_ID" \
+              --branch "$CIRCLE_BRANCH" --job-number "$CIRCLE_BUILD_NUM" \
+              --output evidence/checkout-evidence.json
+            # Keep evidence tied to the source checkout. All package checks
+            # below run on the detached candidate after the client cutover.
+            if [ -f tools/release-base ] && [ "$CIRCLE_BRANCH" != release ]; then
+              git fetch --no-tags origin +refs/heads/release:refs/remotes/origin/release
+              python -I tools/release.py prepare
+            fi
+            python -I .circleci/check-release-version.py "$base_sha"
+
+jobs:
+  # GOO-1035: the same check as packaging-and-dashboard-python312, run first
+  # on its own. A head that does not contain main, or a shipped change with no
+  # new version, fails here in seconds and the other jobs do not start. The
+  # evidence artifact still comes from packaging-and-dashboard-python312.
+  checkout-base:
+    docker:
+      - image: cimg/python:3.12.16-node
+    resource_class: small
+    steps:
+      - checkout:
+          method: full
+      - verify-checkout-base
+
+  packaging-python39:
+    docker:
+      - image: cimg/python:3.9.25
+    resource_class: medium
+    steps:
+      - checkout:
+          method: full
+      - verify-checkout-base
+      - run:
+          # GOO-1040: the Macs run the helper, the guards and the hooks on
+          # /usr/bin/python3 (3.9); the payload suite runs on 3.12. Every
+          # tracked Python file must at least compile on 3.9.
+          name: Compile every Python file on Python 3.9
+          command: python -I .circleci/compile-py39.py
+      - test-package
+      - store_test_results:
+          path: test-results
+
+  packaging-and-dashboard-python312:
+    docker:
+      - image: cimg/python:3.12.16-node
+    resource_class: medium
+    steps:
+      - checkout:
+          method: full
+      - verify-checkout-base
+      - test-package
+      - run:
+          name: Test the offline eval grader
+          command: python -m unittest discover -s evals -p 'test_*.py'
+      - run:
+          name: Test dashboard with Node
+          command: |
+            node --version
+            python -m pytest ui/tests -q -rs --junitxml=test-results/dashboard.xml
+      - store_test_results:
+          path: test-results
+      - store_artifacts:
+          path: evidence/checkout-evidence.json
+          destination: checkout-evidence.json
+
+  factory-payload-linux:
+    docker:
+      - image: cimg/python:3.12.16-node
+    resource_class: medium
+    # GOO-1037: four containers, each running whole test files picked by file
+    # timings. test_bisect.py alone takes about a quarter of the suite's time,
+    # so a fifth container would not shorten the job.
+    parallelism: 4
+    environment:
+      UV_PYTHON: "3.12"
+    steps:
+      - checkout
+      - run:
+          name: Install gitleaks, Python and the test packages
+          command: |
+            # The commit tests run the real gitleaks, which fails closed when missing.
+            version=8.30.1
+            case "$(uname -m)" in
+              x86_64) arch=x64 sum=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb ;;
+              aarch64) arch=arm64 sum=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080 ;;
+              *) echo "No pinned gitleaks for $(uname -m)." >&2; exit 1 ;;
+            esac
+            tarball="gitleaks_${version}_linux_${arch}.tar.gz"
+            curl -fsSLo "/tmp/$tarball" \
+              "https://github.com/gitleaks/gitleaks/releases/download/v${version}/$tarball"
+            echo "$sum  /tmp/$tarball" | sha256sum -c -
+            tar -xzf "/tmp/$tarball" -C "$HOME/.local/bin" gitleaks
+            gitleaks version
+            # Under the image's pyenv Python, a child `ps` cuts its lines at 80
+            # columns and the hook watchdog tests cannot find their processes;
+            # uv's own Python 3.12 runs the suite, as the old GitHub job did.
+            uv python install 3.12
+            # The tests run with UV_OFFLINE=1; `factory sheets` runs uv with pillow.
+            uv run --no-project --with-requirements .circleci/test-requirements.txt python -I -c 'import pytest'
+            uv run --no-project --with pillow python -I -c 'from PIL import Image'
+      - run:
+          name: Test the factory payload on Linux
+          command: |
+            # The verifier refuses to run a test without /usr/bin/sandbox-exec and
+            # reads macOS process facts (ps -E, sandbox_check), so these verifier
+            # files run on a Mac only: bash .circleci/run-macos-tests.sh.
+            # Tests that need codesign, libproc or the builder sandbox skip here.
+            # Test homes live outside /tmp and /home, as under macOS's TMPDIR:
+            # some guard tests run from /tmp, and the guard never looks up /home.
+            export TMPDIR=/var/tmp/factory-tests UV_OFFLINE=1 FACTORY_UVX="$(command -v uvx)"
+            mkdir -p "$TMPDIR" test-results
+            ignore=(
+              --ignore=test_verify_min.py --ignore=test_verify_r31.py
+              --ignore=test_verify_s2.py --ignore=test_verify_s3.py
+              --ignore=test_verify_s4.py --ignore=test_verify_s5.py
+              --ignore=test_verify_vfix.py
+            )
+            # GOO-1037: this container runs its share of the test files. The
+            # script checks that the shares cover every file exactly once and
+            # records them; payload-split-check then checks that every
+            # container split the same way. junit_family=legacy writes the
+            # file attribute that the split matches timings by.
+            python -I .circleci/split-payload-tests.py "${ignore[@]}" \
+              --record split-records payload/factory/tests > "$TMPDIR/share"
+            mapfile -t share < "$TMPDIR/share"
+            if [ "${#share[@]}" = 0 ]; then
+              echo "No test files in this container's share."
+              exit 0
+            fi
+            ./run-tests.sh "${ignore[@]}" -o junit_family=legacy \
+              -rs --durations=10 --junitxml="$PWD/test-results/factory-payload.xml" \
+              "${share[@]}"
+      - store_test_results:
+          path: test-results
+      - persist_to_workspace:
+          root: split-records
+          paths:
+            - "*.json"
+
+  # GOO-1037: each payload container downloads the file timings itself, so
+  # two containers can split the files differently and run some twice and
+  # others never, while every container passes. This job fails unless all of
+  # them recorded the same files and shares.
+  payload-split-check:
+    docker:
+      - image: cimg/python:3.12.16-node
+    resource_class: small
+    steps:
+      - checkout
+      - attach_workspace:
+          at: split-records
+      - run:
+          name: Check that every payload container split the tests the same way
+          command: python -I .circleci/split-payload-tests.py --verify-records split-records
+
+workflows:
+  linux:
+    # Travis handles Linux CI. Keep the old jobs inactive on every event.
+    when: false
+    jobs:
+      - checkout-base
+      - packaging-python39:
+          requires: [checkout-base]
+      - packaging-and-dashboard-python312:
+          requires: [checkout-base]
+      - factory-payload-linux:
+          requires: [checkout-base]
+      - payload-split-check:
+          requires: [factory-payload-linux]

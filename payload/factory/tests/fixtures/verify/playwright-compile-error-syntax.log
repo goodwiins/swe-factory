@@ -1,0 +1,244 @@
+[WebServer] (node:20832) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:20847) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:20857) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] ▲ Next.js 16.4.5 (Turbopack)
+[WebServer] - Local:         http://127.0.0.1:4318
+[WebServer] - Network:       http://127.0.0.1:4318
+[WebServer] ✓ Ready in 224ms
+[WebServer] [@sentry/nextjs] Importing `withSentryConfig` from `@sentry/nextjs` is deprecated and will stop working in v11. Import it from `@sentry/nextjs/config` instead:
+[WebServer]   import { withSentryConfig } from '@sentry/nextjs/config';
+[WebServer] ⚠ React 18 support is deprecated in Next.js 16 and will be removed in Next.js 17. Please upgrade to React 19. Learn more: https://nextjs.org/docs/messages/react-version
+[WebServer] ✓ Running next.config.js took 320ms
+[WebServer] - Experiments (use with caution):
+[WebServer]   · clientTraceMetadata
+[WebServer]   ✓ optimizeCss
+[WebServer]   · optimizePackageImports
+[WebServer] 
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+
+Running 2 tests using 1 worker
+
+(node:21002) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+[WebServer] (node:21057) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] ⨯ ./frontend/app/visual-test/verify-syntax/page.tsx:5:53
+[WebServer] Error: Expression expected
+[WebServer]   3 | export default function VerifySyntax(): React.ReactElement {
+[WebServer]   4 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] > 5 |   return <div data-testid="verify-syntax-marker">{ (</div>;
+[WebServer]     |                                                     ^
+[WebServer]   6 | }
+[WebServer]   7 |
+[WebServer] 
+[WebServer] Parsing ecmascript source code failed
+[WebServer] 
+[WebServer] 
+[WebServer] 
+[WebServer] ./frontend/app/visual-test/verify-syntax/page.tsx:5:54
+[WebServer] Error: Unterminated regexp literal
+[WebServer]   3 | export default function VerifySyntax(): React.ReactElement {
+[WebServer]   4 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] > 5 |   return <div data-testid="verify-syntax-marker">{ (</div>;
+[WebServer]     |                                                      ^^^^^^
+[WebServer]   6 | }
+[WebServer]   7 |
+[WebServer] 
+[WebServer] Parsing ecmascript source code failed
+[WebServer] 
+[WebServer] 
+[WebServer] Time 2ms
+[WebServer]  GET /visual-test/verify-syntax 500 in 1188ms (next.js: 1112ms, proxy.ts: 3ms, application-code: 73ms)
+[WebServer] [browser] Uncaught Error: ./frontend/app/visual-test/verify-syntax/page.tsx:5:53
+[WebServer] Error: Expression expected
+[WebServer]   3 | export default function VerifySyntax(): React.ReactElement {
+[WebServer]   4 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] > 5 |   return <div data-testid="verify-syntax-marker">{ (</div>;
+[WebServer]     |                                                     ^
+[WebServer]   6 | }
+[WebServer]   7 |
+[WebServer] 
+[WebServer] Parsing ecmascript source code failed
+[WebServer] 
+[WebServer] 
+[WebServer] [browser] ./frontend/app/visual-test/verify-syntax/page.tsx:5:53
+[WebServer] Error: Expression expected
+[WebServer]   3 | export default function VerifySyntax(): React.ReactElement {
+[WebServer]   4 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] > 5 |   return <div data-testid="verify-syntax-marker">{ (</div>;
+[WebServer]     |                                                     ^
+[WebServer]   6 | }
+[WebServer]   7 |
+[WebServer] 
+[WebServer] Parsing ecmascript source code failed 
+[WebServer] [browser] ./frontend/app/visual-test/verify-syntax/page.tsx:5:54
+[WebServer] Error: Unterminated regexp literal
+[WebServer]   3 | export default function VerifySyntax(): React.ReactElement {
+[WebServer]   4 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] > 5 |   return <div data-testid="verify-syntax-marker">{ (</div>;
+[WebServer]     |                                                      ^^^^^^
+[WebServer]   6 | }
+[WebServer]   7 |
+[WebServer] 
+[WebServer] Parsing ecmascript source code failed 
+[WebServer] [browser] ./frontend/app/visual-test/verify-syntax/page.tsx:5:53
+[WebServer] Error: Expression expected
+[WebServer]   3 | export default function VerifySyntax(): React.ReactElement {
+[WebServer]   4 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] > 5 |   return <div data-testid="verify-syntax-marker">{ (</div>;
+[WebServer]     |                                                     ^
+[WebServer]   6 | }
+[WebServer]   7 |
+[WebServer] 
+[WebServer] Parsing ecmascript source code failed 
+[WebServer] [browser] ./frontend/app/visual-test/verify-syntax/page.tsx:5:54
+[WebServer] Error: Unterminated regexp literal
+[WebServer]   3 | export default function VerifySyntax(): React.ReactElement {
+[WebServer]   4 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] > 5 |   return <div data-testid="verify-syntax-marker">{ (</div>;
+[WebServer]     |                                                      ^^^^^^
+[WebServer]   6 | }
+[WebServer]   7 |
+[WebServer] 
+[WebServer] Parsing ecmascript source code failed 
+  ✘  1 e2e/verify/compile-error-syntax.spec.ts:3:1 › compile-error-syntax: fixture page has a syntax error (11.4s)
+(node:21909) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+[WebServer] ⨯ ./frontend/app/visual-test/verify-syntax/page.tsx:5:53
+[WebServer] Error: Expression expected
+[WebServer]   3 | export default function VerifySyntax(): React.ReactElement {
+[WebServer]   4 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] > 5 |   return <div data-testid="verify-syntax-marker">{ (</div>;
+[WebServer]     |                                                     ^
+[WebServer]   6 | }
+[WebServer]   7 |
+[WebServer] 
+[WebServer] Parsing ecmascript source code failed
+[WebServer] 
+[WebServer] 
+[WebServer] 
+[WebServer] ./frontend/app/visual-test/verify-syntax/page.tsx:5:54
+[WebServer] Error: Unterminated regexp literal
+[WebServer]   3 | export default function VerifySyntax(): React.ReactElement {
+[WebServer]   4 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] > 5 |   return <div data-testid="verify-syntax-marker">{ (</div>;
+[WebServer]     |                                                      ^^^^^^
+[WebServer]   6 | }
+[WebServer]   7 |
+[WebServer] 
+[WebServer] Parsing ecmascript source code failed
+[WebServer] 
+[WebServer] 
+[WebServer] Time 1ms
+[WebServer]  GET /visual-test/verify-syntax 500 in 31ms (next.js: 19ms, proxy.ts: 5ms, application-code: 7ms)
+[WebServer] [browser] Uncaught Error: ./frontend/app/visual-test/verify-syntax/page.tsx:5:53
+[WebServer] Error: Expression expected
+[WebServer]   3 | export default function VerifySyntax(): React.ReactElement {
+[WebServer]   4 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] > 5 |   return <div data-testid="verify-syntax-marker">{ (</div>;
+[WebServer]     |                                                     ^
+[WebServer]   6 | }
+[WebServer]   7 |
+[WebServer] 
+[WebServer] Parsing ecmascript source code failed
+[WebServer] 
+[WebServer] 
+[WebServer] [browser] ./frontend/app/visual-test/verify-syntax/page.tsx:5:53
+[WebServer] Error: Expression expected
+[WebServer]   3 | export default function VerifySyntax(): React.ReactElement {
+[WebServer]   4 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] > 5 |   return <div data-testid="verify-syntax-marker">{ (</div>;
+[WebServer]     |                                                     ^
+[WebServer]   6 | }
+[WebServer]   7 |
+[WebServer] 
+[WebServer] Parsing ecmascript source code failed 
+[WebServer] [browser] ./frontend/app/visual-test/verify-syntax/page.tsx:5:54
+[WebServer] Error: Unterminated regexp literal
+[WebServer]   3 | export default function VerifySyntax(): React.ReactElement {
+[WebServer]   4 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] > 5 |   return <div data-testid="verify-syntax-marker">{ (</div>;
+[WebServer]     |                                                      ^^^^^^
+[WebServer]   6 | }
+[WebServer]   7 |
+[WebServer] 
+[WebServer] Parsing ecmascript source code failed 
+[WebServer] [browser] ./frontend/app/visual-test/verify-syntax/page.tsx:5:53
+[WebServer] Error: Expression expected
+[WebServer]   3 | export default function VerifySyntax(): React.ReactElement {
+[WebServer]   4 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] > 5 |   return <div data-testid="verify-syntax-marker">{ (</div>;
+[WebServer]     |                                                     ^
+[WebServer]   6 | }
+[WebServer]   7 |
+[WebServer] 
+[WebServer] Parsing ecmascript source code failed 
+[WebServer] [browser] ./frontend/app/visual-test/verify-syntax/page.tsx:5:54
+[WebServer] Error: Unterminated regexp literal
+[WebServer]   3 | export default function VerifySyntax(): React.ReactElement {
+[WebServer]   4 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] > 5 |   return <div data-testid="verify-syntax-marker">{ (</div>;
+[WebServer]     |                                                      ^^^^^^
+[WebServer]   6 | }
+[WebServer]   7 |
+[WebServer] 
+[WebServer] Parsing ecmascript source code failed 
+  ✘  2 e2e/verify/compile-error-syntax.spec.ts:3:1 › compile-error-syntax: fixture page has a syntax error (10.2s)
+
+
+  1) e2e/verify/compile-error-syntax.spec.ts:3:1 › compile-error-syntax: fixture page has a syntax error 
+
+    Error: expect(locator).toBeVisible() failed
+
+    Locator: getByTestId('verify-syntax-marker')
+    Expected: visible
+    Timeout: 10000ms
+    Error: element(s) not found
+
+    Call log:
+      - Expect "toBeVisible" getByTestId('verify-syntax-marker') with timeout 10000ms
+      - waiting for getByTestId('verify-syntax-marker')
+
+
+      3 | test('compile-error-syntax: fixture page has a syntax error', async ({ page }) => {
+      4 |   await page.goto('/visual-test/verify-syntax');
+    > 5 |   await expect(page.getByTestId('verify-syntax-marker')).toBeVisible();
+        |                                                          ^
+      6 | });
+      7 |
+        at <WT>/frontend/e2e/verify/compile-error-syntax.spec.ts:5:58
+
+    Error Context: ../../runs/11-compile-error-syntax/pw/compile-error-syntax-compi-88624-ure-page-has-a-syntax-error/error-context.md
+
+  2) e2e/verify/compile-error-syntax.spec.ts:3:1 › compile-error-syntax: fixture page has a syntax error 
+
+    Error: expect(locator).toBeVisible() failed
+
+    Locator: getByTestId('verify-syntax-marker')
+    Expected: visible
+    Timeout: 10000ms
+    Error: element(s) not found
+
+    Call log:
+      - Expect "toBeVisible" getByTestId('verify-syntax-marker') with timeout 10000ms
+      - waiting for getByTestId('verify-syntax-marker')
+
+
+      3 | test('compile-error-syntax: fixture page has a syntax error', async ({ page }) => {
+      4 |   await page.goto('/visual-test/verify-syntax');
+    > 5 |   await expect(page.getByTestId('verify-syntax-marker')).toBeVisible();
+        |                                                          ^
+      6 | });
+      7 |
+        at <WT>/frontend/e2e/verify/compile-error-syntax.spec.ts:5:58
+
+    Error Context: ../../runs/11-compile-error-syntax/pw/compile-error-syntax-compi-88624-ure-page-has-a-syntax-error-repeat1/error-context.md
+
+  2 failed
+    e2e/verify/compile-error-syntax.spec.ts:3:1 › compile-error-syntax: fixture page has a syntax error 
+    e2e/verify/compile-error-syntax.spec.ts:3:1 › compile-error-syntax: fixture page has a syntax error 

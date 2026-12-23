@@ -1,0 +1,14 @@
+[
+ {
+  "pid": 42022,
+  "host": "203.0.113.1",
+  "port": 80,
+  "test": "blocked fetch, error uncaught"
+ },
+ {
+  "pid": 42022,
+  "host": "203.0.113.1",
+  "port": 80,
+  "test": "blocked fetch, error swallowed by code, then assertion"
+ }
+]

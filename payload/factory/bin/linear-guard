@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""PreToolUse hook for the Linear MCP tools.
+
+Factory sessions share the owner's account. The helper reserves question
+threads for direct owner replies. Legacy `Owner:` comments also count, so
+a session never writes one: `save_comment` is denied when its body is owner-prefixed, after
+stripping leading whitespace, zero-width and BOM characters, markdown
+decoration (`> * _ # ` ~ -`, list markers) and HTML tags and comments,
+with a fullwidth colon or letters, in any case.
+
+The Linear diff tools act on GitHub pull requests outside the factory's gates
+(privacy scan, `F evidence`): `merge_diff`, `update_diff`, `submit_diff_review`
+and `save_diff_comment` are denied outright. Factory PR text and merges go
+through gh and the factory helper.
+
+`save_comment` is checked on every string in its input, not only `body`
+(GOO-872), and an input that is not an object is denied.
+
+The hook runs for these five tool names on any MCP server (GOO-872: the
+claude.ai connector, a local `linear` server, Codex's apps). On an internal
+error it denies (fails closed) and logs the error: every tool it runs for
+either writes to a PR or may carry an `Owner:` comment. Runs under
+/usr/bin/python3 (3.9).
+
+GOO-1054: a hook that times out lets the call run. The guard has its own
+deadline, DEADLINE (7 s) after its first line (START, before the other
+imports): a call it has not decided by then is denied, and so is one whose
+start-up alone took that long. The hook that runs it
+(settings/factory-hooks.json) times out at 20 s with onFailure "block", like
+gh-guard's (GOO-1049): what START cannot count (the interpreter's start, the
+exit) has the 13 s after the guard's end, and a hook that times out all the
+same refuses the call.
+"""
+from __future__ import annotations
+
+import time
+
+# GOO-1054: when the hook started, read before the other imports (as
+# gh-guard, GOO-1049). The deadline counts from here.
+START = time.monotonic()
+
+import json
+import re
+import signal
+import sys
+import unicodedata
+from pathlib import Path
+
+FACTORY = Path.home() / ".claude" / "factory"
+LOG = FACTORY / "logs" / "linear-guard.log"  # tests patch this
+DEADLINE = 7.0  # GOO-1054: seconds after START; the hook's timeout is 20 s
+DIFF_TOOLS = {"merge_diff", "update_diff", "submit_diff_review", "save_diff_comment"}
+# GOO-872 (finding 14): also bidi controls, variation selectors, tag characters
+# and the other marks that show nothing; the same set in gh-guard,
+# linear-guard and the helper.
+INVISIBLE = re.compile("[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f"
+                       "\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u3164"
+                       "\ufe00-\ufe0f\ufeff\uffa0\U000e0000-\U000e007f\U000e0100-\U000e01ef]")
+
+
+def owner_prefixed(text: str) -> bool:
+    """Does the text start like an owner's answer, `Owner:`, under any markup:
+    whitespace, zero-width characters, `> * _ # ` ~ -` decoration, list
+    markers, HTML tags and comments, a fullwidth colon or letters, any case?
+    Same rule as gh-guard and the helper."""
+    # GOO-872: only the start is read, and the tag pattern stays linear
+    text = re.sub(r"<!--.*?(?:-->|$)", "", text[:4096], flags=re.S)
+    for line in text.splitlines():
+        t = unicodedata.normalize("NFKC", INVISIBLE.sub("", line))
+        t = re.sub(r"<[^<>]*>", "", t)
+        t = re.sub(r"[>*_#`~\\]", "", t).strip()
+        t = re.sub(r"^(?:[-+]\s*|\d+[.)]\s*)+", "", t).strip()
+        if not t:
+            continue
+        return bool(re.match(r"(?i)owner\s*[:：]", t))
+    return False
+
+
+def tool_short(name: str) -> str:
+    """The tool a server's tool name is (save_comment, merge_diff, ...).
+    PR #58 review: the hook's matcher takes any `_` before the tool
+    (mcp__tracker_save_comment), so the name's end is matched the same way,
+    as gh-guard reads an mcpl call."""
+    tail = name.rsplit("__", 1)[-1]
+    return next((t for t in sorted(DIFF_TOOLS) + ["save_comment"]
+                 if tail == t or tail.endswith("_" + t)), tail)
+
+
+def verdict(tool: str, args: dict) -> str | None:
+    """A reason to deny, or None to allow."""
+    short = tool_short(tool)
+    if short in DIFF_TOOLS:
+        return (f"Linear {short}: it writes to or merges a GitHub pull request outside "
+                "the factory's gates. Factory PR text and merges go through gh and "
+                "~/.claude/factory/bin/factory (pr-edit, pr-comment, evidence).")
+    if short != "save_comment":
+        return None
+    if not isinstance(args, dict):
+        return "a Linear save_comment whose input the guard cannot read"
+    # The helper's question_id reserves these thread roots on every Mac.
+    # The owner replies directly in Linear. Other threads are unaffected.
+    if any(str(args.get(k, "")).lower().startswith("fac70a11-") for k in ("parentId", "id")):
+        return "a write to a Factory decision thread reserved for the owner's reply"
+    if any(owner_prefixed(s) for s in strings(args)):
+        return ("a Linear comment that starts like an owner answer (`Owner:`): those "
+                "are the owner's own words, and a session never writes one.")
+    return None
+
+
+def strings(value, depth: int = 0):
+    """Every string in a tool input, keys aside, at any depth (GOO-872: a
+    body under another key, or in a list, is a comment's text too)."""
+    if depth > 20:
+        yield "Owner:"  # deeper than any real input: fail closed
+    elif isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from strings(v, depth + 1)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            yield from strings(v, depth + 1)
+
+
+def log(msg: str) -> None:
+    try:
+        LOG.parent.mkdir(parents=True, exist_ok=True)
+        with LOG.open("a") as fh:
+            fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n")
+    except OSError:
+        pass
+
+
+def time_left() -> float:
+    """Seconds until START + DEADLINE."""
+    return START + DEADLINE - time.monotonic()
+
+
+class Deadline(BaseException):
+    """GOO-1054: raised at DEADLINE. A BaseException, so no `except
+    Exception` in the checks can swallow it."""
+
+
+def _alarm(signum, frame):
+    raise Deadline(f"no verdict after {DEADLINE:g} s")
+
+
+def checked(raw_seen: list) -> str:
+    """The verdict on the hook's input, before DEADLINE: "" allows. An alarm
+    at DEADLINE stops a check that is still running, and a verdict reached
+    after it does not count."""
+    old, armed = None, False
+    try:
+        if time_left() <= 0:
+            raise Deadline("the start-up took the whole deadline")
+        try:
+            old = signal.signal(signal.SIGALRM, _alarm)
+            armed = True
+            signal.setitimer(signal.ITIMER_REAL, max(time_left(), 0.001))
+        except (ValueError, AttributeError):  # outside the main thread
+            pass
+        raw_seen[0] = sys.stdin.read()
+        data = json.loads(raw_seen[0])
+        ti = data.get("tool_input")
+        why = verdict(str(data.get("tool_name") or ""), {} if ti is None else ti)
+        if time_left() <= 0:
+            raise Deadline("the verdict came after the deadline")
+        return why
+    finally:
+        if armed:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, old)
+
+
+def main() -> int:
+    global START
+    if __name__ != "__main__":  # imported by a test: the call starts now
+        START = time.monotonic()
+    seen = [""]
+    try:
+        why = checked(seen)
+    except Deadline as e:
+        # GOO-1054: past the deadline the hook may time out, which lets the
+        # call run; every tool this hook runs for is a guarded write.
+        log(f"deadline: {e}")
+        why = f"a Linear write the guard could not check within {DEADLINE:g} s"
+    except Exception as e:
+        raw = seen[0]
+        # GOO-872: fail closed. The hook runs only for the diff tools and
+        # save_comment, and a comment the guard could not read may be an
+        # `Owner:` answer.
+        log(f"error: {e!r}")
+        hit = re.search(r"(%s|save_comment)" % "|".join(sorted(DIFF_TOOLS)), raw)
+        why = (f"Linear {hit.group(1) if hit else 'write'}: the guard hit an internal error "
+               "and could not check it")
+    if why:
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": f"Blocked {why}",
+        }}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

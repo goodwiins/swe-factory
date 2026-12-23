@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Check writes made by the Codex GitHub connector against Factory targets."""
+import json
+import re
+import runpy
+import subprocess
+import sys
+from pathlib import Path
+
+
+def gh_read(*args):
+    result = subprocess.run(["gh", "api", *args], capture_output=True, text=True, timeout=4)
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def check(event):
+    guard = runpy.run_path(str(Path(__file__).resolve().parents[1] / "payload/factory/bin/gh-guard"))
+    action = event["tool_name"].split("__github_", 1)[1].lstrip("_")
+    args = event["tool_input"]
+    bodies = [args.get(key) for key in ("body", "title", "comment", "review", "message", "commit_message", "commit_title")]
+    bodies.extend(item.get("body") for item in args.get("file_comments") or [])
+    text = [body for body in bodies if isinstance(body, str) and body.strip()]
+    if any(guard["owner_prefixed"](body) for body in text):
+        return "Factory reserves owner-prefixed messages for the owner."
+    if action == "create_issue":
+        return None
+    repo = args.get("repository_full_name") or args.get("repo_full_name")
+    number = args.get("pr_number") or args.get("issue_number")
+    if action == "dismiss_pull_request_review":
+        query = "query($id:ID!){node(id:$id){... on PullRequestReview{pullRequest{number repository{nameWithOwner}}}}}"
+        parent = gh_read("graphql", "-f", "query=" + query, "-f", "id=" + args["review_id"],
+                         "--jq", '.data.node.pullRequest | [.repository.nameWithOwner, .number] | @tsv').split()
+        if len(parent) == 2:
+            repo, number = parent
+    if not isinstance(repo, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+        return "Cannot identify the GitHub repository for this write."
+    prs, branches = guard["factory_targets"]()
+    if action == "create_pull_request":
+        return guard["branch_reason"](action, args.get("head") or args.get("head_branch"), branches)
+    if action in {"create_file", "update_file", "delete_file", "update_ref", "create_branch"}:
+        branch = args.get("branch_name") or args.get("branch")
+        if not branch and action in {"create_file", "update_file", "delete_file"}:
+            branch = gh_read(f"repos/{repo}", "--jq", ".default_branch") or None
+        return guard["branch_reason"](action, branch, branches, repo)
+    # As gh-guard's merge_verdict: a factory PR, or one the guard cannot
+    # classify, is merged (now or by auto-merge) and marked ready (or back to
+    # draft) only by the helper, which checks F evidence on its head first.
+    # The connector changes draft state only through its own tools;
+    # update_pull_request has no draft field. Other PRs pass.
+    gate = action in {"merge_pull_request", "enable_auto_merge",
+                      "mark_pull_request_ready_for_review", "convert_pull_request_to_draft"}
+    # The shared gh guard allows plain approvals and metadata-only edits.
+    if not text and not gate and action in {"add_review_to_pr", "update_issue", "update_pull_request"}:
+        return None
+    if action in {"update_issue_comment", "update_review_comment"}:
+        # The connector identifies an existing comment only by its own ID.
+        comment = args["comment_id"]
+        if type(comment) is not int or comment <= 0:
+            return "Cannot identify the GitHub comment for this write."
+        area, field = ("issues", "issue_url") if action == "update_issue_comment" else ("pulls", "pull_request_url")
+        parent_url = gh_read(f"repos/{repo}/{area}/comments/{comment}", "--jq", "." + field)
+        number = parent_url.rsplit("/", 1)[-1]
+    if not str(number).isdecimal():
+        return "Cannot identify the issue or pull request for this write."
+    reason = guard["factory_reason"](action, str(number), prs, branches, repo, event["cwd"])
+    return f"{reason}: {guard['MERGE_HINT']}" if reason and gate else reason
+
+
+if __name__ == "__main__":
+    try:
+        reason = check(json.load(sys.stdin))
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError, OSError, subprocess.TimeoutExpired):
+        reason = "Cannot check the target of this GitHub write."
+    if reason:
+        print(f"{reason} Use the Factory helper for a Factory write.", file=sys.stderr)
+        sys.exit(2)

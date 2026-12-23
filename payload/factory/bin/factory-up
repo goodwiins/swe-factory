@@ -1,0 +1,537 @@
+#!/usr/bin/env python3
+"""Watchdog that keeps the factory and merge loops alive in herdr.
+
+Run by launchd (~/Library/LaunchAgents/local.swe-factory.up.plist) at login
+and every 30 minutes. For each loop it makes sure a herdr workspace with a
+Claude agent of that name exists and is still looping. It only ever starts or
+re-prompts its own agents. It never kills anything, and it closes nothing,
+with one exception: the sessions of finished and long-parked jobs. Each run
+ends with `factory gc --apply`, which frees the venvs and worktrees of
+finished jobs, and then `factory-job-session close-finished`. That closes the
+herdr workspace of a job session only when `factory-job-session open` made
+it (it is recorded in job-sessions.json under its `fjob-` name), the job is
+merged, closed or abandoned, or has been parked (`pr-open`, `escalated`,
+`blocked`) for a day, and its agent is idle: the agent is asked to leave
+(`/exit`), and once it has left `herdr workspace close` runs on that one
+workspace. An agent still there after the wait keeps its workspace. No
+process is signalled, and no agent or workspace that the record does not
+name is ever closed. After that it runs `factory-job-session label`, which
+only reports display tokens to herdr, and `factory-job-session status
+--strays`, which only reads and logs what drifted (two workspaces with one
+label, an `fjob-` workspace no record names, a record whose workspace is gone
+or relabelled). GOO-1069: a line one of these steps printed in the
+previous run too is not logged again (up-sessions.json keeps the last run's
+lines), and up.log moves to up.log.1 once it passes LOG_ROTATE bytes.
+Then, even when herdr is down or a step before failed, it posts the owner's
+answers from chat that wait (`factory chat-pending`, then `factory answers
+<job>` for each job it lists; the owner's decision of 2026-11-30, so posting
+does not depend on a loop keeping that step).
+
+Extra dispatchers factory-2 through factory-4 run only for slots enabled
+by the owner. Lowering the count leaves existing sessions alone. The mode is
+read from the helper beside this file, never from the mode file, and any
+failed read (an exit other than 0, bad JSON, the 20 s timeout) counts as off.
+
+  factory-up            check the loops, start or re-prompt as needed
+  factory-up --dry-run  report what it would do, factory-2's decision too
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HOME = Path.home()
+# The loops' working folder only (herdr workspace cwd). The loops are one
+# per Mac and serve every repo profile: `F active` and `F list` cover the
+# jobs of all of them, and each job command switches to its own repo.
+REPO = HOME / "development" / "RAG_system"
+STATE = HOME / ".claude" / "factory" / "up-state.json"
+LOCK = HOME / ".claude" / "factory" / ".up.lock"
+# GOO-1069 (item 5): launchd sends this script's output here
+# (local.swe-factory.up.plist) and opens it again for each run, so a run
+# that finds it past LOG_ROTATE bytes moves it to up.log.1 (one old file
+# kept): this run's lines go to up.log.1, the next run's to a new up.log.
+UP_LOG = HOME / ".claude" / "factory" / "logs" / "up.log"
+LOG_ROTATE = 1 << 20
+# A /loop wakes at least every 30 min, so an agent whose state has not changed
+# for this long has lost its loop.
+STALE_SECONDS = 2 * 3600
+HERDR_TIMEOUT = 15
+START_TIMEOUT = 150  # agent start itself waits up to 120 s
+GC_TIMEOUT = 300
+
+LOOPS = [
+    {"name": "factory", "label": "factory", "prompt": "/loop /swe-factory next"},
+    {"name": "merge", "label": "merge", "prompt": "/loop /nous-merge-loop factory"},
+    {"name": "review", "label": "review", "prompt": "/loop /swe-review"},
+]
+# Bound the number of agents even on a bad helper response.
+MAX_SLOTS = 4
+DISPATCH_TITLES = {"factory": "Factory - Dispatch 1",
+                   **{f"factory-{k}": f"Factory - Dispatch {k}" for k in range(2, MAX_SLOTS + 1)}}
+SESSION_TITLES = {**DISPATCH_TITLES, "merge": "Factory - Merge", "review": "Factory - Review"}
+PARALLEL_TIMEOUT = 20
+# Each `factory-job-session` step (job_sessions): the script's timeout.
+# Only close-finished waits for agents to leave; `label` and `status
+# --strays` get less, so the three steps stay under the 900 s stale-lock age.
+SESSIONS_TIMEOUT = 300
+SIDE_TIMEOUT = 120
+# Owner answers from chat (post_answers): the helper's timeouts, in seconds.
+PENDING_TIMEOUT = 60
+ANSWERS_TIMEOUT = 300
+# GOO-911: the helper's own refusal prefix. Its files are not what
+# factory-sync installed, so it ran nothing: an exit 1 with this on stderr
+# is no answer ("none pending", "nothing new"), and each read logs it.
+REFUSED = "factory: refused: "
+
+DRY = "--dry-run" in sys.argv
+
+
+def log(msg: str) -> None:
+    print(f"{dt.datetime.now().isoformat(timespec='seconds')} {msg}", flush=True)
+
+
+def herdr(*args: str) -> dict | None:
+    try:
+        timeout = START_TIMEOUT if args[:2] == ("agent", "start") else HERDR_TIMEOUT
+        res = subprocess.run(["herdr", *args], capture_output=True, text=True, timeout=timeout)
+        data = json.loads((res.stderr or res.stdout) if res.returncode else res.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    # Only an explicit negative lookup permits a start. A timeout or broken
+    # reply says nothing about whether the loop is already running.
+    err = data.get("error")
+    if (args[:2] == ("agent", "get") and "result" not in data
+            and isinstance(err, dict) and err.get("code") == "agent_not_found"):
+        return {"error": err}
+    return data if not res.returncode and "error" not in data and isinstance(data.get("result"), dict) else None
+
+
+def workspaces_by_label(label: str) -> list | None:
+    data = herdr("workspace", "list") or {}
+    spaces = data.get("result", {}).get("workspaces")
+    if not isinstance(spaces, list) or not all(
+            isinstance(w, dict) and isinstance(w.get("workspace_id"), str) for w in spaces):
+        return None
+    return [w for w in spaces if w.get("label") == label]
+
+
+def shell_pane(ws: dict) -> str | None:
+    data = herdr("pane", "list", "--workspace", ws["workspace_id"]) or {}
+    panes = data.get("result", {}).get("panes")
+    if not isinstance(panes, list) or not all(
+            isinstance(p, dict) and isinstance(p.get("pane_id"), str) and p["pane_id"].strip()
+            for p in panes):
+        raise ValueError("pane list unavailable")
+    for p in panes:
+        if not p.get("agent") and p.get("agent_status") in (None, "unknown", "none"):
+            return p.get("pane_id")
+    return None
+
+
+def start(loop: dict) -> None:
+    found = workspaces_by_label(loop["label"])
+    if found is None:
+        log(f"{loop['name']}: workspace list unavailable; start deferred")
+        return
+    ws, pane = None, None
+    # The first with a free shell pane; a new workspace only when none has one.
+    for w in found:
+        try:
+            pane = shell_pane(w)
+        except ValueError:
+            log(f"{loop['name']}: pane list unavailable for {w['workspace_id']}; start deferred")
+            return
+        if pane:
+            ws = w
+            break
+    if len(found) > 1:
+        ids = ", ".join(w["workspace_id"] for w in found)
+        log(f"{loop['name']}: {len(found)} workspaces are labelled {loop['label']} ({ids}); "
+            + (f"using {ws['workspace_id']}" if ws else "none has a free shell pane"))
+    if not pane:
+        if DRY:
+            log(f"{loop['name']}: would create workspace {loop['label']}"); return
+        created = herdr("workspace", "create", "--label", loop["label"],
+                        "--cwd", str(REPO), "--no-focus")
+        root = (created or {}).get("result", {}).get("root_pane")
+        if not isinstance(root, dict) or not isinstance(root.get("pane_id"), str) or not root["pane_id"].strip():
+            log(f"{loop['name']}: workspace create failed"); return
+        pane = root["pane_id"]
+    if DRY:
+        log(f"{loop['name']}: would start claude in {pane} and send {loop['prompt']!r}"); return
+    # Effort applies to the whole dispatcher, including dependency judgments
+    # and owner replies. Jobs run in separate sessions with their own settings.
+    args = ["--name", SESSION_TITLES[loop["name"]]]
+    if loop["name"] in DISPATCH_TITLES:
+        args.extend(["--effort", "low"])
+    if not herdr("agent", "start", loop["name"], "--kind", "claude", "--pane", pane,
+                 "--timeout", "120000", "--", *args):
+        log(f"{loop['name']}: agent start failed in {pane}"); return
+    prompt(loop)
+
+
+def prompt(loop: dict) -> bool:
+    if DRY:
+        log(f"{loop['name']}: would send {loop['prompt']!r}"); return False
+    ok = herdr("agent", "prompt", loop["name"], loop["prompt"])
+    log(f"{loop['name']}: sent {loop['prompt']!r}" + ("" if ok else " (FAILED)"))
+    return bool(ok)
+
+
+def _parallel_read() -> tuple[str, int, str | None]:
+    """(mode, slots, why) from `factory parallel`: ("on", n, None),
+    ("shadow", 0, None) or ("off", 0, None); a failed read is
+    ("off", 0, <why>). It never reads the mode file itself."""
+    args = [str(Path(__file__).resolve().parent / "factory"), "parallel"]
+    try:
+        res = subprocess.run(args, capture_output=True, text=True, timeout=PARALLEL_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return ("off", 0, f"timeout after {PARALLEL_TIMEOUT} s")
+    except (OSError, subprocess.SubprocessError) as e:
+        return ("off", 0, str(e) or type(e).__name__)
+    if res.returncode != 0:
+        refused = _refused(res.stderr or "")
+        if refused:
+            log(f"parallel: {refused}")
+        return ("off", 0, f"exit {res.returncode}")
+    try:
+        got = json.loads(res.stdout)
+    except ValueError:
+        got = None
+    mode = got.get("mode") if isinstance(got, dict) else None
+    slots = got.get("slots") if isinstance(got, dict) else None
+    if mode in ("off", "shadow"):
+        return (mode, 0, None)
+    if mode == "on" and isinstance(slots, int) and not isinstance(slots, bool) and 0 <= slots <= MAX_SLOTS:
+        return ("on", slots, None)
+    return ("off", 0, "bad JSON")
+
+
+def parallel_slots() -> tuple[str, int]:
+    """This Mac's parallel mode and slots, as `factory parallel` prints them;
+    any failure is ("off", 0)."""
+    mode, slots, _ = _parallel_read()
+    return (mode, slots)
+
+
+def check(loop: dict, state: dict, now: float) -> None:
+    got = herdr("agent", "get", loop["name"])
+    if got and (got.get("error") or {}).get("code") == "agent_not_found":
+        log(f"{loop['name']}: no agent")
+        start(loop)
+        state.pop(loop["name"], None)
+        return
+    a = (got or {}).get("result", {}).get("agent")
+    if not isinstance(a, dict) or a.get("state_change_seq") is None or not a.get("agent_status"):
+        log(f"{loop['name']}: agent status unavailable; start deferred")
+        return
+    seq, status = a.get("state_change_seq"), a.get("agent_status")
+    prev = state.get(loop["name"], {})
+    since = prev.get("since") if isinstance(prev, dict) else None
+    if type(since) not in (int, float) or not 0 <= since <= now:
+        prev = {}
+    if prev.get("seq") != seq:
+        state[loop["name"]] = {"seq": seq, "since": now}
+        log(f"{loop['name']}: alive ({status})")
+        return
+    idle_for = now - prev.get("since", now)
+    if status == "blocked":
+        log(f"{loop['name']}: blocked on a prompt for {int(idle_for)}s; needs the human")
+    elif status in ("idle", "done") and idle_for > STALE_SECONDS:
+        log(f"{loop['name']}: idle {int(idle_for)}s, loop lost; re-prompting")
+        if prompt(loop):
+            state[loop["name"]] = {"seq": seq, "since": now}
+    else:
+        log(f"{loop['name']}: {status}, unchanged {int(idle_for)}s")
+
+
+def extra_loops(state: dict, now: float) -> None:
+    """Keep each enabled dispatcher alive. Never stop a job on a downgrade."""
+    mode, slots, why = _parallel_read()
+    said = (f"unreadable ({why}), read as off" if why
+            else f"on --slots {slots}" if mode == "on" else mode)
+    for k in range(2, MAX_SLOTS + 1):
+        name = f"factory-{k}"
+        if mode == "on" and slots >= k:
+            if DRY:
+                action = "kept alive as a fourth loop" if k == 2 else "kept alive"
+                log(f"{name}: parallel is {said}; {action}")
+            check({"name": name, "label": name, "prompt": f"/loop /swe-factory next --slot {k}"}, state, now)
+        elif k == 2 or name in state:
+            state.pop(name, None)
+            got = herdr("agent", "get", name)
+            if got and "result" in got:
+                log(f"{name}: parallel is {said}; left alone")
+            elif DRY:
+                log(f"{name}: parallel is {said}; not started")
+
+
+def main() -> None:
+    try:
+        LOCK.mkdir()
+    except FileExistsError:
+        if time.time() - LOCK.stat().st_mtime < 900:
+            return
+        LOCK.rmdir(); LOCK.mkdir()  # stale lock from a crashed run
+    posting = True
+    try:
+        rotate_log()
+        if herdr("workspace", "list") is None:
+            log("herdr server not reachable; nothing to do until it runs"); return
+        try:
+            state = json.loads(STATE.read_text()) if STATE.exists() else {}
+        except ValueError:
+            log("watchdog state unreadable, resetting idle timers")
+            state = {}
+        if not isinstance(state, dict):
+            state = {}
+        now = time.time()
+        for loop in LOOPS:
+            check(loop, state, now)
+        extra_loops(state, now)
+        if not DRY:
+            STATE.write_text(json.dumps(state, indent=2) + "\n")
+        gc()
+        close_job_sessions()
+        label_job_sessions()
+        report_strays()
+    except BaseException as e:
+        posting = isinstance(e, Exception)  # Ctrl-C or an exit: post nothing
+        raise
+    finally:
+        # Second review of 2026-11-30: posting needs neither herdr nor a loop
+        # (answers from the desktop app or the phone), so it runs even when
+        # herdr is down or a step before it failed. The lock goes whatever
+        # posting does.
+        try:
+            if posting:
+                try:
+                    post_answers()
+                except Exception as e:  # posting never fails the run
+                    log(f"answers: failed: {type(e).__name__}: {e}"[:300])
+        finally:
+            LOCK.rmdir()
+
+
+def gc() -> None:
+    """Sync finished PRs and free the disk they held (venvs, worktrees)."""
+    args = [str(Path(__file__).resolve().parent / "factory"), "gc"]
+    try:
+        res = subprocess.run(args + ([] if DRY else ["--apply"]), capture_output=True,
+                             text=True, timeout=GC_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        log(f"gc: timed out after {GC_TIMEOUT} s")
+        return
+    except OSError as e:  # GOO-911: runs the file itself, so it needs its exec bit
+        log(f"gc: cannot run {args[0]}: {type(e).__name__}: {e.strerror or e}")
+        return
+    # GOO-884: gc's last line `NEXT: {...}` is for the skills, never logged.
+    out = "\n".join(ln for ln in (res.stdout or "").splitlines() if not ln.startswith("NEXT: "))
+    lines = (out or res.stderr or "").strip().splitlines()
+    if res.returncode != 0 or len(lines) > 1:  # stay quiet when there is nothing to do
+        for line in lines:
+            log(f"gc: {line}")
+
+
+def rotate_log() -> None:
+    """GOO-1069 (item 5): move up.log to up.log.1 once it passes LOG_ROTATE
+    bytes, only when this run's output is that file (launchd's run, not one
+    from a terminal) and never in a dry run."""
+    if DRY:
+        return
+    try:
+        out, st = os.fstat(sys.stdout.fileno()), os.stat(UP_LOG)
+    except (OSError, ValueError, AttributeError):
+        return
+    if (out.st_dev, out.st_ino) != (st.st_dev, st.st_ino) or st.st_size < LOG_ROTATE:
+        return
+    try:
+        os.replace(UP_LOG, UP_LOG.with_name("up.log.1"))
+    except OSError as e:
+        log(f"up.log: not rotated: {type(e).__name__}: {e.strerror or e}"); return
+    log(f"up.log: {st.st_size} bytes, moved to up.log.1; the next run starts a new up.log")
+
+
+def _repeats(key: str, lines: list) -> set:
+    """GOO-1069 (items 1 and 2): the lines of `key`'s step that its previous
+    run printed too, which are not logged again; this run's lines are kept
+    for the next (up-sessions.json). A dry run logs them all and keeps
+    nothing. A line that goes away and comes back is logged again."""
+    if DRY:
+        return set()
+    path = STATE.with_name("up-sessions.json")
+    try:
+        seen = json.loads(path.read_text()) if path.exists() else {}
+        seen = seen if isinstance(seen, dict) else {}
+    except (OSError, ValueError):
+        seen = {}
+    before = seen.get(key)
+    before = {ln for ln in before if isinstance(ln, str)} if isinstance(before, list) else set()
+    if seen.get(key, []) != lines:  # nothing printed and nothing kept: no file
+        seen[key] = lines
+        try:
+            path.write_text(json.dumps(seen, indent=2) + "\n")
+        except OSError:
+            pass
+    return before & set(lines)
+
+
+def job_sessions(*cmd: str, timeout: float = SESSIONS_TIMEOUT) -> None:
+    """Run `factory-job-session <cmd>` beside this file and log its lines,
+    except those it printed the run before (_repeats); a failure is logged
+    with the command's name and never fails the run."""
+    args = [sys.executable, str(Path(__file__).resolve().parent / "factory-job-session"), *cmd]
+    try:
+        res = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        log(f"job-sessions: {cmd[0]}: timed out after {timeout:.0f} s"); return
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"job-sessions: {cmd[0]}: failed: {type(e).__name__}"); return
+    lines = (res.stdout or "").strip().splitlines()
+    again = _repeats(" ".join(c for c in cmd if c != "--dry-run"), lines)
+    for line in lines:
+        if line not in again:
+            log(f"job-sessions: {line}")
+    if res.returncode != 0 and not (res.stdout or "").strip():
+        log(f"job-sessions: {cmd[0]}: exit {res.returncode}: {_last(res.stderr or '')}")
+
+
+def close_job_sessions() -> None:
+    """Close the herdr sessions of finished and long-parked jobs:
+    `factory-job-session close-finished` beside this file, after gc has
+    synced merged and closed PRs. It closes only the workspaces
+    `factory-job-session open` recorded (the one exception to "never kills
+    anything", see the top of this file). Its lines are logged; a failure
+    never fails the run."""
+    job_sessions("close-finished", *(["--dry-run"] if DRY else []))
+
+
+def label_job_sessions() -> None:
+    """Sidebar tokens (issue, phase, pr) for the job sessions that remain:
+    `factory-job-session label`. Display only."""
+    job_sessions("label", *(["--dry-run"] if DRY else []), timeout=SIDE_TIMEOUT)
+
+
+def report_strays() -> None:
+    """What drifted in herdr (`factory-job-session status --strays`): read-only."""
+    job_sessions("status", "--strays", timeout=SIDE_TIMEOUT)
+
+
+def _helper(*args: str, timeout: float):
+    """Run the helper beside this file; (exit, stdout, stderr), or (None, "", why).
+    GOO-911: its file is run itself, so its first line picks the interpreter
+    (/usr/bin/python3 -IS), never this script's python3; so do
+    _parallel_read and gc."""
+    argv = [str(Path(__file__).resolve().parent / "factory"), *args]
+    try:
+        res = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, "", f"timed out after {timeout:.0f} s"
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, "", type(e).__name__
+    return res.returncode, res.stdout or "", res.stderr or ""
+
+
+def _last(text: str) -> str:
+    lines = text.strip().splitlines()
+    return lines[-1][-300:] if lines else ""
+
+
+def _refused(err: str) -> str | None:
+    """The helper's refusal line on its stderr `err` (REFUSED), or None."""
+    return next((ln.strip() for ln in err.splitlines() if ln.startswith(REFUSED)), None)
+
+
+def post_answers() -> None:
+    """Post the owner's answers from chat that wait (the owner's decision of
+    2026-11-30). `factory chat-pending` lists the jobs (exit 1: none; the
+    helper's refusal, REFUSED, is logged and keeps up-answers.json), then
+    `factory answers <job>` checks and posts each one's records, run again
+    once on exit 5. Logs what it posted and any failure; a rejected record is
+    logged once, and again only when a job's rejected records or their
+    reasons change (the last ones are kept beside the state file)."""
+    seen_file = STATE.with_name("up-answers.json")
+    rc, out, err = _helper("chat-pending", timeout=PENDING_TIMEOUT)
+    refused = _refused(err) if rc == 1 else None
+    if refused:  # GOO-911: no answer, so the kept rejections stay
+        log(f"answers: chat-pending {refused}")
+        return
+    if rc == 1:
+        if not DRY and seen_file.exists():  # nothing waits: forget old rejections
+            try:
+                seen_file.unlink()
+            except OSError:
+                pass
+        return
+    if rc != 0:
+        log(f"answers: chat-pending {'exit ' + str(rc) if rc is not None else 'failed'}: "
+            f"{_last(err) or _last(out)}")
+        return
+    try:
+        jobs = {j["id"]: j.get("cleanup") is True for j in json.loads(out)["pending"]
+                if isinstance(j.get("id"), str)}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        log("answers: chat-pending printed no job list")
+        return
+    if DRY:
+        if jobs:
+            log(f"answers: would post for {', '.join(jobs)}")
+        return
+    try:
+        seen = json.loads(seen_file.read_text()) if seen_file.exists() else {}
+        seen = seen if isinstance(seen, dict) else {}
+    except (OSError, ValueError):
+        seen = {}
+    now = {}
+    for job, cleanup in jobs.items():
+        args = ["answers", job] + (["--cleanup"] if cleanup else [])
+        tries = []
+        for _ in range(2):  # exit 5: a concurrent write; run it again once
+            rc, out, err = _helper(*args, timeout=ANSWERS_TIMEOUT)
+            tries.append(rc)
+            if rc != 5:
+                break
+        refused = _refused(err) if rc == 1 else None
+        if refused or rc not in (0, 1):
+            log(f"answers: {job}: " + (refused or f"{'exit ' + str(rc) if rc is not None else 'failed'}: "
+                                       f"{_last(err) or _last(out)}"))
+            if job in seen:  # a failed run says nothing about the rejections
+                now[job] = seen[job]
+            continue
+        try:
+            chat = (json.loads(out) or {}).get("chat") or {}
+        except (ValueError, AttributeError):
+            chat = {}
+        if chat.get("new"):
+            log(f"answers: {job}: posted {chat['new']} to Linear")
+        elif tries[0] == 5 and chat.get("accepted"):
+            # A post the first try made before the write that exits 5 shows
+            # on the rerun only as accepted, not new; so does one an earlier
+            # run made. The rerun cannot tell which.
+            log(f"answers: {job}: exit 5, then on the rerun {chat['accepted']} accepted, "
+                "0 new (posted by the first try or an earlier run)")
+        rejected = [r for r in chat.get("rejected") or [] if isinstance(r, dict)]
+        key = sorted(f"{r.get('file')}:{r.get('line')}: {str(r.get('why'))[:300]}"
+                     for r in rejected)
+        if key:
+            now[job] = key
+            if seen.get(job) != key:
+                why = sorted({str(r.get("why"))[:300] for r in rejected})
+                log(f"answers: {job}: rejected {len(rejected)}: {'; '.join(why)}")
+    if now != seen:
+        try:
+            seen_file.write_text(json.dumps(now, indent=2) + "\n")
+        except OSError:
+            pass
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,60 @@
+# left by the retired export.py (removed in 0.2.33)
+.export-trash/
+*.export-tmp
+
+# caches
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+
+# factory runtime state: never committed (it lives in ~/.claude/factory only)
+payload/factory/jobs/
+payload/factory/verify/
+payload/factory/verify-private/
+payload/factory/verify-backtest/
+payload/factory/verify-stage0/
+payload/factory/usage/
+payload/factory/staging/
+payload/factory/logs/
+payload/factory/venvs/
+payload/factory/cache/
+payload/factory/canary/
+payload/factory/review/
+payload/factory/trash/
+payload/factory/owner-answers-*/
+payload/factory/backup-*/
+payload/factory/agents-backup-*/
+payload/factory/*.jsonl
+payload/factory/usage.json
+payload/factory/usage.json.*.tmp
+payload/factory/factory-targets.json
+payload/factory/factory-targets.json.tmp
+payload/factory/verify.mode
+payload/factory/parallel.mode
+payload/factory/xmodel.off
+payload/factory/scan-cursor.txt
+payload/factory/up-state.json
+payload/factory/up-answers.json
+payload/factory/review-digest.md
+payload/factory/owner-answer-plan-*.md
+payload/factory/tests/nonexistent-home/
+payload/factory/parallel-stage0/
+# real job output (excluded in MANIFEST.tsv); a hand copy must not be committed
+payload/factory/tests/fixtures/verify/draft-a6-goo715-r3.md
+*.bak
+*.pre-*
+# test references the parity tests diff against (MANIFEST copy rows)
+!payload/factory/tests/reference/factory.pre-parallel
+!payload/factory/tests/reference/factory.pre-ro
+!payload/factory/tests/reference/factory-up.pre-parallel
+
+# secrets never belong here
+*.key
+.env
+
+# factory job worktrees (F init --repo swe-factory)
+.claude/worktrees/
+
+# Local build of the shadow authentication prompt
+/tools/owner-launch

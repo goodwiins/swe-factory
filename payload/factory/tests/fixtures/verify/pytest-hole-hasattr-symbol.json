@@ -1,0 +1,15 @@
+{
+ "exit": 1,
+ "tests": {
+  "tests/verify_probe/test_verify_shapes.py::test_hole_hasattr_symbol": {
+   "status": "assert-fail",
+   "when": "call",
+   "exc": "AssertionError",
+   "why": null,
+   "line": "assert False"
+  }
+ },
+ "collect_errors": [],
+ "blocked": [],
+ "foreign_modules": []
+}

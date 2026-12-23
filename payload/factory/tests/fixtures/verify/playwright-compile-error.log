@@ -1,0 +1,202 @@
+[WebServer] (node:11333) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:11339) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:11343) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] ▲ Next.js 16.4.5 (Turbopack)
+[WebServer] - Local:         http://127.0.0.1:4317
+[WebServer] - Network:       http://127.0.0.1:4317
+[WebServer] ✓ Ready in 240ms
+[WebServer] [@sentry/nextjs] Importing `withSentryConfig` from `@sentry/nextjs` is deprecated and will stop working in v11. Import it from `@sentry/nextjs/config` instead:
+[WebServer]   import { withSentryConfig } from '@sentry/nextjs/config';
+[WebServer] ⚠ React 18 support is deprecated in Next.js 16 and will be removed in Next.js 17. Please upgrade to React 19. Learn more: https://nextjs.org/docs/messages/react-version
+[WebServer] ✓ Running next.config.js took 387ms
+[WebServer] - Experiments (use with caution):
+[WebServer]   · clientTraceMetadata
+[WebServer]   ✓ optimizeCss
+[WebServer]   · optimizePackageImports
+[WebServer] 
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+
+Running 2 tests using 1 worker
+
+(node:11350) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+[WebServer] (node:11357) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] ⨯ ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found
+[WebServer] 
+[WebServer] 
+[WebServer] Time 2ms
+[WebServer]  GET /visual-test/verify-broken 500 in 1648ms (next.js: 1541ms, proxy.ts: 3ms, application-code: 103ms)
+[WebServer] [browser] Uncaught Error: ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found
+[WebServer] 
+[WebServer] 
+[WebServer]     at <unknown> (https://nextjs.org/docs/messages/module-not-found)
+[WebServer]     at <unknown> (https://nextjs.org/docs/messages/module-not-found)
+[WebServer] [browser] ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found 
+[WebServer] [browser] ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found 
+  ✘  1 e2e/verify/compile-error.spec.ts:3:1 › compile-error: fixture page imports a module the tree lacks (11.8s)
+(node:11459) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+[WebServer] ⨯ ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found
+[WebServer] 
+[WebServer] 
+[WebServer] Time 1ms
+[WebServer]  GET /visual-test/verify-broken 500 in 31ms (next.js: 20ms, proxy.ts: 5ms, application-code: 6ms)
+[WebServer] [browser] Uncaught Error: ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found
+[WebServer] 
+[WebServer] 
+[WebServer]     at <unknown> (https://nextjs.org/docs/messages/module-not-found)
+[WebServer]     at <unknown> (https://nextjs.org/docs/messages/module-not-found)
+[WebServer] [browser] ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found 
+[WebServer] [browser] ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found 
+  ✘  2 e2e/verify/compile-error.spec.ts:3:1 › compile-error: fixture page imports a module the tree lacks (10.2s)
+
+
+  1) e2e/verify/compile-error.spec.ts:3:1 › compile-error: fixture page imports a module the tree lacks 
+
+    Error: expect(locator).toBeVisible() failed
+
+    Locator: getByTestId('verify-broken-marker')
+    Expected: visible
+    Timeout: 10000ms
+    Error: element(s) not found
+
+    Call log:
+      - Expect "toBeVisible" getByTestId('verify-broken-marker') with timeout 10000ms
+      - waiting for getByTestId('verify-broken-marker')
+
+
+      3 | test('compile-error: fixture page imports a module the tree lacks', async ({ page }) => {
+      4 |   await page.goto('/visual-test/verify-broken');
+    > 5 |   await expect(page.getByTestId('verify-broken-marker')).toBeVisible();
+        |                                                          ^
+      6 | });
+      7 |
+        at <WT>/frontend/e2e/verify/compile-error.spec.ts:5:58
+
+    Error Context: ../../runs/07-compile-error/pw/compile-error-compile-erro-a4f82-rts-a-module-the-tree-lacks/error-context.md
+
+  2) e2e/verify/compile-error.spec.ts:3:1 › compile-error: fixture page imports a module the tree lacks 
+
+    Error: expect(locator).toBeVisible() failed
+
+    Locator: getByTestId('verify-broken-marker')
+    Expected: visible
+    Timeout: 10000ms
+    Error: element(s) not found
+
+    Call log:
+      - Expect "toBeVisible" getByTestId('verify-broken-marker') with timeout 10000ms
+      - waiting for getByTestId('verify-broken-marker')
+
+
+      3 | test('compile-error: fixture page imports a module the tree lacks', async ({ page }) => {
+      4 |   await page.goto('/visual-test/verify-broken');
+    > 5 |   await expect(page.getByTestId('verify-broken-marker')).toBeVisible();
+        |                                                          ^
+      6 | });
+      7 |
+        at <WT>/frontend/e2e/verify/compile-error.spec.ts:5:58
+
+    Error Context: ../../runs/07-compile-error/pw/compile-error-compile-erro-a4f82-rts-a-module-the-tree-lacks-repeat1/error-context.md
+
+  2 failed
+    e2e/verify/compile-error.spec.ts:3:1 › compile-error: fixture page imports a module the tree lacks 
+    e2e/verify/compile-error.spec.ts:3:1 › compile-error: fixture page imports a module the tree lacks 

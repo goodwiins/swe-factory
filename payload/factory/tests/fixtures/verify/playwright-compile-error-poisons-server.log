@@ -1,0 +1,381 @@
+[WebServer] (node:16201) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:16203) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:16204) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] ▲ Next.js 16.4.5 (Turbopack)
+[WebServer] - Local:         http://127.0.0.1:4317
+[WebServer] - Network:       http://127.0.0.1:4317
+[WebServer] ✓ Ready in 196ms
+[WebServer] [@sentry/nextjs] Importing `withSentryConfig` from `@sentry/nextjs` is deprecated and will stop working in v11. Import it from `@sentry/nextjs/config` instead:
+[WebServer]   import { withSentryConfig } from '@sentry/nextjs/config';
+[WebServer] ⚠ React 18 support is deprecated in Next.js 16 and will be removed in Next.js 17. Please upgrade to React 19. Learn more: https://nextjs.org/docs/messages/react-version
+[WebServer] ✓ Running next.config.js took 272ms
+[WebServer] - Experiments (use with caution):
+[WebServer]   · clientTraceMetadata
+[WebServer]   ✓ optimizeCss
+[WebServer]   · optimizePackageImports
+[WebServer] 
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+
+Running 10 tests using 1 worker
+
+(node:16207) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+[WebServer] (node:16215) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer]  GET /visual-test/verify-ok 200 in 743ms (next.js: 604ms, proxy.ts: 2.0ms, application-code: 138ms)
+PROBE2 {"path":"/visual-test/verify-ok","mock":true,"status":200,"roleDialog":0,"roleDialogFiltered":0,"dialogAttr":0,"dialogAttrVisible":false,"labels":[],"issuesCount":[],"issuesPill":[]}
+  ✓   1 e2e/verify/dialog-probe2.spec.ts:11:3 › probe2 /visual-test/verify-ok mock=true (4.1s)
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+[WebServer]  GET /visual-test/verify-ok 200 in 64ms (next.js: 46ms, proxy.ts: 4ms, application-code: 14ms)
+PROBE2 {"path":"/visual-test/verify-ok","mock":false,"status":200,"roleDialog":0,"roleDialogFiltered":0,"dialogAttr":0,"dialogAttrVisible":false,"labels":[],"issuesCount":[],"issuesPill":[]}
+  ✓   2 e2e/verify/dialog-probe2.spec.ts:11:3 › probe2 /visual-test/verify-ok mock=false (3.2s)
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+[WebServer]  GET /visual-test/verify-pageerror 200 in 49ms (next.js: 31ms, proxy.ts: 3ms, application-code: 16ms)
+[WebServer] [browser] Uncaught Error: verify-pageerror: uncaught in timer
+[WebServer]     at VerifyPageErrorFixture.useEffect.t (app/visual-test/verify-pageerror/VerifyPageErrorFixture.tsx:8:13)
+[WebServer]    6 |   useEffect(() => {
+[WebServer]    7 |     const t = setTimeout(() => {
+[WebServer] >  8 |       throw new Error('verify-pageerror: uncaught in timer');
+[WebServer]      |             ^
+[WebServer]    9 |     }, 0);
+[WebServer]   10 |     return () => clearTimeout(t);
+[WebServer]   11 |   }, []);
+PROBE2 {"path":"/visual-test/verify-pageerror","mock":false,"status":200,"roleDialog":0,"roleDialogFiltered":0,"dialogAttr":1,"dialogAttrVisible":false,"labels":["Runtime Error"],"issuesCount":["1"],"issuesPill":["01 Issue"]}
+  ✓   3 e2e/verify/dialog-probe2.spec.ts:11:3 › probe2 /visual-test/verify-pageerror mock=false (3.2s)
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+[WebServer] ⨯ Error: verify-throw500: server render failed
+[WebServer]     at VerifyThrow500 (app/visual-test/verify-throw500/page.tsx:7:9)
+[WebServer]   5 | export default function VerifyThrow500(): React.ReactElement {
+[WebServer]   6 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] > 7 |   throw new Error('verify-throw500: server render failed');
+[WebServer]     |         ^
+[WebServer]   8 | }
+[WebServer]   9 | {
+[WebServer]   digest: '3075372693'
+[WebServer] }
+[WebServer]  GET /visual-test/verify-throw500 500 in 141ms (next.js: 33ms, proxy.ts: 4ms, application-code: 105ms)
+[WebServer] [browser] Encountered a script tag while rendering React component. Scripts inside React components are never executed when rendering on the client. Consider using template tag instead (https://developer.mozilla.org/en-US/docs/Web/HTML/Element/template). 
+[WebServer] [browser] Uncaught Error: verify-throw500: server render failed
+[WebServer]     at VerifyThrow500 (app/visual-test/verify-throw500/page.tsx:7:9)
+[WebServer]   5 | export default function VerifyThrow500(): React.ReactElement {
+[WebServer]   6 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] > 7 |   throw new Error('verify-throw500: server render failed');
+[WebServer]     |         ^
+[WebServer]   8 | }
+[WebServer]   9 |
+PROBE2 {"path":"/visual-test/verify-throw500","mock":false,"status":500,"roleDialog":1,"roleDialogFiltered":0,"dialogAttr":1,"dialogAttrVisible":true,"labels":["Console Error"],"issuesCount":["2"],"issuesPill":["12 Issues"]}
+  ✓   4 e2e/verify/dialog-probe2.spec.ts:11:3 › probe2 /visual-test/verify-throw500 mock=false (3.8s)
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+[WebServer] ⨯ ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found
+[WebServer] 
+[WebServer] 
+[WebServer] Time 3ms
+[WebServer]  GET /visual-test/verify-broken 500 in 247ms (next.js: 159ms, proxy.ts: 4ms, application-code: 84ms)
+[WebServer] [browser] Uncaught Error: ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found
+[WebServer] 
+[WebServer] 
+[WebServer]     at <unknown> (https://nextjs.org/docs/messages/module-not-found)
+[WebServer]     at <unknown> (https://nextjs.org/docs/messages/module-not-found)
+[WebServer] [browser] ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found 
+[WebServer] [browser] ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found 
+PROBE2 {"path":"/visual-test/verify-broken","mock":false,"status":500,"roleDialog":1,"roleDialogFiltered":1,"dialogAttr":1,"dialogAttrVisible":true,"labels":["Build Error"],"issuesCount":["1"],"issuesPill":["01 Issue"]}
+  ✓   5 e2e/verify/dialog-probe2.spec.ts:11:3 › probe2 /visual-test/verify-broken mock=false (3.4s)
+(node:17126) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+[WebServer] Time 0ms
+[WebServer]  GET /visual-test/verify-ok 500 in 64ms (next.js: 58ms, proxy.ts: 2ms, application-code: 3ms)
+[WebServer] [browser] Uncaught Error: ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found
+[WebServer] 
+[WebServer] 
+[WebServer]     at <unknown> (https://nextjs.org/docs/messages/module-not-found)
+[WebServer]     at <unknown> (https://nextjs.org/docs/messages/module-not-found)
+[WebServer] [browser] ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found 
+[WebServer] [browser] ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found 
+PROBE2 {"path":"/visual-test/verify-ok","mock":true,"status":500,"roleDialog":1,"roleDialogFiltered":1,"dialogAttr":1,"dialogAttrVisible":true,"labels":["Build Error"],"issuesCount":["1"],"issuesPill":["01 Issue"]}
+  ✓   6 e2e/verify/dialog-probe2.spec.ts:11:3 › probe2 /visual-test/verify-ok mock=true (3.2s)
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+[WebServer] Time 1ms
+[WebServer]  GET /visual-test/verify-ok 500 in 13ms (next.js: 5ms, proxy.ts: 3ms, application-code: 5ms)
+[WebServer] [browser] Uncaught Error: ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found
+[WebServer] 
+[WebServer] 
+[WebServer]     at <unknown> (https://nextjs.org/docs/messages/module-not-found)
+[WebServer]     at <unknown> (https://nextjs.org/docs/messages/module-not-found)
+[WebServer] [browser] ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found 
+[WebServer] [browser] ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found 
+PROBE2 {"path":"/visual-test/verify-ok","mock":false,"status":500,"roleDialog":1,"roleDialogFiltered":1,"dialogAttr":1,"dialogAttrVisible":true,"labels":["Build Error"],"issuesCount":["1"],"issuesPill":["01 Issue"]}
+  ✓   7 e2e/verify/dialog-probe2.spec.ts:11:3 › probe2 /visual-test/verify-ok mock=false (3.2s)
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+[WebServer] Time 0ms
+[WebServer]  GET /visual-test/verify-pageerror 500 in 24ms (next.js: 17ms, proxy.ts: 3ms, application-code: 4ms)
+[WebServer] [browser] Uncaught Error: ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found
+[WebServer] 
+[WebServer] 
+[WebServer]     at <unknown> (https://nextjs.org/docs/messages/module-not-found)
+[WebServer]     at <unknown> (https://nextjs.org/docs/messages/module-not-found)
+[WebServer] [browser] ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found 
+[WebServer] [browser] ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found 
+PROBE2 {"path":"/visual-test/verify-pageerror","mock":false,"status":500,"roleDialog":1,"roleDialogFiltered":1,"dialogAttr":1,"dialogAttrVisible":true,"labels":["Build Error"],"issuesCount":["1"],"issuesPill":["01 Issue"]}
+  ✓   8 e2e/verify/dialog-probe2.spec.ts:11:3 › probe2 /visual-test/verify-pageerror mock=false (3.2s)
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+[WebServer] Time 1ms
+[WebServer]  GET /visual-test/verify-throw500 500 in 21ms (next.js: 13ms, proxy.ts: 3ms, application-code: 4ms)
+[WebServer] [browser] Uncaught Error: ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found
+[WebServer] 
+[WebServer] 
+[WebServer]     at <unknown> (https://nextjs.org/docs/messages/module-not-found)
+[WebServer]     at <unknown> (https://nextjs.org/docs/messages/module-not-found)
+[WebServer] [browser] ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found 
+[WebServer] [browser] ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found 
+PROBE2 {"path":"/visual-test/verify-throw500","mock":false,"status":500,"roleDialog":1,"roleDialogFiltered":1,"dialogAttr":1,"dialogAttrVisible":true,"labels":["Build Error"],"issuesCount":["1"],"issuesPill":["01 Issue"]}
+  ✓   9 e2e/verify/dialog-probe2.spec.ts:11:3 › probe2 /visual-test/verify-throw500 mock=false (3.2s)
+[WebServer] [updateSession] getUser failed: 400 Auth session missing!
+[WebServer] ⨯ ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found
+[WebServer] 
+[WebServer] 
+[WebServer] Time 1ms
+[WebServer]  GET /visual-test/verify-broken 500 in 11ms (next.js: 3ms, proxy.ts: 3ms, application-code: 5ms)
+[WebServer] [browser] Uncaught Error: ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found
+[WebServer] 
+[WebServer] 
+[WebServer]     at <unknown> (https://nextjs.org/docs/messages/module-not-found)
+[WebServer]     at <unknown> (https://nextjs.org/docs/messages/module-not-found)
+[WebServer] [browser] ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found 
+[WebServer] [browser] ./frontend/app/visual-test/verify-broken/page.tsx:2:1
+[WebServer] Error: Module not found: Can't resolve '@/components/does-not-exist-on-base'
+[WebServer]   1 | import { notFound } from 'next/navigation';
+[WebServer] > 2 | import { SymbolThatOnlyHeadHas } from '@/components/does-not-exist-on-base';
+[WebServer]     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[WebServer]   3 |
+[WebServer]   4 | export default function VerifyBroken(): React.ReactElement {
+[WebServer]   5 |   if (process.env.NEXT_PUBLIC_VISUAL_TEST_FIXTURES !== '1') notFound();
+[WebServer] 
+[WebServer] Import map: aliased to relative './src/components/does-not-exist-on-base' inside of [project]/frontend
+[WebServer] 
+[WebServer] https://nextjs.org/docs/messages/module-not-found 
+PROBE2 {"path":"/visual-test/verify-broken","mock":false,"status":500,"roleDialog":1,"roleDialogFiltered":1,"dialogAttr":1,"dialogAttrVisible":true,"labels":["Build Error"],"issuesCount":["1"],"issuesPill":["01 Issue"]}
+  ✓  10 e2e/verify/dialog-probe2.spec.ts:11:3 › probe2 /visual-test/verify-broken mock=false (3.2s)
+
+  10 passed (36.1s)

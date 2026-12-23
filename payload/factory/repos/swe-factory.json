@@ -1,0 +1,164 @@
+{
+  "name": "swe-factory",
+  "description": "The SWE factory's own repo (this plugin). Python 3.9-compatible helper scripts, hooks, agents and skills; no frontend.",
+  "path": "~/development/swe-factory",
+  "gh_repo": "goodwiins/swe-factory",
+  "gh_owner": "goodwiins",
+  "base": "main",
+  "linear": {
+    "team": "GOO",
+    "project": "SWE Factory",
+    "project_id": "dbb4d8da-28a9-4d01-9371-d1308ae15f44"
+  },
+  "autonomous": false,
+  "sync_host": "mini",
+  "ci_workflow": ".github/workflows/plugin.yml",
+  "circleci_checks_app_id": 18001,
+  "ui_path": null,
+  "features": {
+    "verify": false,
+    "ci_stale": false
+  },
+  "public": false,
+  "lenses": [
+    "code",
+    "security",
+    "xmodel"
+  ],
+  "related_tests": {
+    "mapping": "lanes",
+    "unit_lane": "plugin",
+    "lanes": [
+      {
+        "name": "plugin",
+        "paths": [
+          "scripts/",
+          "tests/plugin/",
+          "skills/",
+          ".claude-plugin/",
+          ".codex-plugin/",
+          ".agents/plugins/",
+          "codex/",
+          "hooks/",
+          "payload/",
+          "MANIFEST.tsv",
+          "payload.lock.json"
+        ],
+        "pytest_python": "3.9",
+        "argv": [
+          "{pytest-python}",
+          "-m",
+          "pytest",
+          "tests/plugin",
+          "-q",
+          "-x",
+          "--deselect=tests/plugin/test_sync.py::test_force_needs_a_terminal_and_then_replaces",
+          "--deselect=tests/plugin/test_sync.py::test_force_refuses_a_path_the_plugin_does_not_ship",
+          "--deselect=tests/plugin/test_sync.py::test_force_backs_up_the_named_conflict_and_still_repairs_runtime",
+          "--deselect=tests/plugin/test_sync.py::test_force_never_writes_through_a_symlink",
+          "--deselect=tests/plugin/test_sync.py::test_force_on_a_file_that_is_no_conflict_replaces_nothing",
+          "--deselect=tests/plugin/test_sync.py::test_older_client_leaves_newer_install_and_guards_intact",
+          "--deselect=tests/plugin/test_sync.py::test_sync_refuses_unsafe_metadata",
+          "--deselect=tests/plugin/test_sync.py::test_backup_does_not_follow_linked_storage"
+        ],
+        "timeout": 300,
+        "note": "CI also runs the terminal and forced-install tests, which require a pseudo-terminal."
+      },
+      {
+        "name": "dashboard",
+        "paths": ["ui/"],
+        "pytest_python": "3.12",
+        "argv": ["{pytest-python}", "-m", "pytest", "ui/tests/test_static.py", "ui/tests/test_sessions.py", "-q"],
+        "note": "Builder checks run without sockets. Dashboard CI also runs the HTTP integration suite.",
+        "timeout": 300
+      },
+      {
+        "name": "dashboard-fields",
+        "paths": [
+          "payload/factory/bin/factory",
+          "payload/factory/bin/helper/",
+          "ui/factory_ui/readers/jobs.py"
+        ],
+        "pytest_python": "3.12",
+        "argv": [
+          "{pytest-python}",
+          "-m",
+          "pytest",
+          "ui/tests/test_job_detail.py::test_every_helper_field_is_shown_or_never_shown",
+          "-q"
+        ],
+        "timeout": 300,
+        "note": "GOO-1042: a new job.json field the helper writes must be listed in ui/factory_ui/readers/jobs.py (SUMMARY_CACHE or SUMMARY_NEVER); CI's dashboard job fails otherwise."
+      },
+      {
+        "name": "build-check",
+        "paths": [
+          "scripts/",
+          "payload/",
+          "hooks/",
+          "MANIFEST.tsv",
+          "payload.lock.json",
+          "ui/"
+        ],
+        "argv": [
+          "python3",
+          "-I",
+          "scripts/build-plugin",
+          "--check"
+        ],
+        "timeout": 120
+      },
+      {
+        "name": "version-bump",
+        "paths": [
+          "payload.lock.json",
+          "hooks/",
+          "scripts/",
+          "skills/",
+          ".claude-plugin/",
+          ".codex-plugin/",
+          ".agents/plugins/",
+          "codex/",
+          "payload/",
+          "MANIFEST.tsv"
+        ],
+        "argv": [
+          "python3",
+          "-I",
+          ".circleci/check-release-version.py",
+          "--worktree",
+          "origin/main"
+        ],
+        "timeout": 60,
+        "note": "Use CI's release version order and shipped paths, including pending worktree changes."
+      },
+      {
+        "name": "factory",
+        "paths": [
+          "payload/factory/",
+          "payload/agents/",
+          "payload/skills/",
+          "payload/settings/",
+          "payload/docs/",
+          "run-tests.sh"
+        ],
+        "pytest_python": "3.11",
+        "argv": [
+          "./run-tests.sh",
+          "--pytest-python",
+          "{pytest-python}",
+          "test_budget_limits.py",
+          "test_parallel_text.py",
+          "test_verify_min.py::test_backtest_match_flagged_pass_rule",
+          "test_verify_min.py::test_diff_finding_under_another_heading_flags_and_is_copied"
+        ],
+        "timeout": 900,
+        "note": "Builder checks run the socket-free contract tests. The macOS CI job also runs process and sandbox integration coverage."
+      }
+    ]
+  },
+  "lint": {
+    "mapping": "none"
+  },
+  "build_prompt": "Build env: no venv to build. Run the factory suite with ./run-tests.sh from the\nworktree root (it stages a throwaway ~/.claude under a temp HOME; never touch the\nreal ~/.claude) and the plugin tests with\nuv run --no-project --python 3.9 --with pytest python -m pytest tests/plugin -q.\nCode under scripts/ and payload/factory/bin/ must stay Python 3.9 compatible.\nFor a shipped change, advance .claude-plugin/plugin.json and .codex-plugin/plugin.json\nto the same newer version. Run python3 -I scripts/build-plugin, then include\npayload.lock.json and any regenerated hooks/hooks.json changes."
+}

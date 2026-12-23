@@ -1,0 +1,57 @@
+{
+ "exit": 1,
+ "tests": {
+  "tests/unit/test_api_key_auth.py::test_get_api_key_data_success": {
+   "status": "wrong-fail",
+   "when": "setup",
+   "exc": "ConnectionError",
+   "why": "setup: ConnectionError",
+   "line": "HTTPSConnectionPool(host='openaipublic.blob.core.windows.net', port=443): Max retries exceeded with url: /encodings/cl100k_base.tiktoken (Caused by NameResolutionError(\"HTTPSConnection(host='openaipub"
+  },
+  "tests/unit/test_api_key_auth.py::test_get_api_key_data_invalid_key": {
+   "status": "wrong-fail",
+   "when": "setup",
+   "exc": "ConnectionError",
+   "why": "setup: ConnectionError",
+   "line": "HTTPSConnectionPool(host='openaipublic.blob.core.windows.net', port=443): Max retries exceeded with url: /encodings/cl100k_base.tiktoken (Caused by NameResolutionError(\"HTTPSConnection(host='openaipub"
+  },
+  "tests/unit/test_api_key_auth.py::test_get_api_key_data_hash_mismatch": {
+   "status": "wrong-fail",
+   "when": "setup",
+   "exc": "ConnectionError",
+   "why": "setup: ConnectionError",
+   "line": "HTTPSConnectionPool(host='openaipublic.blob.core.windows.net', port=443): Max retries exceeded with url: /encodings/cl100k_base.tiktoken (Caused by NameResolutionError(\"HTTPSConnection(host='openaipub"
+  },
+  "tests/unit/test_api_key_auth.py::test_get_api_key_data_rate_limited_sets_retry_after": {
+   "status": "wrong-fail",
+   "when": "setup",
+   "exc": "ConnectionError",
+   "why": "setup: ConnectionError",
+   "line": "HTTPSConnectionPool(host='openaipublic.blob.core.windows.net', port=443): Max retries exceeded with url: /encodings/cl100k_base.tiktoken (Caused by NameResolutionError(\"HTTPSConnection(host='openaipub"
+  }
+ },
+ "collect_errors": [],
+ "blocked": [],
+ "foreign_modules": [
+  "<SPIKE>/env/tmp/tmp938k195t/_remote_module_non_scriptable.py",
+  "<SPIKE>/lib/factory_verify_plugin.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/ExifTags.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/GimpGradientFile.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/GimpPaletteFile.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/Image.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/ImageColor.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/ImageMode.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/ImageOps.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/ImagePalette.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/ImageStat.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/PaletteFile.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/TiffTags.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/__init__.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/_binary.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/_deprecate.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/_imaging.cpython-311-darwin.so",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/_util.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/PIL/_version.py",
+  "<SPIKE>/venv/lib/python3.11/site-packages/_brotli.cpython-311-darwin.so"
+ ]
+}
