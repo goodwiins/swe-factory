@@ -34,7 +34,11 @@
         "paths": [
           "scripts/",
           "tests/plugin/",
+          "skills/",
           ".claude-plugin/",
+          ".codex-plugin/",
+          ".agents/plugins/",
+          "codex/",
           "hooks/",
           "payload/",
           "MANIFEST.tsv",
@@ -50,7 +54,7 @@
           "-x",
           "--deselect=tests/plugin/test_sync.py::test_force_needs_a_terminal_and_then_replaces",
           "--deselect=tests/plugin/test_sync.py::test_force_refuses_a_path_the_plugin_does_not_ship",
-          "--deselect=tests/plugin/test_sync.py::test_force_backs_up_the_file_it_replaces",
+          "--deselect=tests/plugin/test_sync.py::test_force_backs_up_the_named_conflict_and_still_repairs_runtime",
           "--deselect=tests/plugin/test_sync.py::test_force_never_writes_through_a_symlink",
           "--deselect=tests/plugin/test_sync.py::test_force_on_a_file_that_is_no_conflict_replaces_nothing",
           "--deselect=tests/plugin/test_sync.py::test_older_client_leaves_newer_install_and_guards_intact",
@@ -112,17 +116,21 @@
           "scripts/",
           "skills/",
           ".claude-plugin/",
+          ".codex-plugin/",
+          ".agents/plugins/",
+          "codex/",
           "payload/",
           "MANIFEST.tsv"
         ],
         "argv": [
           "python3",
           "-I",
-          "-c",
-          "import json, subprocess, sys\n# CI's version-bump job (.github/workflows/plugin.yml) on the worktree:\n# a change to a file the plugin ships needs a new plugin.json version.\nSHIPPED = ('payload.lock.json', 'hooks/', 'scripts/', 'skills/', '.claude-plugin/')\ndef git(*a):\n    r = subprocess.run(['git', *a], capture_output=True, text=True)\n    if r.returncode:\n        sys.exit('git ' + ' '.join(a) + ' failed: ' + r.stderr.strip())\n    return r.stdout\nbase = git('merge-base', 'origin/main', 'HEAD').strip()\ntry:\n    old = json.loads(git('show', base + ':.claude-plugin/plugin.json')).get('version')\nexcept SystemExit:\n    sys.exit(print('no plugin.json on the base: first release'))\nnew = json.load(open('.claude-plugin/plugin.json')).get('version')\nnames = git('diff', '--name-only', base).split() + git('ls-files', '--others', '--exclude-standard').split()\nchanged = sorted({n for n in names if n.startswith(SHIPPED)})\nif changed and old == new:\n    sys.exit('these shipped files changed but .claude-plugin/plugin.json is still ' + str(new) + ': '\n             + ', '.join(changed) + '. Bump the version, then run python3 -I scripts/build-plugin')\nprint('version ok: ' + (str(old) + ' -> ' + str(new) if changed else 'nothing shipped changed'))\n"
+          ".circleci/check-release-version.py",
+          "--worktree",
+          "origin/main"
         ],
         "timeout": 60,
-        "note": "CI's version-bump job: Claude Code updates an installed plugin only when its version changes."
+        "note": "Use CI's release version order and shipped paths, including pending worktree changes."
       },
       {
         "name": "factory",
@@ -152,5 +160,5 @@
   "lint": {
     "mapping": "none"
   },
-  "build_prompt": "Build env: no venv to build. Run the factory suite with ./run-tests.sh from the\nworktree root (it stages a throwaway ~/.claude under a temp HOME; never touch the\nreal ~/.claude) and the plugin tests with\nuv run --no-project --python 3.9 --with pytest python -m pytest tests/plugin -q.\nCode under scripts/ and payload/factory/bin/ must stay Python 3.9 compatible.\nAfter any payload/ change run python3 -I scripts/build-plugin, commit\npayload.lock.json and hooks/hooks.json with it, and bump the version in\n.claude-plugin/plugin.json (CI refuses a payload change without a bump)."
+  "build_prompt": "Build env: no venv to build. Run the factory suite with ./run-tests.sh from the\nworktree root (it stages a throwaway ~/.claude under a temp HOME; never touch the\nreal ~/.claude) and the plugin tests with\nuv run --no-project --python 3.9 --with pytest python -m pytest tests/plugin -q.\nCode under scripts/ and payload/factory/bin/ must stay Python 3.9 compatible.\nFor a shipped change, advance .claude-plugin/plugin.json and .codex-plugin/plugin.json\nto the same newer version. Run python3 -I scripts/build-plugin, then include\npayload.lock.json and any regenerated hooks/hooks.json changes."
 }
