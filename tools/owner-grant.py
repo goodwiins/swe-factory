@@ -133,10 +133,15 @@ def redeem(request, grant):
         raise ValueError("invalid signature or changed operation")
     if not 0 <= int(time.time()) - issued < TTL:
         raise ValueError("grant expired or dated in the future")
+    # The rename is the claim: on APFS, several concurrent unlinks of one file can
+    # all succeed. No grant is signed for the new name, so a crash before the
+    # delete leaves a file that nobody can redeem and that expires like the rest.
+    claimed = pending(secrets.token_hex(32), issued)
     try:
-        pending(nonce, issued).unlink()
+        pending(nonce, issued).rename(claimed)
     except FileNotFoundError:
         raise ValueError("unknown or already redeemed grant") from None
+    claimed.unlink(missing_ok=True)
 
 
 def preview(context):
