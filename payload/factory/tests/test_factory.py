@@ -1670,6 +1670,197 @@ def test_ready_marks_only_a_draft_ready(jobs, monkeypatch, capsys):
     assert call(F.cmd_merge_gate, "ready", ["7"]) == 1 and len(gh.writes()) == 1
 
 
+def test_outside_review_is_local_and_never_becomes_merge_evidence(jobs, monkeypatch, capsys):
+    import io
+    import sys
+
+    head = "a" * 40
+    pr = {"number": 28, "state": "OPEN", "headRefOid": head}
+    calls = []
+
+    def lookup(*args):
+        calls.append(args)
+        return pr, None
+
+    monkeypatch.setattr(F, "_gh_json", lookup)
+    review = f"VERDICT: PASS\nHEAD: {head}\n\nIndependent review.\n".encode()
+
+    def record(body):
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(body)))
+        return call(F.dispatch, ["pr-review", "--outside", "28"])
+
+    def evidence():
+        capsys.readouterr()
+        assert call(F.cmd_evidence, "28") == 1
+        out, err = capsys.readouterr()
+        assert out.strip() == "EVIDENCE: NONE no factory job for PR #28"
+        return err
+
+    assert not evidence() and not calls
+    with monkeypatch.context() as denied:
+        denied.setattr(sys, "argv", ["factory", "--read-only", "pr-review", "--outside", "28"])
+        assert call(F.main) == 2 and not F.REVIEW_DIR.exists()
+        denied.setattr(F, "_gh_json", lambda *a: (None, "offline"))
+        assert record(review) == 5 and not F.REVIEW_DIR.exists()
+    assert record(review) == 0
+    assert calls[-1][:5] == ("pr", "view", "28", "--repo", F.CTX.GH_REPO)
+    archive = F.REVIEW_DIR / "outside" / F.CTX.GH_REPO.lower() / "28" / head
+    saved, = archive.iterdir()
+    assert saved.read_bytes() == review and not saved.stat().st_mode & 0o077
+    with monkeypatch.context() as offline:
+        offline.setattr(F, "_gh_json", lambda *a: (None, "offline"))
+        assert not evidence()
+    assert record(review) == 0 and list(archive.iterdir()) == [saved]
+    assert record(review.replace(b"PASS", b"CHANGES")) == 0
+    assert len(list(archive.iterdir())) == 2 and saved.read_bytes() == review
+    assert "advisory" in evidence()
+    with monkeypatch.context() as readonly:
+        readonly.setattr(sys, "argv", ["factory", "--read-only", "evidence", "28"])
+        assert call(F.main) == 1
+        out, err = capsys.readouterr()
+        assert "EVIDENCE: NONE" in out and "advisory" in err
+    assert not list(jobs.iterdir()) and not F.STORE.docs
+    with monkeypatch.context() as other:
+        other.setattr(F.CTX, "GH_REPO", "goodwiins/Elsewhere")
+        assert not evidence()
+    pr["headRefOid"] = "b" * 40
+    assert not evidence() and record(review) == 2
+    pr["headRefOid"] = head
+    pr["state"] = "CLOSED"
+    assert not evidence() and record(review) != 0
+    pr["state"] = "OPEN"
+    pr["number"] = 29
+    assert not evidence() and record(review) != 0
+    pr["number"] = 28
+    make_job(jobs, "j", phase="pr-open", pr=28)
+    assert record(review) == 2
+    assert not F.load("j").get("pr_review")
+    assert call(F.cmd_evidence, "28") == 1
+
+
+@pytest.mark.parametrize("failure", ["short", "error"])
+def test_outside_review_retries_after_incomplete_write(jobs, monkeypatch, failure):
+    import io
+    import sys
+
+    head = "a" * 40
+    review = f"VERDICT: PASS\nHEAD: {head}\n\nFindings.\n".encode()
+    monkeypatch.setattr(F, "_outside_head", lambda pr: head)
+    archive = F.REVIEW_DIR / "outside" / F.CTX.GH_REPO.lower() / "28" / head
+
+    def record():
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(review)))
+        return call(F.dispatch, ["pr-review", "--outside", "28"])
+
+    fdopen = os.fdopen
+
+    def interrupt(fd, mode, *args, **kwargs):
+        stream = fdopen(fd, mode, *args, **kwargs)
+        if mode == "wb":
+            write = stream.write
+
+            def partial(data):
+                n = write(data[:7])
+                if failure == "error":
+                    raise OSError("disk full")
+                return n
+
+            stream.write = partial
+        return stream
+
+    with monkeypatch.context() as broken:
+        broken.setattr(os, "fdopen", interrupt)
+        assert record() == 2
+    assert not list(archive.iterdir())
+    assert record() == 0 and record() == 0
+    saved, = archive.iterdir()
+    assert saved.read_bytes() == review and saved.stat().st_nlink == 1
+
+
+@pytest.mark.parametrize("case", ["interrupted", "different", "third_link", "unrelated", "symlink"])
+def test_outside_review_recovers_only_its_own_staging_link(jobs, monkeypatch, case, capsys):
+    import io
+    import sys
+
+    head = "a" * 40
+    review = f"VERDICT: PASS\nHEAD: {head}\n\nFindings.\n".encode()
+    monkeypatch.setattr(F, "_outside_head", lambda pr: head)
+    archive = F.REVIEW_DIR / "outside" / F.CTX.GH_REPO.lower() / "28" / head
+
+    def record():
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(review)))
+        return call(F.dispatch, ["pr-review", "--outside", "28"])
+
+    unlink = os.unlink
+
+    def interrupt(name, *args, **kwargs):
+        if str(name).startswith(".review-"):
+            raise OSError("interrupted after publication")
+        return unlink(name, *args, **kwargs)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(os, "unlink", interrupt)
+        assert record() == 2
+    saved, = archive.glob("*.md")
+    stage, = archive.glob(".review-*.tmp")
+    assert saved.samefile(stage) and saved.stat().st_nlink == 2
+    if case == "different":
+        stage.write_bytes(review.replace(b"PASS", b"FAIL"))
+    elif case == "third_link":
+        os.link(saved, archive / "other")
+    elif case in ("unrelated", "symlink"):
+        stage.rename(archive / "other")
+        if case == "symlink":
+            stage.symlink_to(saved)
+
+    capsys.readouterr()
+    F.outside_review_hint("28")
+    assert not capsys.readouterr().err
+    if case == "interrupted":
+        assert record() == 0 and record() == 0
+        assert list(archive.iterdir()) == [saved]
+        assert saved.stat().st_nlink == 1 and saved.read_bytes() == review
+        F.outside_review_hint("28")
+        assert "advisory" in capsys.readouterr().err
+    else:
+        before = {p.name: p.lstat().st_ino for p in archive.iterdir()}
+        assert record() == 2
+        assert {p.name: p.lstat().st_ino for p in archive.iterdir()} == before
+
+
+def test_outside_review_rejects_invalid_input_and_links(jobs, monkeypatch, tmp_path):
+    import io
+    import sys
+
+    head = "a" * 40
+    review = f"VERDICT: PASS\nHEAD: {head}\n".encode()
+    pr = {"number": 28, "state": "OPEN", "headRefOid": head}
+
+    def record(body, *args):
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(body)))
+        return call(F.dispatch, ["pr-review", "--outside", *args])
+
+    monkeypatch.setattr(F, "_gh_json", lambda *a: (pr, None))
+    for args in [(), ("0",), ("../28",), ("-1",), ("28", "extra")]:
+        assert record(review, *args) == 2
+    for data in [review + b"\xff", review.replace(b"PASS", b"OK"),
+                 review.replace(b"HEAD: ", b""), review + b"x" * (4 * F.DOC_MAX)]:
+        assert record(data, "28") == 2
+    assert not F.REVIEW_DIR.exists()
+    target = tmp_path / "not-a-review"
+    target.mkdir()
+    F.REVIEW_DIR.symlink_to(target, target_is_directory=True)
+    assert record(review, "28") == 2 and not list(target.iterdir())
+    F.REVIEW_DIR.unlink()
+    assert record(review, "28") == 0
+    saved, = F.REVIEW_DIR.rglob("*.md")
+    saved.write_bytes(b"different")
+    assert record(review, "28") == 2 and saved.read_bytes() == b"different"
+    saved.unlink()
+    saved.symlink_to(target / "absent")
+    assert record(review, "28") == 2 and not list(target.iterdir())
+
+
 def test_pr_review_records_pass_on_current_head_only(jobs, monkeypatch):
     h = "e" * 40
     make_job(jobs, "j", phase="pr-open", pr=9)

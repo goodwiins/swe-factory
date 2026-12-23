@@ -1,5 +1,5 @@
 {
-  "version": "0.2.194",
+  "version": "0.2.195",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -94,7 +94,7 @@
     {
       "src": "payload/docs/VERIFIER-SPEC.md",
       "dst": ".claude/factory/VERIFIER-SPEC.md",
-      "sha256": "0cded33e08fd03499a55de72fbadd2245d3403c4d893dc901d1f501081b072ab",
+      "sha256": "d063fc2c350d3cff56a28c10d80d5cd7a05c272415ff62ea23eea0546d07a44e",
       "mode": 420
     },
     {
@@ -112,7 +112,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "be31d06e137d6eaa2aedad6d178e2d6d657cddf503adf9ab144c4fea3c41d31e",
+      "sha256": "ea32ebef67362d683da31caabef43711ee52e048f64da9dfa3483cea217aa9f1",
       "mode": 493
     },
     {
@@ -172,7 +172,7 @@
     {
       "src": "payload/factory/bin/helper/ci.py",
       "dst": ".claude/factory/bin/helper/ci.py",
-      "sha256": "15845dd838d286b8f4d5cc73942b084e99e55494a569cd6b78e41f188303e003",
+      "sha256": "80b5cdd7fcac593fc76aef61cd1b471740fe7c2d3f28afa6a9b7d758bb775a39",
       "mode": 420
     },
     {
@@ -715,6 +715,7 @@
       "c50df5a6c567ab9be9119277e3efad76eae6b2d0743a4fd7f5df000b6270a3a0",
       "cbf1e8764134e0b0d105100c0578f74068329dd556af2bf36d411aaae1a0e933",
       "cf8f5f6c2b2b766fb7d4cf7a29b708ba3a43f60c9dcfc3c69b346a68c73f35f6",
+      "d063fc2c350d3cff56a28c10d80d5cd7a05c272415ff62ea23eea0546d07a44e",
       "dbd007f0a0fd8d638fc4f208cdb81731658cb993826ec37fb59bd4f573430159",
       "e9469bdf7d14169951b755ec9425cff05b417fcdeae879abfa33b1b3386fab36",
       "ee313ff5a5db7f4c19af04f35a7557db28fffb0c230f5e8ef47c30367d37c4be",
@@ -838,6 +839,7 @@
       "e903f9f4e6c7533a33f397fc50087d6f7b3edd2041d4f96f1af905ac0e2cd940",
       "e985a9a6a98989fa58f32207a265ad8a9bd2ba540b109cd0aec9e702ef6e155d",
       "ea127e88d9aba46c5e0c0e90bc45f0ae1c9503f6c723abbff779c8a06e17d9a0",
+      "ea32ebef67362d683da31caabef43711ee52e048f64da9dfa3483cea217aa9f1",
       "eb2b11d3de50265772fd94919d56465a98d9a2bbafd4720b5122421aa6bb7524",
       "f27573332c8c6a62c7be4962db664a1778adb462b20c92d41f0546581d0fa049",
       "f7969f1aaff5730c7428ce7bec6e68241c5df771c8be67c8d959521b38054b73",
@@ -1072,6 +1074,7 @@
       "39d58cb9c55c0baf78929c3bed626abfc89ed8afe69b6d12a4d45ec3161840d5",
       "421a30419f317b407b865dbb988f286cc95baa7d138dc62da9645457d3c0495d",
       "68f72dd0e0efe07657b247152a0dc989c3972f7f8a817b414888e44e46331a72",
+      "80b5cdd7fcac593fc76aef61cd1b471740fe7c2d3f28afa6a9b7d758bb775a39",
       "aaba306709a828ea8f23cdbf1f126043aee3e287685b9643be90a52686b64281",
       "d0ead85f5511c4f91698b77c0ea1d0eba45eae6015f9724bb423834d12d497c5",
       "d2235f46cec3226455ab14fe79ff6116528ca146b259865ee0bf858f16622454",

@@ -1460,7 +1460,7 @@ All test invocations, in every command, share the pieces below.
 | Runner | cwd | argv |
 |---|---|---|
 | pytest | worktree root | `<venv>/bin/python -P -c VERIFY_PYTEST_BOOT -c backend/pytest.ini -p no:cacheprovider -p no:timeout --no-cov -p factory_verify_plugin <targets>` (`VERIFY_PYTEST_BOOT` imports the plugin, then runs `pytest.console_main()`; see "Runner startup code" at the end) |
-| vitest | `<worktree>/frontend` | `node <runner dir>/vitest/vitest.mjs run <targets relative to frontend> --reporter=default --reporter=./verify-vitest-reporter.mjs` (since 1.6) |
+| vitest | `<worktree>/frontend` | `node <runner dir>/vitest/vitest.mjs run <targets relative to frontend> --pool=forks --reporter=default --reporter=./verify-vitest-reporter.mjs` (since 1.6) |
 | playwright | `<worktree>/frontend` | `node <runner dir>/@playwright/test/cli.js test --config=playwright.verify.config.ts --repeat-each=<n>` (one invocation per side; the first repeat warms the dev server and is dropped; since 1.6) |
 
 `-P` and the root cwd match the repo's own local CI
@@ -1481,8 +1481,7 @@ test of that invocation; since 1.6, so is exit 0 with a failed row.
 **Reports (since 1.6, GOO-874).** No runner's report comes from a file:
 the test process may write the out folder and the worktree. For every
 invocation the helper opens a pipe, passes its write end as
-`FACTORY_VERIFY_REPORT_FD` (the only descriptor the child gets beyond
-stdio) and a fresh nonce, in a second pipe named by
+`FACTORY_VERIFY_REPORT_FD` and a fresh nonce in a second pipe named by
 `FACTORY_VERIFY_NONCE_FD` (never in the environment itself; see "Runner
 startup code" at the end), and drains the read
 end while the run goes on (`report_pipe_open`). pytest's report comes from
@@ -1513,6 +1512,35 @@ invocation invalid: `forged or damaged report: ...`, or `no readable
 report (a crash or a kill)`. A `report.json` in the out folder is never
 read. `net.jsonl`, `health.jsonl` and the screenshots still come from the
 out folder (known limit).
+
+**Runner trust boundary (GOO-1072, GOO-1076, GOO-1119).** The pipe and
+nonce tie one report to one invocation. The reporter runs inside the
+runner. The helper still relies on code in that process to report the
+outcome honestly.
+
+| Runner | Configuration and startup code the result relies on | Installed code and effect on the verdict |
+|---|---|---|
+| pytest | Python can run `.pth` files and `sitecustomize` before `VERIFY_PYTEST_BOOT`. The boot code imports the helper plugin before pytest reads `backend/pytest.ini`. The verifier trusts base `conftest.py` files, `addopts` plugins and modules loaded through `pytest_plugins`. | The helper builds the venv from requirements. Installed pytest plugins can still autoload through entry points. A result can contribute to PASS. |
+| Vitest | After the Node preload, Vitest relies on the base Vitest or Vite configuration, project settings, plugins and global setup. Setup files run in test workers. | The installed runner and its plugins remain trusted. The helper requires a nonempty list of `forks` pools. Test workers run separately from the CLI process that reports the results. A result can contribute to PASS. |
+| Playwright | After the Node preload the CLI selects the helper's hash-checked `playwright.verify.config.ts` template. It skips the repo's default Playwright config. The template starts `next dev`, which uses the worktree's app configuration and startup code. | The installed Playwright runner, its in-process reporter and the dev server's installed plugins can affect observations. Screenshots, `health.jsonl` and `net.jsonl` are writable by the test. They are advisory. An otherwise passing flip ends INCONCLUSIVE `untrusted-evidence`. |
+
+The fix-only control restores recognized test infrastructure on the head
+to its base state. The same paths are excluded from mutation. This covers
+the config and pytest plugin paths listed under “Runner startup code and
+the report pipe” below, even when a matching config is unused. The control
+does not follow every startup import or replace installed packages. Base
+and head can have different venvs or frozen Node installs.
+
+The implementation is in `factory/bin/helper/`. See `sandbox.py` for
+`choose_venvs`, `node_install`, `verify_child_env`, `pytest_argv`,
+`node_argv` and `vitest_pool_problem`. See `repro.py` for the template
+check in `overlay_problems` and `verify.py` for `fix_only_paths`,
+`run_controls`, `verify_mutants` and `verify_verdict`.
+
+**Open owner decision (GOO-1119).** Which results, if any, must an
+independent observer confirm before they can contribute to PASS?
+A sandbox run exercises the workflow. It cannot independently authenticate
+a report produced inside the runner.
 
 **Environment.** The helper builds the child environment in `subprocess`;
 `env -i` in a shell is refused by a hook (M10). Each env has one **env
