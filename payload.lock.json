@@ -1,5 +1,5 @@
 {
-  "version": "0.2.194",
+  "version": "0.2.196",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -532,7 +532,7 @@
     {
       "src": "payload/skills/swe-factory/loop.md",
       "dst": ".claude/skills/swe-factory/loop.md",
-      "sha256": "1e5c08f1d3ea39e0cf75d32c03a7ca3c9516c533f910c14b97d4e4e871465701",
+      "sha256": "916ced53c250099050c0790e13442d25ee31f824257aaab6072e8e84cb80d9d9",
       "mode": 420
     },
     {
@@ -852,6 +852,7 @@
       "95b336ba721a9c4eb9d1920ad3079b67c2120b02dad58883c2bc33d976bb8a10",
       "96d2c5d96d2aa1ef4398dbb182c293ccba5e1d8083a97e6b236980e5de0b41c1",
       "b468d43e6e754d13e2907ec0beaaf8cc9141194682c57f851c88ae0e7f171eb7",
+      "b6ce394735e7777e665c75d5132bdfdc87ac8a127151884dec0629f7900daef6",
       "badf5921955af069e1482a1efb6e0465704bf0270e59fd72ee8ecb6561c8a647",
       "cdb62a0e4a8019d917a627dfcc94eba1a9e729f9f2d916d2143f11fdef5d047b",
       "d3a4282a40a07e54d9bd678654af82b41036aacb69b7dedcf10d54b359fdbc29",
@@ -2895,6 +2896,7 @@
       "7e1ec1d33c09512a89a3894a12a71b7ce5500964ce19ee64d7d1e58f9411941e",
       "82b77476870a7cf961dd809ffeaa23440a495bcbc1f5be5f476c0e008db3acf7",
       "8ccc21b0b3c488257dea218b21c28039c2ba1486c9131ef946ec1ab5dc8e413e",
+      "916ced53c250099050c0790e13442d25ee31f824257aaab6072e8e84cb80d9d9",
       "9b6f98fcdf30f55699ebff95203c58933e6922bd75fe7ed80e75f5ce14340fd4",
       "9fcd0c25324d28646884c77bc670e78910ddc58d5cf0de4be41c540e171e1804",
       "a49635bd4aee06791de5135ce57d2e0de1a84d9586106acdab17f870d548f019",

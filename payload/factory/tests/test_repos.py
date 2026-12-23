@@ -599,12 +599,13 @@ def test_claimable_skips_issues_of_a_manual_only_profile(fx, monkeypatch, capsys
     put_job(fx, "nous-esc", linear="GOO-2", phase="escalated", kind="POLICY", escalated_at="2026-12-01T10:00:00Z")
     F.STORE.projects = {"GOO-3": {"id": "p-swe", "name": "SWE Factory"},
                         "GOO-4": {"id": SWE_PROJECT_ID, "name": "Renamed"},
-                        "GOO-5": {"id": "p-nous", "name": "NOUS"}}
-    issues = ["GOO-1", "GOO-2", "GOO-3", "GOO-4", "GOO-5", "GOO-6"]
+                        "GOO-5": {"id": "p-nous", "name": "NOUS"},
+                        "GOO-7": {"name": "SWE Factory"}}
+    issues = ["GOO-1", "GOO-2", "GOO-3", "GOO-4", "GOO-5", "GOO-6", "GOO-7"]
     code, out, _ = run_claimable(monkeypatch, capsys, "claimable", *issues)
     assert code == 0
     assert out["resume"] == {"GOO-2": "nous-esc"} and out["free"] == ["GOO-5", "GOO-6"]
-    assert set(out["taken"]) == {"GOO-1", "GOO-3", "GOO-4"}
+    assert set(out["taken"]) == {"GOO-1", "GOO-3", "GOO-4", "GOO-7"}
     assert out["taken"]["GOO-1"].startswith("factory job swe-esc: repo profile 'swe-factory'")
     assert "Linear project of repo profile 'swe-factory'" in out["taken"]["GOO-4"]
     # Linear failing: never free on a guess.
@@ -615,7 +616,7 @@ def test_claimable_skips_issues_of_a_manual_only_profile(fx, monkeypatch, capsys
     with_profiles(fx, monkeypatch, autonomous=True)
     code, out, _ = run_claimable(monkeypatch, capsys, "claimable", *issues)
     assert code == 0 and out["resume"] == {"GOO-1": "swe-esc", "GOO-2": "nous-esc"}
-    assert out["free"] == ["GOO-3", "GOO-4", "GOO-5", "GOO-6"]
+    assert out["free"] == ["GOO-3", "GOO-4", "GOO-5", "GOO-6", "GOO-7"]
 
 
 def test_ci_measurement_survives_claim_and_gets_an_audit_brief(fx, monkeypatch, capsys):
