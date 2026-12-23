@@ -1394,6 +1394,9 @@ def test_related_tests_run_the_profiles_lanes_green(tmp_path):
     assert "## plugin" in rep and "## ui" not in rep           # only the lane whose paths changed
     assert "merge-base(origin/main, HEAD)" in rep
     assert "backend" not in rep.split("## lint")[0].split("## plugin")[1]
+    # no linter runs for a lanes profile, so the report names no linted file
+    assert rep.splitlines()[1] == "LINT: CLEAN 0 python, 0 frontend file(s)"
+    assert "- ruff" not in rep and "- eslint" not in rep
 
 
 LANE_TIKTOKEN = [PY39, "-c", "import os, sys\n"
