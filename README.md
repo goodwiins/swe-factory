@@ -531,20 +531,59 @@ client migration. Lint it with `actionlint tools/release.workflow.yml`.
 Keep the history and retired paths for tests shipped by earlier releases.
 
 1. Pick a green, installable commit on `main` as the last versioned source.
-   Seed the `release` branch at that commit. In separate test profiles on
-   both Macs, register and refresh the pinned marketplaces. Claude Code
-   accepts a [branch after `#`](https://code.claude.com/docs/en/plugins/install#add-a-marketplace).
-   Codex uses `--ref`.
+   Seed the `release` branch at that commit. Rehearse on both Macs first.
+   Give each test profile a disposable `HOME` with `CLAUDE_CONFIG_DIR` and
+   `CODEX_HOME` inside it. Unset `FACTORY_SYNC_HOME` so sync uses the test
+   home. Recreate registrations without copying absolute paths to live data.
+   Claude Code accepts a [branch after `#`](https://code.claude.com/docs/en/plugins/install#add-a-marketplace).
+   Codex uses [`--ref`](https://developers.openai.com/plugins/build/plugins#add-a-marketplace-from-the-cli).
+
+   For **fresh profiles**, register and install from the pinned branch.
 
    ```sh
    claude plugin marketplace add 'goodwiins/swe-factory#release'
-   claude plugin marketplace update swe-factory
+   claude plugin install swe-factory@swe-factory --scope user
    codex plugin marketplace add goodwiins/swe-factory --ref release
-   codex plugin marketplace upgrade swe-factory
+   codex plugin add swe-factory@swe-factory
    ```
 
-   Verify that both clients install and update from that SHA. Migrate
-   existing registrations during a maintenance window with jobs stopped.
+   For **existing user registrations** pointing to the same GitHub repo,
+   stop jobs and back up both settings files before migration. Adding a
+   second source under the same name can fail. Removing the Claude
+   marketplace can uninstall the plugin and delete its data. Change only
+   the branch pins and preserve each plugin's enabled state.
+
+   - **Claude Code** — In `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json`,
+     set `extraKnownMarketplaces.swe-factory.source.ref` to `"release"` on
+     the existing GitHub source. Refresh the registration.
+
+     ```sh
+     claude plugin marketplace add 'goodwiins/swe-factory#release'
+     ```
+
+   - **Codex** — In `${CODEX_HOME:-$HOME/.codex}/config.toml`, set
+     [`ref = "release"`](https://developers.openai.com/codex/config-reference/)
+     in the existing Git entry `[marketplaces.swe-factory]`.
+     A local path registration needs a Git source before a branch pin can apply.
+
+   Refresh both clients after migration and after the test upgrade.
+   Check that the Codex `errors` array is empty.
+
+   ```sh
+   claude plugin marketplace update swe-factory
+   claude plugin update swe-factory@swe-factory --scope user
+   codex plugin marketplace upgrade swe-factory --json
+   ```
+
+   On each Mac, use each CLI's `plugin marketplace list --json` to locate
+   the checkout (Claude's `installLocation` or Codex's `root`). Verify
+   `git -C "$root" branch --show-current` prints `release` and
+   `git -C "$root" rev-parse HEAD` prints the chosen SHA. Check the
+   version and enabled state with `plugin list --json` in each client.
+   If migration fails, keep jobs paused. Restore the saved settings,
+   refresh the prior source and verify its branch, SHA, installed version
+   and enabled state. Sync refuses downgrades. Resolve any mismatches
+   with a known-good package before resuming jobs.
    Keep the existing release process while any client still tracks `main`.
 
 2. Once hosted runners are available, set `base_sha` to that commit's
@@ -699,15 +738,32 @@ deterministic checks. Four cases are adapted from Claude Code sessions and their
 job artifacts. They cover CLI help creating a job, lost chat answers, rework
 outside the spec's file scope, and cross-model review dissent at the round cap.
 
-Run it from the repo root with Python 3.11+ and a signed-in Claude Code CLI
-that supports `--safe-mode`. Each case starts a fresh session with tools
-disabled and a $0.25 API budget cap. The default model is Sonnet.
+Run it from the repo root with Python 3.11+ and a signed-in CLI for the
+selected host. Claude Code uses `--safe-mode`, disables tools and caps each
+case at $0.25. Its default model is Sonnet. Codex uses its default model
+in an ephemeral, read-only session. The grader rejects tool actions.
 
 ```bash
 python3 evals/run.py
 python3 evals/run.py --case review-ranking-regression --model sonnet
 python3 evals/run.py --json > /tmp/factory-eval.json
 python3 evals/run.py --replay /tmp/factory-eval.json
+```
+
+To compare picker behavior, give both hosts the same synthetic snapshots.
+The first two cases differ in whether the project name matches a manual
+profile. The last two distinguish a complete shortlist from a partial read.
+
+```sh
+results=$(mktemp -d) || exit 1
+picker_failed=0
+for host in claude codex; do
+  python3 evals/run.py --host "$host" --json \
+    --case picker-project-name-collision --case picker-project-distinct \
+    --case picker-shortlist --case picker-shortlist-incomplete > "$results/$host.json" || picker_failed=1
+  python3 evals/run.py --replay "$results/$host.json" || picker_failed=1
+done
+test "$picker_failed" -eq 0
 ```
 
 The JSON report includes each case's origin, artifact, check results, and the

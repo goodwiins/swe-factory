@@ -51,12 +51,12 @@ def fixture(tmp_path, monkeypatch):
     executable(tools / "uv", """
 for arg; do
     case "$arg" in --junitxml=*)
-        echo '<testsuite>
+        echo '<testsuites tests="4" skipped="0"><testsuite>
           <testcase name="test_sandbox_denies_writes_under_claude_and_config"/>
           <testcase name="test_sandbox_denies_through_a_symlinked_claude_dir"/>
           <testcase name="test_sandbox_denies_when_home_is_reached_through_a_symlink"/>
           <testcase name="test_other"/>
-        </testsuite>' > "${arg#*=}" ;;
+        </testsuite></testsuites>' > "${arg#*=}" ;;
     esac
 done
 """)
@@ -174,6 +174,10 @@ def test_live_and_fetch_failures_never_publish(fixture, monkeypatch):
     'echo broken > "$results/runtime.xml"',
     '''echo "<testsuite><testcase name='test_other'/></testsuite>" > "$results/runtime.xml"''',
     '''echo "<testsuite><testcase name='test_sandbox_denies_one'/></testsuite>" > "$results/dashboard-sandbox.xml"''',
+    *[f"""sed 's/<testsuite>/<testsuite {counter}>/' "$results/runtime.xml" > "$results/bad" """
+      '&& mv "$results/bad" "$results/runtime.xml"' for counter in ('tests="10"', 'skipped="0"')],
+    """sed 's/<testsuites /<testsuites failures="1" /' "$results/dashboard-sandbox.xml" > "$results/bad"
+       mv "$results/bad" "$results/dashboard-sandbox.xml" """,
     *[f'sed "/test_verify_s2/s@/>@><{tag}/></testcase>@" "$results/runtime.xml" > "$results/bad" '
       '&& mv "$results/bad" "$results/runtime.xml"' for tag in ("failure", "skipped")],
 ])

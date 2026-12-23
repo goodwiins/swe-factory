@@ -101,6 +101,8 @@ Inspect `$root/latest.json` and the timestamped directory it names for
 `status.json`, `run.log`, JUnit reports and passing `macos-result.json`.
 The status records elapsed seconds before reporting and the suite exit
 code when launched. On a zero exit, the runner checks both JUnit reports.
+Any test and skip totals declared in a suite or its parent must match the
+individual cases. A reported failure or error invalidates the run.
 The runtime and dashboard counts separate executed and skipped cases.
 Verifier counts are a subset of runtime and sandbox probes a subset of
 dashboard. Each of the seven verifier modules Travis omits must execute
