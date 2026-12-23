@@ -50,7 +50,9 @@ Three entry points, one check:
                         doc-snippet check script the job's base does not
                         have or doc-snippet failures only in blocks the
                         change did not touch; any other (a missing venv / node_modules
-                        for mapped tests) exits 1.
+                        for mapped tests) exits 1. A pass also prints
+                        `Report-SHA256: <hash>` of the report it wrote, so
+                        `F commit` keeps that report and no later run's.
 All entry points lock the same job directory before checking the tree.
 Every run writes <job folder>/related-tests.running ({"pid", "start",
 "mode"}) at start and removes it (only while it is its own) at the end, on
@@ -180,6 +182,7 @@ error exits 0. The --check CLI exits 2 on an internal error.
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -1930,6 +1933,7 @@ def summary(folder: str, job_id: str, how: str, first: str, lint: str, text: str
         how = "Host blocked Factory's sandbox before tests and lint. Check the host sandbox policy."
     out = [first, lint, f"Report: {path}", f"How: {how}"]
     if staged and code == 0:
+        out.append("Report-SHA256: " + hashlib.sha256(text.encode("utf-8", "replace")).hexdigest())
         out += [line[2:] for line in text.splitlines() if line.startswith("- Shell replay")]
     if code == 2:
         out.append("Unknown result in lines 1-2 of the report: treated as a failure (exit 2).")
@@ -2258,6 +2262,11 @@ def checked(lib, payload: dict, prompt: str, wt: str, job_id: str, folder: str, 
         if findings:
             out += ["```"] + findings + ["```", ""]
         out += [f"- {n}" for n in lnotes]
+        if not findings and not lnotes:
+            # The files each tool passed: LINT: CLEAN alone is also what a
+            # profile with lanes prints, and it runs no linter here.
+            tools = ", ".join(tool for tool, _ in lib.PY_PINS)
+            out += [f"- {tools}: {f}" for f in lint_py] + [f"- eslint: {f}" for f in lint_fe]
         return out + [""]
 
     def lint_reason(findings) -> list:

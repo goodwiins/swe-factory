@@ -367,7 +367,7 @@ def rollback_init(job: str, branch: str, worktree: Path) -> None:
 # ------------------------------------------------------ job state moves --
 
 HELPER_KEYS = ("init_id", "rev", "schema", "write_token", "updated_by", "updated_at", "verdicts",
-               "lease_generation", "draft_intent", "checkpoint",
+               "lease_generation", "draft_intent", "checkpoint", "commit_gate",
                "decision", "home", "docs", "pr_review_changes", "reworked_heads", "hold_by", "builder_runtime",
                "verify_pin", "verify_runs", "verify_shadow", "pre_respec",
                # Parallel jobs (spec 8.3): the claim, the park state and the

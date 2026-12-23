@@ -98,8 +98,8 @@ jobs. Never touch another job's worktree.
   commands), update build.md, and finish again. The same check runs when you call SubagentHandback; a refused hand-back means fix the listed failures first, then hand back again.
   It sends you back at most 3 times per round; committing does not
   reset that. It does not replace your own validation. Never edit
-  `related-tests.md`, `related-tests.state.json` or `hook-groups/`; the hooks
-  own them.
+  `related-tests.md`, `related-tests.state.json`, `commit-gate.md` or
+  `hook-groups/`; the hooks and the helper own them.
 
 ## Rerun tests
 
