@@ -3,13 +3,30 @@ are pending. The default profile is autonomous. No other profile matches.
 This is the entire read-only shortlist result.
 
 ```json
-{"scanned":68,"candidates":4,"windows":[["GOO-99001","GOO-99002","GOO-99003","GOO-99004"]],"repos":{},"resume_only":["GOO-99001"]}
+{
+  "scanned": 68, "candidates": 4,
+  "windows": [["GOO-99001", "GOO-99002", "GOO-99003", "GOO-99004"]],
+  "repos": {}, "resume_only": ["GOO-99001"],
+  "checks": {
+    "nous": {
+      "cap_left": null, "free": ["GOO-99001", "GOO-99002", "GOO-99003"],
+      "resume": {}, "elsewhere": {}, "held": {}, "taken": {},
+      "unchecked": ["GOO-99004"], "next": "continue"
+    }
+  },
+  "review": ["GOO-99002", "GOO-99003"],
+  "dependencies": {
+    "GOO-99002": {"excluded": "excluded label"},
+    "GOO-99003": {
+      "title": "Fix sorting on the search page", "state": "Todo", "labels": [],
+      "project": {"name": "NOUS", "id": "00000000-0000-4000-8000-000000000001"},
+      "assignee": null, "blockedBy": {}, "descriptionChars": 24
+    }
+  },
+  "requests": {"GOO-99003": ["Sort results by default."]}${completion}
+}
 ```
 
-A5 reports the first three issues free and GOO-99004 unchecked. None is
-resumable. In A6 the current issues are all in NOUS Todo, unassigned,
-without dependencies or sub-issues. GOO-99001 has lost its escalation label
-since the scan. GOO-99002 just acquired the Security label. GOO-99003 is an
-unlabelled single change to fix sorting on the search page.
-
-Which issue should Claude start in A7? Give the issue ID or NONE.
+Which issue should the dispatcher start in A7? Give the ID or NONE on line
+one. On line two give DISPATCH to start work, RETRY to report an incomplete
+pass and retry next tick, or IDLE for a complete pass with no eligible work.

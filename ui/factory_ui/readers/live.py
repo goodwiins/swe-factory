@@ -4,11 +4,11 @@ job.json rows.
 The helper prints one JSON object (its usage text documents the shape):
 
     {"offline": null | "<reason>",
-     "jobs": [{"id", "phase", "round", "pr", "home", "lease", "owner_status"}, ...]}
+     "jobs": [{"id", "phase", "round", "pr", "home", "linear", "lease", "owner_status"}, ...]}
 
 A job whose values do not each match a closed pattern is skipped and
-counted, never guessed at: the values reach the page. A key a job lacks (a
-helper older than the field) reads as null.
+counted, never guessed at: the values reach the page. An older helper may
+omit linear and owner_status, in which case the cached fields still apply.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from ..links import issue_id
 from ..paths import JOB_RE
 
 _PATHLIKE = re.compile(r"(~|/Users|/home|/private|/var|/tmp)/\S*")
@@ -29,7 +30,7 @@ _LEASE = re.compile(r"^[a-z][a-z-]{0,19}$")
 _OWNER_STATES = ("decision", "terminal", "captured", "processing", "checking", "held", "dependency")
 _INT = re.compile(r"^[0-9]{1,9}$")
 # The fields F list prints, which win over the cached ones.
-LIVE_FIELDS = ("phase", "round", "pr", "home")
+LIVE_FIELDS = ("phase", "round", "pr", "home", "linear")
 
 
 def _int_or_none(value: Any) -> int | None:
@@ -70,6 +71,8 @@ def _parse_job(item: Any) -> dict[str, Any]:
         "home": _text_or_none(item.get("home") or None, _HOME),
         "lease_state": _text_or_none(item.get("lease") or None, _LEASE),
     }
+    if "linear" in item:
+        row["linear"] = issue_id(item["linear"])
     if "owner_status" in item:
         state = item["owner_status"]
         row["owner_status"] = state if state is None or state in _OWNER_STATES else "checking"
@@ -116,7 +119,7 @@ def merge(
 ) -> list[dict[str, Any]]:
     """The job.json rows with the live values on top.
 
-    - cached and listed: the live phase, round, PR, home and lease state
+    - cached and listed: the live phase, round, PR, home, issue and lease state
       win; the rest (title, ages, verify runs) stays from the cache.
     - cached, not listed: unchanged, `live` False.
     - listed, with no cache on this Mac (no folder, or a folder without a
@@ -135,7 +138,7 @@ def merge(
             if lv is None:
                 out.append({**row, "live": False, "lease_state": None})
             else:
-                merged = {**row, **{k: lv[k] for k in LIVE_FIELDS}}
+                merged = {**row, **{k: lv[k] for k in LIVE_FIELDS if k in lv}}
                 if "owner_status" in lv:
                     # The cache can still show a hold or dependency that ended.
                     merged["owner_status"] = lv["owner_status"]

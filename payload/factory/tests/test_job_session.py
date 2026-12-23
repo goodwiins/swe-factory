@@ -8,7 +8,7 @@ record and lock files are in pytest's tmp folder. One test runs the script
 as a real process, with HOME in a tmp folder and the sandbox fake bin first
 on PATH (sandbox_guard).
 
-Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q
+Run from the checkout: ./run-tests.sh test_job_session.py
 """
 from __future__ import annotations
 
