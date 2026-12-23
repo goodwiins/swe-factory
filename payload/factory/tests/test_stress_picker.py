@@ -320,7 +320,8 @@ def test_claude_shortlist_exclusions_and_routing(jobs, monkeypatch, capsys):
              backlog_item(5, children={"nodes": [{"id": "child"}]}), backlog_item(6, title="[Owner] sign"),
              backlog_item(7, priority=0), backlog_item(8, labels=labelled("factory-escalated"))]
     second = [backlog_item(9, priority=1, project={"name": "Docs"}),
-              backlog_item(10, createdAt="2026-11-01T01:00:00+01:00")]
+              backlog_item(10, createdAt="2026-11-01T01:00:00+01:00"),
+              backlog_item(11, project={"id": "different-id", "name": manual["project"]})]
     out, calls = shortlist(monkeypatch, capsys, [first, second])
     assert calls == [None, "0"]
     assert out["windows"] == [["GOO-9", "GOO-10", "GOO-8", "GOO-7"]]
@@ -472,7 +473,7 @@ def test_shortlist_batches_only_review_and_refreshes_blockers(jobs, monkeypatch,
 
 
 @pytest.mark.parametrize("case", ["absent", "null", "wrong issue", "team", "state", "assignee", "project",
-                                  "labels", "children", "inverseRelations", "pageInfo", "relation",
+                                  "empty project id", "labels", "children", "inverseRelations", "pageInfo", "relation",
                                   "blocker", "target", "description", "transport", "viewer"])
 def test_dependency_shortlist_stops_on_partial_reads(jobs, monkeypatch, capsys, case):
     item = current_item(1)
@@ -486,6 +487,8 @@ def test_dependency_shortlist_stops_on_partial_reads(jobs, monkeypatch, capsys, 
         item["identifier"] = "GOO-2"
     elif case == "team":
         item["team"]["key"] = "OTHER"
+    elif case == "empty project id":
+        item["project"] = {"id": "", "name": "SWE Factory"}
     elif case in ("labels", "children", "inverseRelations"):
         item[case]["pageInfo"]["hasNextPage"] = True
     elif case == "pageInfo":
@@ -615,6 +618,20 @@ def test_compact_shortlist_keeps_single_measurements_and_requires_explicit_findi
     assert not F.scope_preview("[CI] Nightly: re-measure CI latency", body)
     assert not F.scope_preview("[Data] Low findings", body)
     assert not F.scope_preview("[Data] Low findings", "Two findings.\n* One task.\n" + body)
+
+
+def test_compact_shortlist_excludes_manual_name_even_with_different_id(jobs, monkeypatch, capsys):
+    rows = [backlog_item(1), backlog_item(2)]
+    current = {
+        "GOO-1": current_item(1, project={"id": "different-id", "name": "SWE Factory"}),
+        "GOO-2": current_item(2, project={"id": "p-nous", "name": "NOUS"}),
+    }
+    dependency_pass(monkeypatch, rows, current)
+    F.dispatch(["shortlist", "--with-dependencies", "--compact"])
+    result = json.loads(capsys.readouterr().out)
+    assert result["review"] == ["GOO-1", "GOO-2"] and result["complete"] == 2
+    assert result["dependencies"]["GOO-1"] == {"excluded": "manual or unavailable project"}
+    assert result["requests"] == {"GOO-2": [current["GOO-2"]["description"]]}
 
 
 def test_dependency_shortlist_rechecks_scope_before_printing(jobs, monkeypatch, capsys):
