@@ -36,7 +36,9 @@ Then back up:
 ```bash
 ts=$(date +%Y%m%d-%H%M%S); mkdir -p ~/factory-cutover-$ts
 cp ~/.claude/settings.json ~/factory-cutover-$ts/
-tar -C ~/.claude -czf ~/factory-cutover-$ts/code.tgz factory/bin factory/lib factory/tests factory/policy.md factory/xreview-schema.json agents skills/nous-merge-loop
+paths=(factory/bin factory/lib factory/policy.md factory/xreview-schema.json agents skills/nous-merge-loop)
+if [[ -d ~/.claude/factory/tests ]]; then paths+=(factory/tests); fi
+tar -C ~/.claude -czf ~/factory-cutover-$ts/code.tgz "${paths[@]}"
 ```
 
 ## 2. Install the plugin
@@ -61,8 +63,8 @@ job, review or merge loop by hand until step 5 is done.
 
 Start Claude Code. The SessionStart hook installs the payload and prints
 `swe-factory: installed 0.1.0 (...)`. Files already identical are adopted
-without a write. The sync restores the packaged tests automatically,
-including the redacted copies of `test_factory.py` and `test_verify_s4.py`.
+without a write. Sync removes test files matching earlier releases and
+keeps local edits. Run `./run-tests.sh` from the source checkout for tests.
 These documents may still need attention after a hand install.
 
 | Path | Why | Fix |

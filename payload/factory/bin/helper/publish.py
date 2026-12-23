@@ -44,8 +44,9 @@ def _artifact_decode(raw: bytes) -> str:
     return raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _artifact_raw(dir_fd: int, name: str) -> bytes | None:
-    """The bytes of a bounded prefix of a regular artifact with one hard link."""
+def _artifact_raw(dir_fd: int, name: str, *, complete: bool = False) -> bytes | None:
+    """A bounded prefix of a regular artifact with one hard link.
+    With complete=True, never return a prefix for an integrity check."""
     if not name or "/" in name or name in (".", ".."):
         return None
     try:
@@ -55,7 +56,10 @@ def _artifact_raw(dir_fd: int, name: str) -> bytes | None:
             if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
                 return None
             with os.fdopen(fd, "rb", buffering=0, closefd=False) as f:
-                raw = f.read(4 * DOC_MAX)  # a UTF-8 character occupies at most four bytes
+                limit = 4 * DOC_MAX  # a UTF-8 character occupies at most four bytes
+                raw = f.read(limit + int(complete))
+                if complete and (len(raw) != st.st_size or len(raw) > limit):
+                    return None
         finally:
             os.close(fd)
     except (OSError, ValueError):
@@ -109,6 +113,13 @@ def project_local(d: dict) -> None:
                              "round": d.get("round"), "head": decision_head(lines),
                              "writer": record_writer(
                                  d, "decision.md", hashlib.sha256(raw).hexdigest())[0]}
+            if d["decision"]["verdict"] == "APPROVE":
+                # Another Mac can see the approval but cannot reread our files.
+                # Publish the exact verified set alongside this decision.
+                if saved_answer_problem(d):
+                    d["decision"] = None
+                elif d.get("reopens"):
+                    d["decision"]["answers_sha"] = saved_answer_set(d)
         # GOO-906: the home Mac decides once whether the writer check applies
         # to the job, from its writers.mode and the job's date, and stores it
         # (writers_pin `on`, or writers_off: a 0.2.71 helper reads any
@@ -1612,6 +1623,8 @@ def approval_problems(d: dict, current: str | None = None, verdict: str | None =
     if not (first == "APPROVE" or (first == "ESCALATE" and kind == "KIND: POLICY")):
         probs.append(f"decision.md is {(first + ' ' + kind).strip() or 'missing'}: only APPROVE "
                      "or ESCALATE / KIND: POLICY is pushed")
+    if problem := saved_answer_problem(d):
+        probs.append(problem)
     if first == "APPROVE" and provisional_problem(d):
         probs.append(provisional_problem(d))
     rnd = str(d.get("round"))
@@ -1677,6 +1690,7 @@ def cmd_push(job: str) -> None:
         # in no `F waiting` line, and an escalation puts it before the owner.
         next_is("escalate")
         die(f"job is on hold: {d['hold']}. Never clear a hold to get past this; report it.", 1)
+    check_saved_answers(d)
     take_lease(d)
     d.pop("retry_push", None)
     branch = d["branch"]
@@ -1713,6 +1727,7 @@ def cmd_push(job: str) -> None:
     refreshed = load(job)
     if refreshed["branch"] != branch or refreshed.get("rev") != d.get("rev"):
         die("job changed during preflight; run the command again", 5)
+    check_saved_answers(refreshed)
     if remote == current:
         if remote_head(d) != current:
             next_is("escalate")   # someone else moved the PR branch (GOO-884)

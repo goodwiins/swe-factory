@@ -178,6 +178,40 @@ def test_owner_handoff(chat, monkeypatch, capsys, case):
 
 
 @pytest.mark.parametrize("channel", CHANNELS)
+@pytest.mark.parametrize("case", ["edited", "substituted", "stale", "missing", "legacy", "link", "original"])
+def test_saved_answer(chat, monkeypatch, capsys, channel, case):
+    """A resumed worker and a later approver independently check the saved bytes."""
+    rows = submit(chat, monkeypatch, capsys, channel)
+    assert call(F.cmd_reopen, JOB, []) == 0
+    folder = chat["jobs"] / JOB
+    saved = folder / "answers-1.md"
+    original = saved.read_bytes()
+    if case == "edited":
+        saved.write_bytes(original + b" Changed.")
+    elif case == "substituted":
+        saved.write_text("## The owner answered\n\n" + CORRECTION)
+    elif case == "stale":
+        (folder / "answers-2.md").write_bytes(original)
+    elif case == "missing":
+        saved.unlink()
+    elif case == "legacy":
+        chat["store"].docs[JOB]["reopens"][0].pop("answer_sha", None)
+    elif case == "link":
+        saved.unlink()
+        saved.symlink_to(folder / "answers.md")
+
+    monkeypatch.setattr(F, "changed_files", lambda *a, **kw: [])
+    before = F.load(JOB)
+    for _ in range(2):
+        problems = F.approval_problems(F.load(JOB), "a" * 40, "APPROVE\nHEAD: " + "a" * 40)
+        assert any("saved owner answer" in item for item in problems) == (case != "original")
+        assert call(F.cmd_claim, JOB) == (0 if case == "original" else 1)
+        if case != "original":
+            assert F.load(JOB) == before
+    assert len([r for r in rows if r["body"].startswith("Factory resumed")]) == 1
+
+
+@pytest.mark.parametrize("channel", CHANNELS)
 def test_mismatched_record(chat, monkeypatch, capsys, channel):
     """A matching file and saved receipt cannot contradict the recorded ask."""
     submit(chat, monkeypatch, capsys, channel)
@@ -1084,6 +1118,22 @@ def test_protected_local_note(chat, monkeypatch, tmp_path, state):
     if state == "current":
         assert code == 0 and len(seen) == 1 and F.load(JOB)["phase"] == "build"
         assert "local rework " + published in seen[0]
+        # A plain terminal decision is protected even without a collector header.
+        saved = chat["jobs"] / JOB / "answers-1.md"
+        assert saved.read_bytes() == note.read_bytes()
+        before = F.load(JOB)
+        assert F.saved_answer_problem(before) is None
+        monkeypatch.setattr(F, "changed_files", lambda *args, **kwargs: [])
+        for changed in (True, False):
+            if changed:
+                saved.write_text("Use a different decision.")
+            else:
+                saved.unlink()
+            for _ in range(2):
+                assert call(F.cmd_claim, JOB) == 1
+                problems = F.approval_problems(F.load(JOB), published, "APPROVE\nHEAD: " + published)
+                assert any("saved owner answer" in problem for problem in problems)
+                assert F.load(JOB) == before and len(seen) == 1
     else:
         assert code == 1 and F.load(JOB) == prior
         assert len(seen) == int(state == "changed")

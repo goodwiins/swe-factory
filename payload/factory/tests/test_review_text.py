@@ -8,7 +8,7 @@ module skips itself when the helper has no parallel layer, which would skip
 these tests too. The tree is the staged one (run-tests.sh), which mirrors
 ~/.claude, or a repo checkout's payload/: both hold skills/ beside factory/.
 
-Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q
+Run from the checkout: ./run-tests.sh test_review_text.py
 """
 from __future__ import annotations
 

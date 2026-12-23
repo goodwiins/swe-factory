@@ -8,7 +8,7 @@ it has no marker), so even a broken guard reaches only the trap, never a
 real herdr, Claude, gh or launchctl. "Before any call" is read from the
 trap's log and from the files the harness would have written.
 
-Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q
+Run from the checkout: ./run-tests.sh test_sandbox_guard.py
 """
 from __future__ import annotations
 
