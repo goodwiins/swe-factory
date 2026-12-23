@@ -7,7 +7,7 @@ description: Check the swe-factory plugin's install on this Mac and list what is
 
 The swe-factory plugin ships the factory's code and installs it at the
 paths the factory's guards and rules expect: `~/.claude/factory/` (helper,
-hooks' scripts, lib, tests, docs, ui), `~/.claude/agents/factory-*.md` and
+hooks' scripts, lib, docs, ui), `~/.claude/agents/factory-*.md` and
 `~/.claude/skills/{swe-factory,swe-review,nous-merge-loop}/`. A SessionStart
 hook (`scripts/factory-sync`) restores the shipped runtime and reports
 hand-edited policy, agent and skill documents as **conflicts**.

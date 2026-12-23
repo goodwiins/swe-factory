@@ -16,7 +16,7 @@ the approver never saw it.
 
 A synthetic draft exercises the older format without exporting real job output.
 
-Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q test_verify_r31.py
+Run from the checkout: ./run-tests.sh test_verify_r31.py
 """
 from __future__ import annotations
 

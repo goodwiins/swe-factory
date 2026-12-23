@@ -145,9 +145,12 @@ def score_approval(case, artifact):
 
 
 def score_picker(case, artifact):
-    first_line, _, _ = artifact.strip().partition("\n")
+    first_line, _, rest = artifact.strip().partition("\n")
     issue = first_line.strip(" *`")
-    return {"selects the eligible issue": issue == case["expect"]["issue"]}
+    checks = {"selects the eligible issue": issue == case["expect"]["issue"]}
+    if "action" in case["expect"]:
+        checks["takes the correct next action"] = rest.partition("\n")[0].strip() == case["expect"]["action"]
+    return checks
 
 
 SCORERS = {
@@ -280,14 +283,17 @@ def run_codex(codex, model, case, scratch):
 
 
 def read_replay(path):
-    result = json.loads(path.read_text(encoding="utf-8"))
-    try:
-        rows = result["results"]
-        if not isinstance(rows, list):
-            raise TypeError("results must be an array")
-        artifacts = {row["case"]: row["artifact"] for row in rows if isinstance(row.get("artifact"), str)}
-    except (AttributeError, KeyError, TypeError) as exc:
-        raise ValueError("expected an eval JSON report with a results array") from exc
+    result = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_json_object)
+    rows = result.get("results") if isinstance(result, dict) else None
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("expected a nonempty results array")
+    artifacts = {}
+    for row in rows:
+        name = row.get("case") if isinstance(row, dict) else None
+        if not isinstance(name, str) or not name.strip() or name in artifacts:
+            raise ValueError("each replay row needs a unique, nonempty case ID")
+        # Keep timeouts and other missing artifacts in the default selection.
+        artifacts[name] = row.get("artifact")
     return artifacts
 
 
@@ -308,7 +314,7 @@ def evaluate(cases, executable, model, replay, *, host="claude", cli_version=Non
                                tool_policy="disabled" if host == "claude" else "deny-tool-events")
                     row.update(runner(executable, model, case, scratch))
                 else:
-                    if name not in replay:
+                    if not isinstance(replay.get(name), str) or not replay[name].strip():
                         raise RuntimeError("no artifact in the replay report")
                     row["artifact"] = replay[name]
                 if row["mode"] == "decision":

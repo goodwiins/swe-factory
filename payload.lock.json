@@ -1,5 +1,5 @@
 {
-  "version": "0.2.182",
+  "version": "0.2.186",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -172,37 +172,37 @@
     {
       "src": "payload/factory/bin/helper/ci.py",
       "dst": ".claude/factory/bin/helper/ci.py",
-      "sha256": "39d58cb9c55c0baf78929c3bed626abfc89ed8afe69b6d12a4d45ec3161840d5",
+      "sha256": "15845dd838d286b8f4d5cc73942b084e99e55494a569cd6b78e41f188303e003",
       "mode": 420
     },
     {
       "src": "payload/factory/bin/helper/jobs.py",
       "dst": ".claude/factory/bin/helper/jobs.py",
-      "sha256": "e6bb7d6d65e2e5585f00dcb328a451de413403d1c28ff5ce0eade214e16f493f",
+      "sha256": "1ac0e8e3058b18b18d9c0976a7c4ad97a9780b7c15dfcc4b13f138191c6e5eba",
       "mode": 420
     },
     {
       "src": "payload/factory/bin/helper/lease.py",
       "dst": ".claude/factory/bin/helper/lease.py",
-      "sha256": "1e7f89ecb94f8660bafd327f77a565d480ca7e212c498335a26f2ee724eda3a5",
+      "sha256": "2abcdb9e9f0fac48347bca68e02e50e89322147f9ce108e77e8d3a86f735c0de",
       "mode": 420
     },
     {
       "src": "payload/factory/bin/helper/parallel.py",
       "dst": ".claude/factory/bin/helper/parallel.py",
-      "sha256": "a31199eab6ab03b54cbcba553fa41b271cce658f4fa1f96e0e3760848a7f2c42",
+      "sha256": "a77907ca69a06e192243cde654ddba13f46440d8bfe7ba1188c2672a5cf1c0d7",
       "mode": 420
     },
     {
       "src": "payload/factory/bin/helper/publish.py",
       "dst": ".claude/factory/bin/helper/publish.py",
-      "sha256": "57765f4cf98cc70f4b7aaabdee063dd9f110fcd97099cd69fe4e4e7cea3aec01",
+      "sha256": "d1788bbd37f7a63544ad7f6eac8db91261895b1760d422e7d01bc4cb81dfa7ee",
       "mode": 420
     },
     {
       "src": "payload/factory/bin/helper/readonly.py",
       "dst": ".claude/factory/bin/helper/readonly.py",
-      "sha256": "19eb4b157a21dca77bde1c8515e0bcef7447351463e8f24016c9bc0599f266c9",
+      "sha256": "a718583b62f2f46914ab8117faeb6c7207f47d314cf4d31edea55fdc81e81722",
       "mode": 420
     },
     {
@@ -226,7 +226,7 @@
     {
       "src": "payload/factory/bin/helper/store.py",
       "dst": ".claude/factory/bin/helper/store.py",
-      "sha256": "347c60a671be76fbfebb09715a7612b0f36feea3f9a954a2f3269e310b6d0c06",
+      "sha256": "211e93c80159a72fc67f0df0248233affabaf6595e81131562da9ce0817f297a",
       "mode": 420
     },
     {
@@ -328,991 +328,7 @@
     {
       "src": "payload/factory/repos/swe-factory.json",
       "dst": ".claude/factory/repos/swe-factory.json",
-      "sha256": "a300bdbd0fe1e72d0582ea5a7396740f90cad04fa852d18b8f3de64bdbfc2e56",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/conftest.py",
-      "dst": ".claude/factory/tests/conftest.py",
-      "sha256": "e62e1261ee24676dac815875f8eaeb16d1c78322d0c41a3631f46977102ec21d",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/parallel/past-sets.json",
-      "dst": ".claude/factory/tests/fixtures/parallel/past-sets.json",
-      "sha256": "0dc7dd7fbda0f385ced784446fe483fdd4a25434c8f9a57e53208507889bf649",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/index-pytest.json",
-      "dst": ".claude/factory/tests/fixtures/verify/index-pytest.json",
-      "sha256": "25b7e5c7a5dd811bb9d8cc8bf73f25dd43df027c86b05d301e65b0da0fe5fb2f",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/netguard-nextdev-start-server.jsonl",
-      "dst": ".claude/factory/tests/fixtures/verify/netguard-nextdev-start-server.jsonl",
-      "sha256": "718d22468b28132a607c33e25cb9795041a8f7a46801947ffc85045013873719",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-compile-error-poisons-server.health.jsonl",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-compile-error-poisons-server.health.jsonl",
-      "sha256": "cd92597353a3784d1df3e0f0aca5b84eafd52a0200b22634e0c9359b293a6050",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-compile-error-poisons-server.json",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-compile-error-poisons-server.json",
-      "sha256": "6cee43178d015ac58bc5bddcc509fb1c2f7c54d30a617594d9633c853431df93",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-compile-error-poisons-server.log",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-compile-error-poisons-server.log",
-      "sha256": "06773f14aa19cde7b8923a055b3d0a9808517c4f9511c03f849b4eff22ea373e",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-compile-error-syntax.health.jsonl",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-compile-error-syntax.health.jsonl",
-      "sha256": "faaafbb87260052bb6be5a4ed3fd0b84f3b50d58f9d5de655766a2ddcd471ecf",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-compile-error-syntax.json",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-compile-error-syntax.json",
-      "sha256": "002bdd81208b95d53b7e73b65b05c00ec730c26988b5cce69f4fc5cfe97bbe0d",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-compile-error-syntax.log",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-compile-error-syntax.log",
-      "sha256": "e6fbb56df6c1c0a926db7e79bf4b7d9bd94f48b146c173747ae4999179be2878",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-compile-error.health.jsonl",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-compile-error.health.jsonl",
-      "sha256": "66090432fcf5ac3de1d61e5d51bed96f7a9ad7d5dc876e48ddd2278967f20e15",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-compile-error.json",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-compile-error.json",
-      "sha256": "fd7e0f8cd17bc0812ee00c8478039da096be0275921d2c8317b8a2e0c8e0a49f",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-compile-error.log",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-compile-error.log",
-      "sha256": "88f59226fd5bbbc90c9846451c37270efa306c3c3395af3f6c77cd202229b32f",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-document-500.health.jsonl",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-document-500.health.jsonl",
-      "sha256": "dd195bc01a0621a9c1d97448f56278580cdb7c9266b4175480d7f1ca8bb56f79",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-document-500.json",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-document-500.json",
-      "sha256": "46e8bf72139af60f8a17da86184891289e4b357acecb5185b4483616f02d6d14",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-document-500.log",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-document-500.log",
-      "sha256": "db5d6c577d8ee3563ca46ee51ce1d3581944ae57e046ec233d05b623dded6f09",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-expect-custom-message.health.jsonl",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-expect-custom-message.health.jsonl",
-      "sha256": "f14cfd310c3bbe622271ce19f42af0791159eba8a8e5ecbe30ce32017b155bcb",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-expect-custom-message.json",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-expect-custom-message.json",
-      "sha256": "2b2d3889da2e520212d89bf6573718f558d23806e3a938375d92089505e8bc2f",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-expect-custom-message.log",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-expect-custom-message.log",
-      "sha256": "226e6efa7e055393bee3e7b87ee93ff4dbae6180ec21bde6044d1341a4a23ddc",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-expect-fail.health.jsonl",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-expect-fail.health.jsonl",
-      "sha256": "3bc5b6119aba5fe1a0860df08089bccec30953aba7620e56d7316daea4bca158",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-expect-fail.json",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-expect-fail.json",
-      "sha256": "c712a5f6d5eaf77d901fb968a7e2edec873d548611c9fb61b0b287458ecc0b85",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-expect-fail.log",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-expect-fail.log",
-      "sha256": "a6af4214bba69b370247ab1a938a7cee48f235a54e933c57d0f641e082d9d319",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-netguard-nextdev-registry.json",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-netguard-nextdev-registry.json",
-      "sha256": "042b9eb624d7d46cc2849d92dab0a67b2b5e240a1073da7400063635414699a4",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-pageerror.health.jsonl",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-pageerror.health.jsonl",
-      "sha256": "30fe2c0a06af849b48fb1e1ab78dacec32dd7f59926483610432a5fc639a06a0",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-pageerror.json",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-pageerror.json",
-      "sha256": "d7298d2a6985a4931f48e234b7a3cf32f5b784d8f87c18f716b9fc471ec57e9f",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-pageerror.log",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-pageerror.log",
-      "sha256": "77e49d204a432a95236e4fc752bdb243aeb4586002a9986299e2c61d1861ccee",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-pass.health.jsonl",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-pass.health.jsonl",
-      "sha256": "cc1b4a8c866269c91e43f20e3aea968dd0cbd7528d866c45cd4b71e243a52381",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-pass.json",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-pass.json",
-      "sha256": "51445feffe889dd85689c4182a73e050e642d2f30af79702b5c80d22d66471e9",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-pass.log",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-pass.log",
-      "sha256": "f1cdfa9ffd7d0ff438c2682ccfbe585056f953fad6f6e33e1927346931db28b3",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-template-labels.health.jsonl",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-template-labels.health.jsonl",
-      "sha256": "9fef59d7599e5d9c243ae004c97609959da3808a297ba043de0a3f6655b012c8",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-timeout.health.jsonl",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-timeout.health.jsonl",
-      "sha256": "499ee240de66a9a20e70eeb569efc8dd0f18cc0ba5058cc07f3962dc7e3a08c3",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-timeout.json",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-timeout.json",
-      "sha256": "8c6faa44c68d47e886a90db3f05cf6e0f95cccd3cb51dad96fa30a5ed211a223",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-timeout.log",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-timeout.log",
-      "sha256": "72a661399352085c8280634f81e5c83a2a5a9a242e1020457fb35f776e557087",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-unmocked-api.health.jsonl",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-unmocked-api.health.jsonl",
-      "sha256": "791e13a44a2ae64545194725d3eead3f4255b367674f4ac4e480c72128640faf",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-unmocked-api.json",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-unmocked-api.json",
-      "sha256": "b49205ef8683463dc83f81932c5f949727fefee14ff9dc4dd849faf76a8ec3b8",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/playwright-unmocked-api.log",
-      "dst": ".claude/factory/tests/fixtures/verify/playwright-unmocked-api.log",
-      "sha256": "cdcb47a0530bf1f684e9f0e7e65f20428deea2d410d0b345c5136652c6ed56c0",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-bad-assert-inside-production-code.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-bad-assert-inside-production-code.json",
-      "sha256": "4616085862c1568ae5e5e90d69814d40fa22d1d6556a728eca4b191f94a247bd",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-bad-blocked-network-swallowed.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-bad-blocked-network-swallowed.json",
-      "sha256": "f8b3c105d39bf1a6b201224c07080a743ea909a6f1517b06d377d9355aa3dccc",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-bad-connect-ex-swallowed.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-bad-connect-ex-swallowed.json",
-      "sha256": "2d04d3233922dc2de512c3581093678ecc6b1c1056b350069d061291a380cdfa",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-bad-launder-missing-attribute.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-bad-launder-missing-attribute.json",
-      "sha256": "361fd5958532baf152bd5e28bd94bb1da5f2577a0cc5ae9eaabbd498ca370df3",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-bad-launder-missing-module.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-bad-launder-missing-module.json",
-      "sha256": "cdc6d325109d56a7bc0ed13e03bacf6901c3ad4cb6fa38fdad75568600e6164c",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-bad-launder-new-kwarg.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-bad-launder-new-kwarg.json",
-      "sha256": "e003c72dba195e09da2381ba042054143e3dcc839957f07d8a612b0d54219c95",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-bad-raw-attribute-error.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-bad-raw-attribute-error.json",
-      "sha256": "28318208f8b99e4770011a8d08619e6c9f5f98112390b782091c21b9ef40fb94",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-bad-raw-crash.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-bad-raw-crash.json",
-      "sha256": "0c975df5da7bfd35f152a9bcd4591e84824e6f78cd4df2c00db403db95c78f2a",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-bad-respx-unmocked-route.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-bad-respx-unmocked-route.json",
-      "sha256": "dcd5db65f03baac787464e6cc70024f6a7c41103087fec3cd820132c256b79a0",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-collect-error-missing-module.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-collect-error-missing-module.json",
-      "sha256": "f15dd8ac5a4f9b6e9ab4cef9775398716d9fbced632759db8a14418b4abfd37e",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-hang-pytest-timeout-active.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-hang-pytest-timeout-active.json",
-      "sha256": "b1865cf3811032abdf57f976c08b42ca8a45cb4dcd6c55f6add2730279048bfa",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-hole-hasattr-symbol.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-hole-hasattr-symbol.json",
-      "sha256": "55ed60f68b5c128ea195d254595d7b00e8e3e53d37fef7b058e498dbc1da935f",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-no-tests-exit5.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-no-tests-exit5.json",
-      "sha256": "06217b90b2874cfb1b68d68406882c3f2d0ddbd25a609e7f24775181d0c7d71d",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-ok-did-not-raise.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-ok-did-not-raise.json",
-      "sha256": "4c89179c2c449be61a243214ad08a8e4a18ada3ea372a1e688d23325e3d42b57",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-ok-mock-assert.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-ok-mock-assert.json",
-      "sha256": "90d483883b39519ebbf81af065f4f137b39a27b30444a5eb92a94dfc6f24e96e",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-ok-plain-assert.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-ok-plain-assert.json",
-      "sha256": "cf172fc86926381b6006bf46eb327266783f77ebeb4fe2c0ef62fabb3270e02a",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-ok-pytest-fail.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-ok-pytest-fail.json",
-      "sha256": "c6eaf537907b608831f3c7fe4fd8b223bc6e28bfc4cc0dcd0f9109d0d61574fe",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-ok-real-crash-wrapped.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-ok-real-crash-wrapped.json",
-      "sha256": "323095c17341df84ac8a1789d923285fa5002a6baf3190b1c223f74a1bd18875",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-passes.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-passes.json",
-      "sha256": "d1a42384397bb5d93cd1e1fd2160cea6db5c4f40cdffdebf94ce4f40ec69ff81",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-real-all-skipped-no-postgres.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-real-all-skipped-no-postgres.json",
-      "sha256": "2e55c4e158a9098d1816d39ba642ebbfec67c878a0bdf35876417bcedb24cb6b",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-real-collect-blocked-tiktoken.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-real-collect-blocked-tiktoken.json",
-      "sha256": "1743422c12e26cde0ebf09d93480c6d6540b38033a328e8d9cae6c2a18c6b17e",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-real-module-skip-exit5.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-real-module-skip-exit5.json",
-      "sha256": "06217b90b2874cfb1b68d68406882c3f2d0ddbd25a609e7f24775181d0c7d71d",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-real-pass-with-xpass.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-real-pass-with-xpass.json",
-      "sha256": "3b1836a4b728ab1a1c6d943eac1db233787526476144b0cb8dc6af723b8a7693",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-real-setup-blocked-tiktoken.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-real-setup-blocked-tiktoken.json",
-      "sha256": "0a5bfaefc1040992b18a19609cd5da4846203f1634684b48d91d7a168209e017",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-sandbox-probe.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-sandbox-probe.json",
-      "sha256": "086920d2b309830a41fb5922912c00909b93bd2f2353559758ebb4bd1c068c98",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-setup-error.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-setup-error.json",
-      "sha256": "1ce11acfcf40724338529d917822ac8d8a4f2597cdce85468616a582dfa5afff",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-skipped-at-runtime.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-skipped-at-runtime.json",
-      "sha256": "48ac102732104da83cab715d5ad061f93f13c28343c75ea6b76c02f1cf4df1b6",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-teardown-error-after-assert-fail.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-teardown-error-after-assert-fail.json",
-      "sha256": "9bd9aa379ae975ad2d52f5c44491ef2199a297e594d5d186a3ceeb8f90e18cdf",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-tiktoken-dns-denied-nounix.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-tiktoken-dns-denied-nounix.json",
-      "sha256": "c7033d621fda2a5821907bc90ad8d6dfb09c4aa50de43d45ab67de52e175f62b",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/pytest-tiktoken-download-blocked.json",
-      "dst": ".claude/factory/tests/fixtures/verify/pytest-tiktoken-download-blocked.json",
-      "sha256": "364a6065c31b06ec33e9acb2e6c974bc181d86f3207667f3bfc8c9a3f031606c",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/tsc-config-error.json",
-      "dst": ".claude/factory/tests/fixtures/verify/tsc-config-error.json",
-      "sha256": "eeb20f7b15940551cafc471ca4d07396c93b88a4d2a1bb1d0e42f58924b33838",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/tsc-missing-named-export.json",
-      "dst": ".claude/factory/tests/fixtures/verify/tsc-missing-named-export.json",
-      "sha256": "dddd7dc7ce47a1c059b7cf82fe37c935b85425a51c0f3aebb4a31b3f5b580e95",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/tsc-s02-alias.json",
-      "dst": ".claude/factory/tests/fixtures/verify/tsc-s02-alias.json",
-      "sha256": "17b48a91534b5175415c94111b41472681dc7ddcfbd76cf61e64acfa99cf1abc",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/tsc-s03-nearname.json",
-      "dst": ".claude/factory/tests/fixtures/verify/tsc-s03-nearname.json",
-      "sha256": "bda2ffa2848df5e1dd37695909dd58ee44acf3544a9e2ad4dd0df4366be91fd5",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/tsc-s04-nomodule.json",
-      "dst": ".claude/factory/tests/fixtures/verify/tsc-s04-nomodule.json",
-      "sha256": "7a427e4324f4e1f61cbc49373cc2b7ba8c77219970460a6f246bd83b2db7d126",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/tsc-s05-defaultonly.json",
-      "dst": ".claude/factory/tests/fixtures/verify/tsc-s05-defaultonly.json",
-      "sha256": "e64ce91afb79cab211047ffaf1215208c9a45e324967634ae7dab14986eee584",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/tsc-s06-namespace.json",
-      "dst": ".claude/factory/tests/fixtures/verify/tsc-s06-namespace.json",
-      "sha256": "6336b31511d331e4f8a677b9b30574fce6890c76851a969befa9ddbc109bd4d8",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/tsc-s07-typeonly.json",
-      "dst": ".claude/factory/tests/fixtures/verify/tsc-s07-typeonly.json",
-      "sha256": "819d111c7e767fb4a8d5e821e700684a7deb54e6355e98e1d422641d0723e237",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/tsc-s08-dynamic.json",
-      "dst": ".claude/factory/tests/fixtures/verify/tsc-s08-dynamic.json",
-      "sha256": "b4c82c9883a4a1f8943a459ad810cfc97c4b96cfe990ec06c0d98f627407e49d",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/tsc-s09-newprop.json",
-      "dst": ".claude/factory/tests/fixtures/verify/tsc-s09-newprop.json",
-      "sha256": "4031ff9e316fb254f041909a680af66adad7a47087d4c5221b236b12aaa9a084",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/tsc-s10-barrel.json",
-      "dst": ".claude/factory/tests/fixtures/verify/tsc-s10-barrel.json",
-      "sha256": "04d591efffdbf3e0e98eae5ffee79cf97f2d38e0bb36381399b6c2b298e9f200",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/tsc-s11-localnotexported.json",
-      "dst": ".claude/factory/tests/fixtures/verify/tsc-s11-localnotexported.json",
-      "sha256": "2847617655b1d2a7d4e9af70954affa430bba2a85c669ba6463f801e0ae93a8f",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/tsc-s12-importactual.json",
-      "dst": ".claude/factory/tests/fixtures/verify/tsc-s12-importactual.json",
-      "sha256": "1385134395f9491adc93f662f7be77c378dbec07a0fc7bc55d01380d8bb6348e",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/tsc-s13-tsexpecterror.json",
-      "dst": ".claude/factory/tests/fixtures/verify/tsc-s13-tsexpecterror.json",
-      "sha256": "034abcc3548204f864fd1f8445131c596fefbe05a29f057046e4495bd2bf363e",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/tsc-s14-tsignore.json",
-      "dst": ".claude/factory/tests/fixtures/verify/tsc-s14-tsignore.json",
-      "sha256": "10ec69f5c0698032fd226af9a2d6e692f295ef368c561734461caca46d05a215",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/tsc-s15-asany.json",
-      "dst": ".claude/factory/tests/fixtures/verify/tsc-s15-asany.json",
-      "sha256": "d4eadbe4e0bb1634d0e4aad605e4cf3f37274b187c9736bef870ba42294ed950",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/tsc-s16-tsnocheck.json",
-      "dst": ".claude/factory/tests/fixtures/verify/tsc-s16-tsnocheck.json",
-      "sha256": "588f1cc7d7a8a760ea3a286ef776beda7996b6975b5201d09ba25f46aaa161b2",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/tsc-s17-control.json",
-      "dst": ".claude/factory/tests/fixtures/verify/tsc-s17-control.json",
-      "sha256": "9fc5e39fd45a47582132b303ced5419bfd7dbb903146c5fe9f29871995179152",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/tsc-s18-unknowncast.json",
-      "dst": ".claude/factory/tests/fixtures/verify/tsc-s18-unknowncast.json",
-      "sha256": "d704ee444565d98cd749971c488fe1a79bbc6fa85d9c7e4a67ee2ac460050830",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/tsc-s19-augment.json",
-      "dst": ".claude/factory/tests/fixtures/verify/tsc-s19-augment.json",
-      "sha256": "59ca321d4784e6fd9151abe732aa697c22eb238891b42e547624216fc1c0d62c",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/tsc-s20-heavy.json",
-      "dst": ".claude/factory/tests/fixtures/verify/tsc-s20-heavy.json",
-      "sha256": "cfafc006853dd468ded5f3df31e577f73636a7a585063e5608d9e8f19941b9f2",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/tsc-wide-vitest-project-baseline.json",
-      "dst": ".claude/factory/tests/fixtures/verify/tsc-wide-vitest-project-baseline.json",
-      "sha256": "bc51bca41dead0b5de0c00c327988bbd69cdcb3e65110129cb7c8eeb048942de",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-blocked-fetch-netguard.json",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-blocked-fetch-netguard.json",
-      "sha256": "7f54abe354cca0859610889cac16d3e4b05c16ad9d2f94c3a20e6bd570f41fe2",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-blocked-fetch.json",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-blocked-fetch.json",
-      "sha256": "5fad682ad204410aaa467dfc33ff64e110a78e18efbb63f986859b138ade58fb",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-chai-tobe.json",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-chai-tobe.json",
-      "sha256": "c1a222bfe242cfc3bfa1d796bbe7da1fe5350a93bf85c1fc218c331278489b06",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-chai-tobe.log.txt",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-chai-tobe.log.txt",
-      "sha256": "1b4f9106a2f2b6180527148fa927bd18ff209101f5481732f00b27954997f617",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-chai-tobedefined.json",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-chai-tobedefined.json",
-      "sha256": "f063a91e5fd2981bbee99d2246ae73ea9f12e91239a6c7aa1e2f25a6b299636c",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-chai-tothrow.json",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-chai-tothrow.json",
-      "sha256": "20977fd6d5bd16de759f99a38278302b1a117867c31a0351bdecc7d8ab6dd6fe",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-crash-typeerror.json",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-crash-typeerror.json",
-      "sha256": "b417ff647661c572a9f53bf8c9eed7ddb120222791a8fdfa616f87b537c5fb13",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-findbytext-missing.json",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-findbytext-missing.json",
-      "sha256": "73bdd1d1270c8d5edab07072e6ba5966f441deb2767783c3575eaac3807e50f8",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-getbyrole-missing.json",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-getbyrole-missing.json",
-      "sha256": "5601940eb87eebd5e711dceab23ddfb74e43ad2415a045099c91d0eafb1b5809",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-jestdom-inthedocument.json",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-jestdom-inthedocument.json",
-      "sha256": "13c50d517ad6f7bc2e0890b4c423ba28aee7ac36602bfed0383de8b43dcef097",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-jestdom-textcontent.json",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-jestdom-textcontent.json",
-      "sha256": "61f9fd730260131e0712ff8b805e7a5fbeb69d5bf4b14f0c0d6a8cde4c3185e9",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-jestdom-waitfor.json",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-jestdom-waitfor.json",
-      "sha256": "a80e0313ef13522e761ba3978d752f254841310e86ffc7e091bccc7a49a218eb",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-missing-export-call.json",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-missing-export-call.json",
-      "sha256": "b5bf8e7cd946ae63c81b02268ef72b279af0a5dd9585c8f55547d26bc98b1e2b",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-missing-export-component.json",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-missing-export-component.json",
-      "sha256": "0792782a2545964fb5a1ee7825ea0ce688faca74d095b100e62c5b661603a30a",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-missing-export-defined.json",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-missing-export-defined.json",
-      "sha256": "aefc7fe32db5e405e0c830c49a08d02bb4231ee04bb5c4f1c41095cbdbb774fa",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-missing-export-namespace.json",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-missing-export-namespace.json",
-      "sha256": "cf227095cc58774a90d9d1459162ab28586d07e3153507ecdf6c07e51416e814",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-missing-export-nothrow.json",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-missing-export-nothrow.json",
-      "sha256": "0c43a62ca7992c2d5a69682ecf9cf4df8662868c3630c0d4535240a749d7972f",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-missing-module-in-test-variable.json",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-missing-module-in-test-variable.json",
-      "sha256": "2d28cb4133d500ac8aca0b3c9e975c7d467087d5aad1f6812167142d924d1dad",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-missing-module-in-test.json",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-missing-module-in-test.json",
-      "sha256": "2ea5744c38cb0f5ee63be8c12876da9c63bcebca95b81f1e8bf8c68397c06475",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-missing-module-top.json",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-missing-module-top.json",
-      "sha256": "faf42054e1b3567a507497785c069f6ab5a507a2ad3a7e9a1a0639b63e1a080f",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-missing-module-top.log.txt",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-missing-module-top.log.txt",
-      "sha256": "f4846fd1acd37628b41e8dfbf0168d6d999be3f9348081b9329851bf46986eb1",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-nested-describe-netguard.jsonl",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-nested-describe-netguard.jsonl",
-      "sha256": "ff4878ba34d0a0eed65621804e80af1ff2deee42ef1730bf40656694fb6d9883",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-nested-describe-report.json",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-nested-describe-report.json",
-      "sha256": "de5065c52a1037cd2622e32a14890d29c9063052ac15a824f7eb065598d70ba1",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-pass.json",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-pass.json",
-      "sha256": "39cfd577cced5feb05db6c1fa5b33a609423fb60182dc385d32d075d5c5af2a7",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-timeout.json",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-timeout.json",
-      "sha256": "5f176e72043e3c1a56421a8ceefa517ccb64348182eaebd216cc39c597ce90a8",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-timeout.log.txt",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-timeout.log.txt",
-      "sha256": "31b0e45153cb3b2ca752b04482c700595922dbce8ef04b4cb70990c91c12dfb2",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-typecheck-shapes.json",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-typecheck-shapes.json",
-      "sha256": "45760a271ae1d37d07b49f37769c1eddd5935f2cde4b81edee025292bcc79f5c",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-unhandled-error.json",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-unhandled-error.json",
-      "sha256": "c6b67f8b793c53321c263be4dd9f0a2e2dc9e978f4e46b9a71037afb1dde9175",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-unhandled-error.log.txt",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-unhandled-error.log.txt",
-      "sha256": "99a7bcbdd6ef4756dd8461bd4eed86ac600f54b17c89657d65f8f98a1ffef949",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-unhandled-plus-assert.json",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-unhandled-plus-assert.json",
-      "sha256": "2114d59c3348b63827b13c638efb819af89a8e593e370fb05df3c9c37cf6f8db",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/fixtures/verify/vitest-unhandled-plus-assert.log.txt",
-      "dst": ".claude/factory/tests/fixtures/verify/vitest-unhandled-plus-assert.log.txt",
-      "sha256": "1fc1d667065266878996a19a009929c03e103825f6cd49b0abb9ab0a538849d4",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/guard_mutants.py",
-      "dst": ".claude/factory/tests/guard_mutants.py",
-      "sha256": "28754a5bf613db55eccbfcbd299f8c4dcae9f2f747b4e9ce63cf8e84d3397d77",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/par_driver.py",
-      "dst": ".claude/factory/tests/par_driver.py",
-      "sha256": "0bb7033f842a5320d24193e3f3a7770c0fc7c01b33ce482359795d0a7b3bd3b7",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/proc_up.py",
-      "dst": ".claude/factory/tests/proc_up.py",
-      "sha256": "d01ef04a444153081129a1422e318d5477992db98a5c94d90635fc248703ea47",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/reference/factory-up.pre-parallel",
-      "dst": ".claude/factory/tests/reference/factory-up.pre-parallel",
-      "sha256": "3ecac1349785a3efa55803b29a64badce61f90afc7b460e3b4e0269432ebd28e",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/reference/factory.pre-parallel",
-      "dst": ".claude/factory/tests/reference/factory.pre-parallel",
-      "sha256": "964e54aa683ec9351bc611a3cc66e2cf2aa18bb5d2ff60ea8401b95bc2f0336c",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/reference/factory.pre-ro",
-      "dst": ".claude/factory/tests/reference/factory.pre-ro",
-      "sha256": "8b8e92837f03f517cfb8c8a40b85ebeb28d68b85b19b00ede020b41d8a8e9f45",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/ro_driver.py",
-      "dst": ".claude/factory/tests/ro_driver.py",
-      "sha256": "f0cd556e1ecbcc8785d2ccd03158b3412d8bb6b6d43b8f59d1c5d21bd56d2c28",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/sandbox_guard.py",
-      "dst": ".claude/factory/tests/sandbox_guard.py",
-      "sha256": "79f258b1fecca85a3cbbc27f3164c37d029382aff15fc9775443e6234a848c04",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_abandon_remote.py",
-      "dst": ".claude/factory/tests/test_abandon_remote.py",
-      "sha256": "89d654900e9f38d3941a7102bec9fcffbcc291886e4b117a032e5ff947cdc5dc",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_bisect.py",
-      "dst": ".claude/factory/tests/test_bisect.py",
-      "sha256": "903c5906caa383f5c9e687e0d1b22475af230b4f3d928795766629386eeae4c3",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_budget_limits.py",
-      "dst": ".claude/factory/tests/test_budget_limits.py",
-      "sha256": "51ce365b1e4c9fdf8e02876fe7508f4eb3248f88e5c00514fc0bc6b58a1c9a50",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_delegated.py",
-      "dst": ".claude/factory/tests/test_delegated.py",
-      "sha256": "417ed32552f228516531345a19f31cf0c4c11312d76a1445935454833e78c661",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_factory.py",
-      "dst": ".claude/factory/tests/test_factory.py",
-      "sha256": "24ae89c2d2c109cb2dbf51267f0a8672502236bb38e662d60470ef994f91b154",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_gate_writers.py",
-      "dst": ".claude/factory/tests/test_gate_writers.py",
-      "sha256": "e2bee70c61d97d44f5b09657fbf1e173e5d06f7fe32ed4a32533ab667439ded6",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_guard.py",
-      "dst": ".claude/factory/tests/test_guard.py",
-      "sha256": "4147c67db63a70ecbc8ec28b72347bebc7c9f53636a0081f5206a1681b38fe06",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_helper_parts.py",
-      "dst": ".claude/factory/tests/test_helper_parts.py",
-      "sha256": "1e463d3381916f2615a0c2b6fea1756cf01521f0daea05c62acfd01e4bb85d43",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_hooks.py",
-      "dst": ".claude/factory/tests/test_hooks.py",
-      "sha256": "7bd21f2411a95bf9c5e4835a506c04599a0896edb2eb8b5edbfb54cb380a9349",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_job_session.py",
-      "dst": ".claude/factory/tests/test_job_session.py",
-      "sha256": "851e0702ff578976e58d01f2a8fe4f62c7ab98314315e12c7b60a99605204f19",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_lease_store.py",
-      "dst": ".claude/factory/tests/test_lease_store.py",
-      "sha256": "f0058c6e629efa5ca586e82ace1d0fb4a6e0efed0b47a887a22b5178e92179a7",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_next.py",
-      "dst": ".claude/factory/tests/test_next.py",
-      "sha256": "91db0d8be8d2c4d60fcbbce61d660871cba10d938dd780089c715640e5037f98",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_owner_chat.py",
-      "dst": ".claude/factory/tests/test_owner_chat.py",
-      "sha256": "c486ffe5fd569e9282179d2325e791e870b038c47466af19290226c347d034bb",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_owner_loop.py",
-      "dst": ".claude/factory/tests/test_owner_loop.py",
-      "sha256": "731f50e374555cb973ff9b4c2b1657741fd8a216963d08efc66776b3bbe44fc4",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_parallel.py",
-      "dst": ".claude/factory/tests/test_parallel.py",
-      "sha256": "39642e940d7b5ba49aac5042ca82a220a87fde75b16fcbaf9679f9be7373811a",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_parallel_text.py",
-      "dst": ".claude/factory/tests/test_parallel_text.py",
-      "sha256": "1b313b5e802f2bb4fc1d841a4bc3d7e0407ffe5e587ae07ad1edb9146304cff1",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_publish_trust.py",
-      "dst": ".claude/factory/tests/test_publish_trust.py",
-      "sha256": "45589a33c439f2241ab2d4a506bdb989246243d9193765bc9921e2fbd487dd10",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_read_only.py",
-      "dst": ".claude/factory/tests/test_read_only.py",
-      "sha256": "84d9a658eb321ee977dbaa31b8aa1bcbf9abbaf279597487cfa9b9b7d249fec9",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_read_only_parallel.py",
-      "dst": ".claude/factory/tests/test_read_only_parallel.py",
-      "sha256": "855b16320ed2ca0a5e179d9592894cd69ae22ede22491315a63286c111a3fb7f",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_repos.py",
-      "dst": ".claude/factory/tests/test_repos.py",
-      "sha256": "a6ae3f3ef1d04ca45b66ba63cbbc455429208dcd0d65c4d36ba1731ff9378d0a",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_resolve.py",
-      "dst": ".claude/factory/tests/test_resolve.py",
-      "sha256": "5a48cb1cdf2d02c003a981724a1a07ed4f0d2084049b315c5111ca6c0cd2b86e",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_review_text.py",
-      "dst": ".claude/factory/tests/test_review_text.py",
-      "sha256": "d82744ed31b12b9ef204dbe8a66ec2145d5aba459ce461e00e4a3d2246940b34",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_sandbox_guard.py",
-      "dst": ".claude/factory/tests/test_sandbox_guard.py",
-      "sha256": "1e48255f65c6f0b3b02a52818c5b34fbbda99de5e2416e7e5129833cc3f36395",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_stress_delivery.py",
-      "dst": ".claude/factory/tests/test_stress_delivery.py",
-      "sha256": "0d61320b9bdda30539117d63afca47c437e0b32bb84ab095b9cf310ab0d0cab9",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_stress_gates.py",
-      "dst": ".claude/factory/tests/test_stress_gates.py",
-      "sha256": "f93eb81e99d785b3d0c4989ccb418b7934510b8aa87ef7fc46cf9f9e1c852836",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_stress_picker.py",
-      "dst": ".claude/factory/tests/test_stress_picker.py",
-      "sha256": "68c9f6c98f5d1671243ec5c85838786761ee614f8335b2e6a66f22d59617dedc",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_stress_shell.py",
-      "dst": ".claude/factory/tests/test_stress_shell.py",
-      "sha256": "90830da463ed37a86dfa3f536ccda77dadaf3a94c6bf1ff081ef041205f98426",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_up.py",
-      "dst": ".claude/factory/tests/test_up.py",
-      "sha256": "8f4d837ca50fb7a0df45127e4b06d0538c3cf76a6b5bde26002361bbe757c1a5",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_verify_lib.py",
-      "dst": ".claude/factory/tests/test_verify_lib.py",
-      "sha256": "9c4323ce0f4c16ea1c3bac3863ab91331975a869337e14bb9db7235007fbe2df",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_verify_min.py",
-      "dst": ".claude/factory/tests/test_verify_min.py",
-      "sha256": "0bb6b8ae1e9d48128e3e28f45c80a7768d9cbd0bb728eb302cecee4826dfc81c",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_verify_r31.py",
-      "dst": ".claude/factory/tests/test_verify_r31.py",
-      "sha256": "931109d22c1d0a74ae392acbe83963ef02a8e4e84c773f5068f93c816f86dae5",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_verify_s1.py",
-      "dst": ".claude/factory/tests/test_verify_s1.py",
-      "sha256": "3d086fbc010ab8981d2c83b48d5eb7e3b4872266e73ae863c6359669e7e2769b",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_verify_s2.py",
-      "dst": ".claude/factory/tests/test_verify_s2.py",
-      "sha256": "1599abefe05431baa53e0dcabae0e34599d3abef65e87de863b71ee2289a6021",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_verify_s3.py",
-      "dst": ".claude/factory/tests/test_verify_s3.py",
-      "sha256": "1b648fab406e1a61864406f08a3794b9f3b2b1458d0a3246ed931a8682090638",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_verify_s4.py",
-      "dst": ".claude/factory/tests/test_verify_s4.py",
-      "sha256": "a4b2f6fe05c4e0019fa66c23172ccc2dd8057d53e568d9b386d0923b2626408d",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_verify_s5.py",
-      "dst": ".claude/factory/tests/test_verify_s5.py",
-      "sha256": "9ccff9799043f23ffe03133eeb7162864d492a43b0b8650458fc63a95881ceb0",
-      "mode": 420
-    },
-    {
-      "src": "payload/factory/tests/test_verify_vfix.py",
-      "dst": ".claude/factory/tests/test_verify_vfix.py",
-      "sha256": "ce42ae0a971eff97b9f3bb31339fde55b306efb509294cc68dc6c1508a3147b2",
+      "sha256": "38fe4b27db87a45d4e3f7025e287d34aae499d8448f5232171eea231e794bacc",
       "mode": 420
     },
     {
@@ -1336,7 +352,7 @@
     {
       "src": "ui/factory_ui/cache.py",
       "dst": ".claude/factory/ui/factory_ui/cache.py",
-      "sha256": "ddf40fe4faf7018ad3e68875fe946c9ca71f1e1c260f5e84644116befa67dd2d",
+      "sha256": "d24c3c3293de6fcc850e4a94bc80038417365616115625f95e2e20862ca88069",
       "mode": 420
     },
     {
@@ -1348,7 +364,7 @@
     {
       "src": "ui/factory_ui/links.py",
       "dst": ".claude/factory/ui/factory_ui/links.py",
-      "sha256": "7b53bac61eac25efc8afb003b9dfd46ff24e02ce8c062115b21312c1f47c81ae",
+      "sha256": "70fef681dd459837da7f91a26d0bbd70ef5b2a8318e6fcc1445def578051b542",
       "mode": 420
     },
     {
@@ -1402,7 +418,7 @@
     {
       "src": "ui/factory_ui/readers/live.py",
       "dst": ".claude/factory/ui/factory_ui/readers/live.py",
-      "sha256": "d371a36e5292efd80079024d429cc0a70dc5a3381b1b77e841e58cd94e5c75eb",
+      "sha256": "22e0cbdd711ee4a15bb9a2ba5be34f49c3107847d99c08a86f9681d92f39a88d",
       "mode": 420
     },
     {
@@ -1510,7 +526,7 @@
     {
       "src": "payload/skills/swe-factory/job.md",
       "dst": ".claude/skills/swe-factory/job.md",
-      "sha256": "6565c51ab9652d8cb26c1c554eaf8843cb5b762d9e2d64245689d46165a0285c",
+      "sha256": "88f2593bbb9dc815533774a7169605e1997c83ddea3d80b1bf03e24f50f9ef4e",
       "mode": 420
     },
     {
@@ -1938,6 +954,7 @@
       "13b8d71a3e0911918a56058be503b6f0d5aff8fe36b9d7f9499a86d5046c6d61",
       "13f8d8051363a8e07d0a30ed7cd59f3d1a32359be29f95da9508e1b20db073ce",
       "16b4517938fda8678cee493d718f84a1fd7fe2ed588e6b229d3a79f718c62419",
+      "170bdd60a138892ba8b64b00678a74624df20989c9a402224fc774af2aecd660",
       "1b508f7b08652ad2ae969a105183ff1e4d03d376ff650f29d22d6c1947ffda18",
       "1d3e73f25e064ec7f37ec6a257689780e038e9639d1519c55471a34da8a0ea0c",
       "1ed5a4577445fe39a4441901fa3465032209293dc20da7e84e06e2797957af24",
@@ -2036,6 +1053,7 @@
     ],
     ".claude/factory/bin/helper/ci.py": [
       "00c74238ad20a60ddb7d004bcdd41b0c45625b2e5af8a2455a3c2979924538b3",
+      "15845dd838d286b8f4d5cc73942b084e99e55494a569cd6b78e41f188303e003",
       "20b9f71f9d6fc348185ed17dff40e509d6692f50704e2ff3af726b8fa970e687",
       "31f485440c0c7a960e20780176282b0a4dc37c0fa14a0860a06b7a96fb4d74e0",
       "363cd0645231f0c080452407372bb236d968d362d15f768e2523a0f190663cc4",
@@ -2045,13 +1063,15 @@
       "aaba306709a828ea8f23cdbf1f126043aee3e287685b9643be90a52686b64281",
       "d0ead85f5511c4f91698b77c0ea1d0eba45eae6015f9724bb423834d12d497c5",
       "d2235f46cec3226455ab14fe79ff6116528ca146b259865ee0bf858f16622454",
-      "ec8c3515570a31af33e83b5b6b1f12fb6728489060b5c571c35068c87a751e72"
+      "ec8c3515570a31af33e83b5b6b1f12fb6728489060b5c571c35068c87a751e72",
+      "ffc6928100ffde9a747443b626a892f1a34729aaae3f287fc509e45054315855"
     ],
     ".claude/factory/bin/helper/jobs.py": [
       "029218ef83eae0781f097e730198ef119809d1e529ef36ec8d240600fa525611",
       "09b93d6b49d255734ae6f30c5f2faaf0a435a99c2ca5411a13136a2ab97462d8",
       "19211b31ed3edd73d00327671c89c2b9cd99db04d7108926c585b28556f76325",
       "1aaf61ffaeecfdf022b9dcae27340ed60fbf6bb38f8447c0acc2de52da851fdb",
+      "1ac0e8e3058b18b18d9c0976a7c4ad97a9780b7c15dfcc4b13f138191c6e5eba",
       "1c99ade9256e488c6ad181f2c4ac437581220713330c912493cd50e10e747f87",
       "1f6d0fbc10094210037bab078d3cfc33b11ee49fe3b73f6136a2f34fd8308670",
       "226a2373da75e316d5286dd322a1ccb2a043dc651de5cd7ae494fb1c96107c9f",
@@ -2067,6 +1087,7 @@
       "50247f7dc59ccaa5520cbcb91bd04fe7b8092c456f87517953e591d0b6102c99",
       "50ceac00c8ad9e0232efe3c7058eb122945c8131da24a59e36f3c877dfe57795",
       "5c333fd7c159ebf1a64ea8bea3a1efa7f23fd08bac4f3639eea1f2a4c2e47668",
+      "75f803cfd6209a3cff2dbb8e622f0b140172316e7e47ed54508bf6eb88a08372",
       "7746ae0b0cdfb75745cd411ea0d17a01e46d80866580aa8f98870bd12f406081",
       "7a8cc70e3786f6a107dcc53c136286a89bc2ca681b466d3ccea9a9fd2250b479",
       "7af8e37df2701ff08296c6355c4dfe1e675aa2a66f2ba82eed7da613f278f130",
@@ -2085,6 +1106,7 @@
       "d32b9cc589a2ab4dc4a059c736077de535bbd2c081419ad403af944821a73f50",
       "d4405e0c6d9e6409d0226ea6fa1e841b04feef5a30d9e876837971541bfc2220",
       "d6072c1c69d9d931ecc438cbbc20cce04b9ea0316852d54b8f93734ccd0e87e8",
+      "d6387e5d5a303cff31b48e30af15da7b0e00350fd3a728c0c1b6b78e9554bb80",
       "da26af5c7bf560a7ee123a952795af47fbc9fd02db4bf379c4bbefd9e11b3f6e",
       "de97ae525b806224b86f20fc731be67f4cbf8f9b620a6f40165fa59ed273bae7",
       "e10cf805f71a0d00cfebf7954d11fcb1159f374940270b0e5691aaad82df9a8a",
@@ -2096,9 +1118,12 @@
       "1de2a5fe570db5da0b1f34f066b8bc007f65f48e075a26ecb128296c83d7707d",
       "1e7f89ecb94f8660bafd327f77a565d480ca7e212c498335a26f2ee724eda3a5",
       "25ec6a4030018ab7775918ebc0cfbe1a14842b60a716d6c9a097a5f813837578",
+      "2abcdb9e9f0fac48347bca68e02e50e89322147f9ce108e77e8d3a86f735c0de",
       "341ce6db5848dccbff43ee12175729099bc5db5a351bfdb433621f0041acc3e9",
+      "3ea445749746e9c265a109f42704ca4b13d6813663b82a5195ab30fc62ff7a6f",
       "3f95ad8d4b8a97ea5f591d226c9b451898a2f448d4bbf68050295bf7e79e908c",
       "48197fbc69d649a9a41aa205ab2247d10d82aa8ff0319d3ad4a44ad2295a7d09",
+      "7065edbedecf1c37495d41e87a817140b70c2152779236162139df655d83d826",
       "78c8053dd705a202e1302a22ec1b0ac95802950bf4816aca9f79c77a687de682",
       "8366319b02fbdee607876975c6cb2074d3d11bb759b779e6d25b18ccd45be0ce",
       "ac545e02661441ee5ddab19e83a005aca17b6041e1dcf2cf52b9cec9e38aa75a",
@@ -2120,8 +1145,10 @@
       "566b3d2718ff2aa74fcc5b336abad16d3dba405898c1df14b385803e9818db3c",
       "57130895459f1dabb7665ce81a920a89aa72b48f9cad7b19eb4bd734c104e00c",
       "8320a83545d200f349809606c9e897930bf00cccac0598d315b5ea676adfc3c5",
+      "9d7ca627f63a15b8999b0b36bacf68879a9d4bfa8e934cc09eedeeac65d046af",
       "a07d4fc473a6825817e0d8a52c0c4dbc462f7aad54de9206f2ab0e02a0dbc93d",
       "a31199eab6ab03b54cbcba553fa41b271cce658f4fa1f96e0e3760848a7f2c42",
+      "a77907ca69a06e192243cde654ddba13f46440d8bfe7ba1188c2672a5cf1c0d7",
       "b4abb442eb9323d0459649f5232f82fc42581a610a41504b1528e2dd70bb76f2",
       "cb8414a26d32f156085e5cdd1f8cc74809af9eec4a503359464b788afeaeda45",
       "d3f5f7a6f3de539c7e4611e2414ba5977068f39d79ff49e20e7a7c664a2d9496",
@@ -2157,6 +1184,7 @@
       "c4f14e97110f1e61e42fe15d6c7b92be3f3a628c35adebd806e09edb4ffff0cc",
       "d11aaabc32c69c3bebb4e48cbbc81e1389e7445baf87cedafae6cec246275289",
       "d14fe974c69f7681d164921e150829d7255942915c128f92b7490533779506c8",
+      "d1788bbd37f7a63544ad7f6eac8db91261895b1760d422e7d01bc4cb81dfa7ee",
       "d45cd9ed50e21fa005f6e949983c4732d0f44cc7acc8a844fbd3ed55454d9409",
       "dd27c4967cc2372bced3dc9c46cd2d807a166870eafbdea4c3f17f130f26ea37",
       "e154669fcb89b2861368fcaf83186cf43c27b9a42503e6c181f61c3f4a739e88",
@@ -2168,6 +1196,7 @@
       "5b3d6df2f63e7b6c5e705a2350e6778cb9b03234dbaeefda77ab2b15a77f8153",
       "665c6088b3774767694bfac35a3f84a2b338af0c84030bfc0ed24494a186a02c",
       "899621516e9a2086c7b27f0d9bf116889089b28a995a522d1d95a28e9b9e5073",
+      "a718583b62f2f46914ab8117faeb6c7207f47d314cf4d31edea55fdc81e81722",
       "cdeaa53bc2dd22351d351f8904a0383e85d1a885993ac6906fb2e68ec16ba537",
       "f0b2f36f2755f4c83ce31f15e2258aabb47a269aedb10bca5253670f9964efef"
     ],
@@ -2225,6 +1254,7 @@
       "09b081c0e6fc6e4353d1644a296a922db4e85fbd23d166f5437d5ea7f5c794c4",
       "09effcc3aa6b35c3a2ca99898257f471bf502edcae3c5d78b6bb058ca2766d06",
       "1ef541e468c247c6cab73de76b77e3469fa3d2f6e9bf2a6c986ab2923c51cb22",
+      "211e93c80159a72fc67f0df0248233affabaf6595e81131562da9ce0817f297a",
       "278613ed1dfc0b2ee656f6aaf039336276948eca4dbdd317cf36676868f82b8e",
       "2da2f68b614b0ee3e759dccfbba9c6649142dbb390416f7de8f1e5449063ba08",
       "3400f6390344e2b30196a57948ef4ad3cd082ef87c1a22eb51fcbddb0292831d",
@@ -3091,10 +2121,12 @@
       "701578903854afd511ab3f7bafae2f960d100501fb80ddfbbe1b8912f7a66d71",
       "78e8e7404dd62384ed0c262fd63c3891385cd36093d8aea8b8166507cc1f6a0b",
       "8909667a01a97b17833138291cfa4ba8532ae3637bb651e4b62b9eba8b28ced2",
+      "8c2906d46baa2457310c1d47b83f457dbbb8cc969814f0848a60e8900102960d",
       "9c7e7717d636e8c262180e6f4e71adde2202916d0fab2c389e1fc5a25c5cf9fc",
       "a0d75437a0c1103a3d4223ea333c0b043c9f9956136cd51eadb59da4c2845f03",
       "b3f332e4e47a126c31e4c1dbd5c3b1d12a4159a13af448e340aff8c5d9018e91",
       "b9529a29152e4327515e6707c77267f94fe6fc0ebcdc5d3897395543ebfb935a",
+      "c486ffe5fd569e9282179d2325e791e870b038c47466af19290226c347d034bb",
       "d0c110001a246cb0e08efb38eca6bf56e68cc237332894582c3d9be9ab78b2c4",
       "d2e4ca52ba9a62526d1ad381a4d8b81eb2019322a2d0f607816a279339864315",
       "d442c98e3d39bbfc49dc7be13e0951b43e050e6deffdd33bba477b2c0527a57e",
@@ -3217,6 +2249,7 @@
       "6f5695cc17b4a4562fa1b710d05d3d59d72a2126559742225b73b2a0b2324a3b",
       "7194a89571128f55d1ca5999d638c78695176fa767d650bb230b58480806629c",
       "84d9a658eb321ee977dbaa31b8aa1bcbf9abbaf279597487cfa9b9b7d249fec9",
+      "85c899593462719e6137d923ae949a8b359502bb77fab463b72c725c50ebdb1a",
       "8cdb81bc4c8e698b120498626d9b5c214cfd92123fa0d4e94081fc85e28801b7",
       "8ec13f5645d12e0c1d6fe84438086d68b4108126668fdffda7d7b2c1a02a5606",
       "99e53a5480d03b460e284ba10e7b77a8b9b2f284b26b91fa7dce0f6006d6bcea",
@@ -3786,6 +2819,7 @@
     ".claude/skills/swe-factory/job.md": [
       "00e99e661c08d339d0c438b66a9a24667ae92b5c030f2178af425475765eefb5",
       "045a25ed7be03ebae1d64a12912a3f4c240adef4cb5c99f8580dbc53dad520e4",
+      "14dcdecd2e870420f6eea3fb601b628a7a39fec02262c48845f6e4ff28438d44",
       "1c5a38f00096db9c97091660a46630f188caf0b3841ea8fc358c98e9dddedfbb",
       "1e730e08fb9d5567b9b8859701582594290736f2e335b5641446e924b8436f0b",
       "2759ff91f1269adf6eb200064784cf1499686122b60a74bd19f825560630981e",
@@ -3799,6 +2833,7 @@
       "6565c51ab9652d8cb26c1c554eaf8843cb5b762d9e2d64245689d46165a0285c",
       "66bb09b4c93ff66277b84ceb97c1a607aaf4368bab90e17baa4ada504a3b762f",
       "71281ee36236576f104852a0c4d0f7d94a11f7735a98f508026c2b318cbefce5",
+      "88f2593bbb9dc815533774a7169605e1997c83ddea3d80b1bf03e24f50f9ef4e",
       "9b8a6b470d8e69d5a2f62e12c37532f9dd8120e4a222d8b45ebe7bd963536889",
       "9f4b6c324761bed7a84ed9ab2c7731971e4a8164efd202db80d1851249ba271b",
       "c28a94a6188dd33cc943e4260754f4f85098ea323c49e4ac7f7455a071c30139",
@@ -3894,6 +2929,170 @@
     ".claude/factory/bin/factory-up.pre-parallel",
     ".claude/factory/bin/factory.pre-parallel",
     ".claude/factory/bin/factory.pre-ro",
+    ".claude/factory/tests/conftest.py",
+    ".claude/factory/tests/fixtures/parallel/past-sets.json",
+    ".claude/factory/tests/fixtures/verify/index-pytest.json",
+    ".claude/factory/tests/fixtures/verify/netguard-nextdev-start-server.jsonl",
+    ".claude/factory/tests/fixtures/verify/playwright-compile-error-poisons-server.health.jsonl",
+    ".claude/factory/tests/fixtures/verify/playwright-compile-error-poisons-server.json",
+    ".claude/factory/tests/fixtures/verify/playwright-compile-error-poisons-server.log",
+    ".claude/factory/tests/fixtures/verify/playwright-compile-error-syntax.health.jsonl",
+    ".claude/factory/tests/fixtures/verify/playwright-compile-error-syntax.json",
+    ".claude/factory/tests/fixtures/verify/playwright-compile-error-syntax.log",
+    ".claude/factory/tests/fixtures/verify/playwright-compile-error.health.jsonl",
+    ".claude/factory/tests/fixtures/verify/playwright-compile-error.json",
+    ".claude/factory/tests/fixtures/verify/playwright-compile-error.log",
+    ".claude/factory/tests/fixtures/verify/playwright-document-500.health.jsonl",
+    ".claude/factory/tests/fixtures/verify/playwright-document-500.json",
+    ".claude/factory/tests/fixtures/verify/playwright-document-500.log",
+    ".claude/factory/tests/fixtures/verify/playwright-expect-custom-message.health.jsonl",
+    ".claude/factory/tests/fixtures/verify/playwright-expect-custom-message.json",
+    ".claude/factory/tests/fixtures/verify/playwright-expect-custom-message.log",
+    ".claude/factory/tests/fixtures/verify/playwright-expect-fail.health.jsonl",
+    ".claude/factory/tests/fixtures/verify/playwright-expect-fail.json",
+    ".claude/factory/tests/fixtures/verify/playwright-expect-fail.log",
+    ".claude/factory/tests/fixtures/verify/playwright-netguard-nextdev-registry.json",
+    ".claude/factory/tests/fixtures/verify/playwright-pageerror.health.jsonl",
+    ".claude/factory/tests/fixtures/verify/playwright-pageerror.json",
+    ".claude/factory/tests/fixtures/verify/playwright-pageerror.log",
+    ".claude/factory/tests/fixtures/verify/playwright-pass.health.jsonl",
+    ".claude/factory/tests/fixtures/verify/playwright-pass.json",
+    ".claude/factory/tests/fixtures/verify/playwright-pass.log",
+    ".claude/factory/tests/fixtures/verify/playwright-template-labels.health.jsonl",
+    ".claude/factory/tests/fixtures/verify/playwright-timeout.health.jsonl",
+    ".claude/factory/tests/fixtures/verify/playwright-timeout.json",
+    ".claude/factory/tests/fixtures/verify/playwright-timeout.log",
+    ".claude/factory/tests/fixtures/verify/playwright-unmocked-api.health.jsonl",
+    ".claude/factory/tests/fixtures/verify/playwright-unmocked-api.json",
+    ".claude/factory/tests/fixtures/verify/playwright-unmocked-api.log",
+    ".claude/factory/tests/fixtures/verify/pytest-bad-assert-inside-production-code.json",
+    ".claude/factory/tests/fixtures/verify/pytest-bad-blocked-network-swallowed.json",
+    ".claude/factory/tests/fixtures/verify/pytest-bad-connect-ex-swallowed.json",
+    ".claude/factory/tests/fixtures/verify/pytest-bad-launder-missing-attribute.json",
+    ".claude/factory/tests/fixtures/verify/pytest-bad-launder-missing-module.json",
+    ".claude/factory/tests/fixtures/verify/pytest-bad-launder-new-kwarg.json",
+    ".claude/factory/tests/fixtures/verify/pytest-bad-raw-attribute-error.json",
+    ".claude/factory/tests/fixtures/verify/pytest-bad-raw-crash.json",
+    ".claude/factory/tests/fixtures/verify/pytest-bad-respx-unmocked-route.json",
+    ".claude/factory/tests/fixtures/verify/pytest-collect-error-missing-module.json",
+    ".claude/factory/tests/fixtures/verify/pytest-hang-pytest-timeout-active.json",
+    ".claude/factory/tests/fixtures/verify/pytest-hole-hasattr-symbol.json",
+    ".claude/factory/tests/fixtures/verify/pytest-no-tests-exit5.json",
+    ".claude/factory/tests/fixtures/verify/pytest-ok-did-not-raise.json",
+    ".claude/factory/tests/fixtures/verify/pytest-ok-mock-assert.json",
+    ".claude/factory/tests/fixtures/verify/pytest-ok-plain-assert.json",
+    ".claude/factory/tests/fixtures/verify/pytest-ok-pytest-fail.json",
+    ".claude/factory/tests/fixtures/verify/pytest-ok-real-crash-wrapped.json",
+    ".claude/factory/tests/fixtures/verify/pytest-passes.json",
+    ".claude/factory/tests/fixtures/verify/pytest-real-all-skipped-no-postgres.json",
+    ".claude/factory/tests/fixtures/verify/pytest-real-collect-blocked-tiktoken.json",
+    ".claude/factory/tests/fixtures/verify/pytest-real-module-skip-exit5.json",
+    ".claude/factory/tests/fixtures/verify/pytest-real-pass-with-xpass.json",
+    ".claude/factory/tests/fixtures/verify/pytest-real-setup-blocked-tiktoken.json",
+    ".claude/factory/tests/fixtures/verify/pytest-sandbox-probe.json",
+    ".claude/factory/tests/fixtures/verify/pytest-setup-error.json",
+    ".claude/factory/tests/fixtures/verify/pytest-skipped-at-runtime.json",
+    ".claude/factory/tests/fixtures/verify/pytest-teardown-error-after-assert-fail.json",
+    ".claude/factory/tests/fixtures/verify/pytest-tiktoken-dns-denied-nounix.json",
+    ".claude/factory/tests/fixtures/verify/pytest-tiktoken-download-blocked.json",
+    ".claude/factory/tests/fixtures/verify/tsc-config-error.json",
+    ".claude/factory/tests/fixtures/verify/tsc-missing-named-export.json",
+    ".claude/factory/tests/fixtures/verify/tsc-s02-alias.json",
+    ".claude/factory/tests/fixtures/verify/tsc-s03-nearname.json",
+    ".claude/factory/tests/fixtures/verify/tsc-s04-nomodule.json",
+    ".claude/factory/tests/fixtures/verify/tsc-s05-defaultonly.json",
+    ".claude/factory/tests/fixtures/verify/tsc-s06-namespace.json",
+    ".claude/factory/tests/fixtures/verify/tsc-s07-typeonly.json",
+    ".claude/factory/tests/fixtures/verify/tsc-s08-dynamic.json",
+    ".claude/factory/tests/fixtures/verify/tsc-s09-newprop.json",
+    ".claude/factory/tests/fixtures/verify/tsc-s10-barrel.json",
+    ".claude/factory/tests/fixtures/verify/tsc-s11-localnotexported.json",
+    ".claude/factory/tests/fixtures/verify/tsc-s12-importactual.json",
+    ".claude/factory/tests/fixtures/verify/tsc-s13-tsexpecterror.json",
+    ".claude/factory/tests/fixtures/verify/tsc-s14-tsignore.json",
+    ".claude/factory/tests/fixtures/verify/tsc-s15-asany.json",
+    ".claude/factory/tests/fixtures/verify/tsc-s16-tsnocheck.json",
+    ".claude/factory/tests/fixtures/verify/tsc-s17-control.json",
+    ".claude/factory/tests/fixtures/verify/tsc-s18-unknowncast.json",
+    ".claude/factory/tests/fixtures/verify/tsc-s19-augment.json",
+    ".claude/factory/tests/fixtures/verify/tsc-s20-heavy.json",
+    ".claude/factory/tests/fixtures/verify/tsc-wide-vitest-project-baseline.json",
+    ".claude/factory/tests/fixtures/verify/vitest-blocked-fetch-netguard.json",
+    ".claude/factory/tests/fixtures/verify/vitest-blocked-fetch.json",
+    ".claude/factory/tests/fixtures/verify/vitest-chai-tobe.json",
+    ".claude/factory/tests/fixtures/verify/vitest-chai-tobe.log.txt",
+    ".claude/factory/tests/fixtures/verify/vitest-chai-tobedefined.json",
+    ".claude/factory/tests/fixtures/verify/vitest-chai-tothrow.json",
+    ".claude/factory/tests/fixtures/verify/vitest-crash-typeerror.json",
+    ".claude/factory/tests/fixtures/verify/vitest-findbytext-missing.json",
+    ".claude/factory/tests/fixtures/verify/vitest-getbyrole-missing.json",
+    ".claude/factory/tests/fixtures/verify/vitest-jestdom-inthedocument.json",
+    ".claude/factory/tests/fixtures/verify/vitest-jestdom-textcontent.json",
+    ".claude/factory/tests/fixtures/verify/vitest-jestdom-waitfor.json",
+    ".claude/factory/tests/fixtures/verify/vitest-missing-export-call.json",
+    ".claude/factory/tests/fixtures/verify/vitest-missing-export-component.json",
+    ".claude/factory/tests/fixtures/verify/vitest-missing-export-defined.json",
+    ".claude/factory/tests/fixtures/verify/vitest-missing-export-namespace.json",
+    ".claude/factory/tests/fixtures/verify/vitest-missing-export-nothrow.json",
+    ".claude/factory/tests/fixtures/verify/vitest-missing-module-in-test-variable.json",
+    ".claude/factory/tests/fixtures/verify/vitest-missing-module-in-test.json",
+    ".claude/factory/tests/fixtures/verify/vitest-missing-module-top.json",
+    ".claude/factory/tests/fixtures/verify/vitest-missing-module-top.log.txt",
+    ".claude/factory/tests/fixtures/verify/vitest-nested-describe-netguard.jsonl",
+    ".claude/factory/tests/fixtures/verify/vitest-nested-describe-report.json",
+    ".claude/factory/tests/fixtures/verify/vitest-pass.json",
+    ".claude/factory/tests/fixtures/verify/vitest-timeout.json",
+    ".claude/factory/tests/fixtures/verify/vitest-timeout.log.txt",
+    ".claude/factory/tests/fixtures/verify/vitest-typecheck-shapes.json",
+    ".claude/factory/tests/fixtures/verify/vitest-unhandled-error.json",
+    ".claude/factory/tests/fixtures/verify/vitest-unhandled-error.log.txt",
+    ".claude/factory/tests/fixtures/verify/vitest-unhandled-plus-assert.json",
+    ".claude/factory/tests/fixtures/verify/vitest-unhandled-plus-assert.log.txt",
+    ".claude/factory/tests/guard_mutants.py",
+    ".claude/factory/tests/par_driver.py",
+    ".claude/factory/tests/proc_up.py",
+    ".claude/factory/tests/reference/factory-up.pre-parallel",
+    ".claude/factory/tests/reference/factory.pre-parallel",
+    ".claude/factory/tests/reference/factory.pre-ro",
+    ".claude/factory/tests/ro_driver.py",
+    ".claude/factory/tests/sandbox_guard.py",
+    ".claude/factory/tests/test_abandon_remote.py",
+    ".claude/factory/tests/test_bisect.py",
+    ".claude/factory/tests/test_budget_limits.py",
+    ".claude/factory/tests/test_delegated.py",
+    ".claude/factory/tests/test_factory.py",
+    ".claude/factory/tests/test_gate_writers.py",
+    ".claude/factory/tests/test_guard.py",
+    ".claude/factory/tests/test_helper_parts.py",
+    ".claude/factory/tests/test_hooks.py",
+    ".claude/factory/tests/test_job_session.py",
+    ".claude/factory/tests/test_lease_store.py",
+    ".claude/factory/tests/test_next.py",
+    ".claude/factory/tests/test_owner_chat.py",
+    ".claude/factory/tests/test_owner_loop.py",
+    ".claude/factory/tests/test_parallel.py",
+    ".claude/factory/tests/test_parallel_text.py",
+    ".claude/factory/tests/test_publish_trust.py",
+    ".claude/factory/tests/test_read_only.py",
+    ".claude/factory/tests/test_read_only_parallel.py",
+    ".claude/factory/tests/test_repos.py",
+    ".claude/factory/tests/test_resolve.py",
+    ".claude/factory/tests/test_review_text.py",
+    ".claude/factory/tests/test_sandbox_guard.py",
+    ".claude/factory/tests/test_stress_delivery.py",
+    ".claude/factory/tests/test_stress_gates.py",
+    ".claude/factory/tests/test_stress_picker.py",
+    ".claude/factory/tests/test_stress_shell.py",
+    ".claude/factory/tests/test_up.py",
+    ".claude/factory/tests/test_verify_lib.py",
+    ".claude/factory/tests/test_verify_min.py",
+    ".claude/factory/tests/test_verify_r31.py",
+    ".claude/factory/tests/test_verify_s1.py",
+    ".claude/factory/tests/test_verify_s2.py",
+    ".claude/factory/tests/test_verify_s3.py",
+    ".claude/factory/tests/test_verify_s4.py",
+    ".claude/factory/tests/test_verify_s5.py",
+    ".claude/factory/tests/test_verify_vfix.py",
     ".claude/factory/ui/tests/conftest.py",
     ".claude/factory/ui/tests/dom.py",
     ".claude/factory/ui/tests/dom_harness.js",

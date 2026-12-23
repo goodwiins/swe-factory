@@ -3041,6 +3041,25 @@ def test_chat_ready_requires_the_verified_hook(chat, monkeypatch, capsys):
     assert "could not verify" in capsys.readouterr().err
 
 
+def test_read_only_allows_every_command_the_hooks_walk_runs(monkeypatch):
+    """`F --read-only chat-ready` exited 2 on every Mac: the guard refused
+    the codesign reads of the hook's walk. Each command is the hook's own."""
+    calls = []
+    fake = _ps(OWNER_ROWS, OWNER_SIGS)
+
+    def run(argv, **kw):
+        calls.append(argv)
+        return fake(argv, **kw)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(H, "pidpath", OWNER_PATHS.get)
+    monkeypatch.setattr(H.os, "getppid", lambda: 90)
+    monkeypatch.setattr(H, "T0", H.time.monotonic())
+    count, _ = H.process_chain(include_pid=True)
+    assert count == 1
+    assert {c[1] for c in calls if c[0] == H.CODESIGN} == {"-dv", "-v"}
+    assert {tuple(c): F.ro_command_problem(c) for c in calls} == {tuple(c): None for c in calls}
+
+
 def test_hook_signature_reads_codesign(monkeypatch):
     calls = []
     sigs = {80: CC_SIG, 70: _sig("x.y"), 60: _sig("com.apple.zsh", None, "apple")}

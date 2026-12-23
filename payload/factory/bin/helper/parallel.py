@@ -1098,15 +1098,15 @@ def cmd_wake(job: str) -> None:
                 die(f"job {job} still waits on {still[0]['job']} ({still[0]['kind']}): {still[0]['unblock']}", 7)
             ok, why = admit(d, jobs, False, slots, session_id(), steps=2)
         else:
-            # GOO-899: a job skipped for its repo folder (folder_skip) does
-            # not occupy this Mac: F slot proposes this wake past it.
+            # Match the jobs F slot skips when proposing a wake.
             busy = [j for j in jobs if j.get("phase") in ACTIVE and _here(j) and j["id"] != job
-                    and not folder_skip(j)]
+                    and not resume_skip(j)]
             ok, why = not busy, (f"{busy[0]['id']} is active on this Mac" if busy else "")
         if not ok:
             die(f"no room to drive {job} now: {why}", 3)
         # The lease before the worktree is touched: with the lease store on,
         # a refused take (exit 3 or 5) changes nothing here either.
+        check_saved_answers(d)
         take_lease(d, acquire=True)
         timing_event("eligible", d, admitted_from=d.get("lease_generation", 0))
         ensure_worktree(d)
@@ -2040,24 +2040,23 @@ def invariant(jobs: list[dict], t: float | None = None) -> list[dict]:
 def _off_wake(jobs: list[dict]) -> list[str]:
     """Mode off (spec 8.2 step 1, goal 3 row g): the oldest waiting job
     homed here and not on hold, when no active job is homed here."""
-    # GOO-899: a job whose repo folder is not on this Mac is never driven
-    # here (folder_skip), so it holds back no wake.
-    if any(d.get("phase") in ACTIVE and _here(d) and not folder_skip(d) for d in jobs):
+    # A job that cannot resume here holds back no wake.
+    if any(d.get("phase") in ACTIVE and _here(d) and not resume_skip(d) for d in jobs):
         return []
     w = sorted((d for d in jobs if is_waiting(d) and _here(d) and not d.get("hold")
                 and autonomous_ok(job_repo(d))  # GOO-879: the loop never wakes them
-                and not folder_skip(d) and not codex_writers_problem(d)),
+                and not resume_skip(d) and not codex_writers_problem(d)),
                key=lambda d: (_num(d.get("waiting_since")), d["id"]))
     return [w[0]["id"]] if w else []
 
 
 def _folder_skips(jobs: list[dict]) -> list[dict]:
-    """Explain missing local folders and jobs this session cannot wake."""
+    """Explain jobs this session cannot resume or wake."""
     out = []
     for d in jobs:
         if ((is_waiting(d) or d.get("phase") in ACTIVE) and _here(d) and not d.get("hold")
                 and autonomous_ok(job_repo(d))):
-            why = folder_skip(d)
+            why = resume_skip(d)
             if not why and is_waiting(d):
                 why = codex_writers_problem(d)
             if why:
@@ -2077,7 +2076,7 @@ def slot_answer(jobs: list[dict], slots: int, sid: str | None = None, t: float |
     for w in waiting:
         if w.get("hold") or not autonomous_ok(job_repo(w)):  # GOO-879: never woken by the loop
             continue
-        if folder_skip(w) or codex_writers_problem(w):  # F wake would refuse this session
+        if resume_skip(w) or codex_writers_problem(w):  # F wake would refuse this session
             continue
         mine = _spec_list(w)
         if mine is not None:
@@ -2472,6 +2471,8 @@ def cmd_diffbase(job: str, option: str = "") -> None:
     `verdicts` (the reviews' BASE line), xreview and the push gate agree.
     Exit 5: the fetch failed; run again later."""
     d = load(job)
+    if option == "--with-head":
+        check_saved_answers(d)
     wt = job_worktree(d)
     git("fetch", "-q", "origin", d["base"].split("/", 1)[-1], cwd=wt, net=True)
     # Resolve both refs once for the combined response. Never store the

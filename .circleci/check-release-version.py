@@ -1,5 +1,6 @@
 """Require a shipped plugin change to advance the version of the target release."""
 
+import argparse
 import json
 import runpy
 import subprocess
@@ -17,9 +18,14 @@ def git(*args):
     return subprocess.check_output(["git", *args])
 
 
-def main(base):
+def main(base, *, worktree=False):
     # Compare changes introduced by this branch, even when main has advanced.
-    changed = git("diff", "--name-only", f"{base}...HEAD", "--", *SHIPPED)
+    if worktree:
+        start = git("merge-base", base, "HEAD").decode().strip()
+        changed = git("diff", "--name-only", "--no-renames", start, "--", *SHIPPED)
+        changed += git("ls-files", "--others", "--exclude-standard", "--", *SHIPPED)
+    else:
+        changed = git("diff", "--name-only", "--no-renames", f"{base}...HEAD", "--", *SHIPPED)
     if not changed:
         print("No shipped plugin files changed.")
         return 0
@@ -28,7 +34,7 @@ def main(base):
     build = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/build-plugin"))
     sync = build["sync_module"]()
     old = json.loads(git("show", f"{base}:{MANIFEST}"))["version"]
-    new = json.loads(git("show", f"HEAD:{MANIFEST}"))["version"]
+    new = json.loads(Path(MANIFEST).read_bytes() if worktree else git("show", f"HEAD:{MANIFEST}"))["version"]
     if sync.version_key(new) <= sync.version_key(old):
         print(f"Shipped plugin changes require a version newer than {old}. Found {new}.", file=sys.stderr)
         return 1
@@ -37,4 +43,7 @@ def main(base):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("base")
+    parser.add_argument("--worktree", action="store_true", help="include pending edits and untracked files")
+    sys.exit(main(**vars(parser.parse_args())))
