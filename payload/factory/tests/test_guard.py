@@ -1,6 +1,6 @@
 """Tests for the PreToolUse guards: bin/gh-guard and bin/linear-guard.
 
-Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q
+Run from the checkout: ./run-tests.sh test_guard.py
 GUARD_BIN / LINEAR_GUARD_BIN (absolute paths) point the tests at another copy,
 to prove a test catches a bug in an older guard. No test reaches gh, git or
 the network: `gh pr view` lookups go through a fake subprocess.run.

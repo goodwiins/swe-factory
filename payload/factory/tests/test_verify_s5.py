@@ -12,7 +12,7 @@ tmp_path). Tests marked `live` run real pytest under the real sandbox in
 real worktrees, all under scratchpad/tmp-verify-s5/; they skip unless
 FACTORY_LIVE=1.
 
-Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q
+Run from the checkout: ./run-tests.sh test_verify_s5.py
 """
 from __future__ import annotations
 

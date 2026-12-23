@@ -11,7 +11,7 @@ Unit tests fake the runner by replacing `run_group` and make the throwaway
 run real pytest, real sandbox-exec, real processes and real git worktrees,
 all under scratchpad/tmp-verify-s2/; they skip unless FACTORY_LIVE=1.
 
-Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q
+Run from the checkout: ./run-tests.sh test_verify_s2.py
 """
 from __future__ import annotations
 

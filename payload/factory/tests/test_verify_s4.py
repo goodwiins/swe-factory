@@ -10,7 +10,7 @@ Tests marked `live` run real vitest, Playwright, tsc, node, sandbox-exec
 and git worktrees under $FACTORY_LIVE_TMP (or pytest's own tmp folder
 when it is unset); they skip unless FACTORY_LIVE=1.
 
-Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q
+Run from the checkout: ./run-tests.sh test_verify_s4.py
 """
 from __future__ import annotations
 

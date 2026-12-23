@@ -3,7 +3,7 @@ the named windows' limits of `F budget` / budget_state() (and so of every
 caller: verify-env shadow and backtest, the by-design attempt); a bad value
 fails closed to the defaults and says why in `limits_error`.
 
-Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q
+Run from the checkout: ./run-tests.sh test_budget_limits.py
 """
 from __future__ import annotations
 

@@ -2,7 +2,7 @@
 NOUS as the default, the multi-repo Linear store, the profile-driven lenses,
 the related-tests lanes, and the guards on both repos.
 
-Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q test_repos.py
+Run from the checkout: ./run-tests.sh test_repos.py
 """
 import importlib.machinery
 import importlib.util

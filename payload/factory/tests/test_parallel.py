@@ -13,12 +13,13 @@ differential test runs the same scripted commands through
 `tests/reference/factory.pre-parallel` and the new helper and compares what they print,
 their exit codes, the stored documents and every git call they make.
 
-Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q
+Run from the checkout: ./run-tests.sh test_parallel.py
 """
 from __future__ import annotations
 
 import builtins
 import datetime as _dt
+import hashlib
 import io
 import json
 import os
@@ -6391,6 +6392,66 @@ def hand_profile(jobs: Path, monkeypatch, autonomous: bool = False) -> None:
     assert F.repo_folder_missing("nous") is None and F.autonomous_ok("nous")
 
 
+@pytest.mark.parametrize("mode", ["off", "on"])
+def test_unverified_answer_skips_only_that_job(jobs, monkeypatch, capsys, mode):
+    on_env(monkeypatch)
+    if mode == "off":
+        set_par_mode(None)
+    queued_job(jobs, "a", ["a.py"], reopens=[{"answer_sha": "a" * 64}])
+    assert call(F.cmd_claim, "a") == 1
+    assert "saved owner answer" in capsys.readouterr().err
+    assert call(F.cmd_active) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["skipped"][0]["id"] == "a" and "saved owner answer" in out["skipped"][0]["why"]
+    if mode == "on":
+        assert call(F.cmd_slot, []) == 0
+        assert json.loads(capsys.readouterr().out)["new"] is True
+    queued_job(jobs, "b", ["b.py"])
+    assert call(F.cmd_active) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["id"] == "b" and out["skipped"][0]["id"] == "a"
+    assert F.STORE.docs["a"]["lease"] is None
+    assert F.STORE.docs["b"]["lease"]["session"] == SID
+
+
+def test_unverified_answer_preserves_another_sessions_lease(jobs, monkeypatch, capsys):
+    on_env(monkeypatch, slots=1)
+    running_job(jobs, "a", ["a.py"], reopens=[{"answered": True}], lease=live("someone-else"))
+    queued_job(jobs, "b", ["b.py"])
+    assert call(F.cmd_active) == 3
+    assert json.loads(capsys.readouterr().out)["running"] == ["a"]
+    assert F.STORE.docs["a"]["lease"]["session"] == "someone-else"
+    assert F.STORE.docs["b"]["lease"] is None
+
+
+@pytest.mark.parametrize("mode", ["off", "on"])
+def test_unverified_answer_releases_only_own_extra_slot(jobs, monkeypatch, capsys, mode):
+    on_env(monkeypatch)
+    if mode == "off":
+        set_par_mode(None)
+    running_job(jobs, "a", ["a.py"], reopens=[{"answered": True}], lease=live(SID))
+    assert call(F.cmd_active, ["--slot", "2"]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["skipped"][0]["id"] == "a" and "saved owner answer" in out["skipped"][0]["why"]
+    assert F.STORE.docs["a"]["lease"] is None
+    assert call(F.cmd_claim, "a") == 1
+
+
+@pytest.mark.parametrize("mode", ["off", "on"])
+def test_unverified_answer_never_offers_wake(jobs, tmp_path, monkeypatch, capsys, mode):
+    wake_job(jobs, tmp_path, monkeypatch, reopens=[{"answered": True}])
+    on_env(monkeypatch)
+    if mode == "off":
+        set_par_mode(None)
+    before = F.load("j")
+    assert call(F.cmd_slot, []) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert not out.get("wake") and out["skipped"][0]["id"] == "j"
+    assert "saved owner answer" in out["skipped"][0]["why"]
+    assert call(F.cmd_wake, "j") == 1
+    assert F.load("j") == before
+
+
 def test_mode_on_a_queued_manual_only_job_holds_back_no_new_job(jobs, tmp_path, monkeypatch, capsys):
     """GOO-904: `F active` never hands out a queued job of a manual-only
     profile, so admit's `drive <job> first` must not wait on it either:
@@ -7398,9 +7459,16 @@ def test_claim_after_reopen_against_active_one_driver(jobs, monkeypatch):
     the lease; the other exits 3 or gets no job."""
     root = Path(F.FACTORY)
     set_par_mode(ON)
-    queued_job(jobs, "e", ["a.py"], reopens=[{"from": "escalated", "to": "build", "note": "rework-2.md"}])
+    note = b"Proceed with the reviewed change.\n"
+    queued_job(jobs, "e", ["a.py"], round=2, reopens=[{
+        "from": "escalated", "to": "build", "note": "rework-2.md",
+        "answered": False, "answer_sha": hashlib.sha256(note).hexdigest(),
+    }])
+    (jobs / "e" / "rework-2.md").write_bytes(note)
+    (jobs / "e" / "answers-1.md").write_bytes(note)
     seed_store(root)
     res = race(root, [("A", ["claim", "e"]), ("B", ["active"])])
+    assert store_docs(root)["e"]["lease"] is not None, res
     lease = store_docs(root)["e"]["lease"]["session"]
     a, b = res
     if lease == "A":
