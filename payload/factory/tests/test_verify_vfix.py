@@ -944,6 +944,44 @@ def real_verify_venv() -> Path | None:
     return None
 
 
+def live_pytest_ini() -> str:
+    """The runner's temporary HOME contains only an empty placeholder repo."""
+    source = os.environ.get("FACTORY_FRONTEND_SRC")
+    res = subprocess.run(["git", "show", "origin/develop:backend/pytest.ini"], cwd=source or F.REPO,
+                         capture_output=True, text=True)
+    if res.returncode == 0 and "[pytest]" in res.stdout:
+        return res.stdout
+    if source:
+        raise ValueError("FACTORY_FRONTEND_SRC needs origin/develop:backend/pytest.ini")
+    return "[pytest]\ntestpaths = tests\n"
+
+
+def test_disposable_frontend_restores_repo_and_supplies_pytest_ini(tmp_path, monkeypatch):
+    """Use only a synthetic Git source. No sandbox or runner starts."""
+    import test_verify_s4 as s4
+    source = tmp_path / "source"
+    (source / "backend").mkdir(parents=True)
+    ini = "[pytest]\nmarkers = synthetic\n"
+    (source / "backend/pytest.ini").write_text(ini)
+    s4.sh("git", "init", "-q", cwd=source)
+    s4.sh("git", "add", "backend/pytest.ini", cwd=source)
+    s4.sh("git", "-c", "user.name=Test", "-c", "user.email=t@example.invalid", "commit", "-qm", "base", cwd=source)
+    monkeypatch.setattr(F, "REPO", tmp_path)
+    monkeypatch.setattr(s4, "FRONTEND_SRC", source)
+    monkeypatch.setenv("FACTORY_FRONTEND_SRC", str(source))
+    with pytest.raises(ValueError, match="backend/pytest.ini"):
+        live_pytest_ini()
+    s4.sh("git", "update-ref", "refs/remotes/origin/develop", "HEAD", cwd=source)
+    (source / "backend/pytest.ini").write_text("uncommitted")
+    with monkeypatch.context() as scoped:
+        repo, dev = s4.clone_live_frontend(tmp_path, scoped)
+        assert F.REPO == repo and dev == s4.sh("git", "rev-parse", "HEAD", cwd=source)
+    assert F.REPO == tmp_path
+    assert live_pytest_ini() == ini
+    monkeypatch.delenv("FACTORY_FRONTEND_SRC")
+    assert live_pytest_ini() == "[pytest]\ntestpaths = tests\n"
+
+
 def live_invoke(live_dir, body: str, token: str):
     """Run one reproduction body through the helper's own pytest path (invoke:
     pytest_argv, verify_child_env, verify_profile, verify_wrap,
@@ -955,10 +993,7 @@ def live_invoke(live_dir, body: str, token: str):
         pytest.skip("no ~/.claude/factory/venvs/*-verify venv (or FACTORY_LIVE_VERIFY_VENV)")
     tree = live_dir / "tree"
     (tree / "backend" / "tests" / "unit").mkdir(parents=True)
-    res = subprocess.run(["git", "show", "origin/develop:backend/pytest.ini"], cwd=F.REPO,
-                         capture_output=True, text=True)
-    ini = res.stdout if res.returncode == 0 and "[pytest]" in res.stdout else "[pytest]\ntestpaths = tests\n"
-    (tree / "backend" / "pytest.ini").write_text(ini)
+    (tree / "backend" / "pytest.ini").write_text(live_pytest_ini())
     (tree / LIVE_TARGET).write_text(body)
     envdir = F.VERIFY_DIR / token
     envdir.mkdir(parents=True)

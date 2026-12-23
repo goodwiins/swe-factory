@@ -827,10 +827,57 @@ For live tests on macOS it copies an installed uv-managed Python 3.11 into
 the temporary home so the verifier can start pytest with its usual sandbox.
 The runner removes the copy when the tests end.
 
-Live tests (real sandbox, worktrees, processes) are skipped unless
-`FACTORY_LIVE=1`. With `FACTORY_LIVE=1`, also set `FACTORY_LIVE_TMP` and
-`FACTORY_LIVE_TMP_S5` to scratch folders of your own (the defaults are
-`$TMPDIR/factory-tmp-verify-s2` and `-s5`). The `test_verify_s4.py` live tests
-clone the frontend from `FACTORY_FRONTEND_SRC`, default
-`~/development/RAG_system`. `run-tests.sh` points `HOME` at a temp folder, so
-set `FACTORY_FRONTEND_SRC` to your real checkout for those tests.
+### Live verifier tests on a disposable Mac
+
+Use a separate macOS account or VM with synthetic jobs, no operator sessions
+or credentials, and no access to developer homes. The [nightly runner](docs/ci.md)
+refuses live mode. Check the exact selection without running any case.
+
+```sh
+FACTORY_LIVE=0 ./run-tests.sh --collect-only -m live
+```
+
+Prepare these inputs in the disposable environment before running the live suite.
+
+- Git, `sandbox-exec`, `uv` on `PATH`, Python 3.12 and a uv-managed 3.11.
+  The library tests require pytest 9.2.0, respx and httpx in the offline uv
+  cache for 3.11. The suite also uses pytest-cov and Pillow.
+- Node 24 at `/opt/homebrew/opt/node@24/bin/node` and Corepack on the
+  verifier path. The worktree installs need pnpm 10.18.2 and access to
+  the dependencies in the frozen lockfile.
+- A separate, trusted NOUS checkout with `origin/develop`, including
+  `backend/pytest.ini`, the frontend and `packages/chat-runtime`. Keep it
+  unchanged during the run. Supply the installed Vitest 3 entry point and a
+  dedicated Playwright cache containing the matching Chromium and headless
+  shell builds. The runner copies these builds into the temporary home.
+- A dedicated Python 3.11 verification venv with the backend test dependencies,
+  including pytest-cov and the LangSmith pytest plugin. Its interpreter and
+  standard library must be readable inside the sandbox. A venv linked to a
+  Python in another home will fail.
+
+For example, with those inputs under `$HOME/live-inputs`, use fresh scratch
+directories for each invocation. The temporary home contains only an empty
+placeholder repository. Absolute paths keep the fixtures on the prepared
+inputs after the runner changes directories and replaces `HOME`.
+
+```sh
+inputs="$HOME/live-inputs"
+scratch=$(mktemp -d "$HOME/live-scratch.XXXXXX") || exit 1
+git rev-parse HEAD
+git -C "$inputs/nous" rev-parse origin/develop
+FACTORY_LIVE=1 \
+FACTORY_LIVE_TMP="$scratch/s2-s4" \
+FACTORY_LIVE_TMP_S5="$scratch/s5" \
+FACTORY_VERIFY_TEST_TMP="$scratch/lib" \
+FACTORY_FRONTEND_SRC="$inputs/nous" \
+FACTORY_VERIFY_VITEST="$inputs/nous/node_modules/vitest/vitest.mjs" \
+FACTORY_LIVE_BROWSERS="$inputs/ms-playwright" \
+FACTORY_LIVE_VERIFY_VENV="$inputs/verify-venv" \
+./run-tests.sh -m live -ra --junitxml="$scratch/live.xml"
+```
+
+Keep the two revisions and the report. Compare executed cases and skips with
+the collected list, including any skip for a missing LAN address. Check for
+leftover worktrees and processes. The runner removes its temporary home.
+The external scratch directories can retain venvs and test output. Record
+cleanup and discard the disposable environment after saving the results.
