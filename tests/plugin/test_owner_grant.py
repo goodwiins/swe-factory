@@ -29,6 +29,7 @@ def signer(tmp_path, monkeypatch):
                    env={"HOME": str(tmp_path)}, check=True)
     allowed = tmp_path / "allowed_signers"
     allowed.write_text("owner " + (private / "owner.pub").read_text())
+    allowed.chmod(0o644)  # Match the installer's trust file regardless of the runner's umask.
     monkeypatch.setattr(module, "PRIVATE", private)
     monkeypatch.setattr(module, "ALLOWED", allowed)
     ledger = tmp_path / "run"
