@@ -76,3 +76,36 @@ def test_children():
     with ThreadPoolExecutor(max_workers=2) as pool:
         runs = [pool.submit(run) for _ in range(2)]
         assert runs[0].result() != runs[1].result()
+
+
+@pytest.mark.parametrize("enabled", ["0", "1"])
+def test_disposable_chromium_cache(tmp_path, enabled):
+    """Stop at the synthetic launcher. Never invoke pytest, uv or a browser."""
+    cache = tmp_path / "prepared browsers"
+    for name in ("chromium-123", "chromium_headless_shell-123", "firefox-123", ".links"):
+        (cache / name).mkdir(parents=True)
+        (cache / name / "marker").write_text(name)
+    (cache / "chromium-456").symlink_to(cache / "firefox-123", target_is_directory=True)
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for name, script in {
+        "uname": "echo Darwin",
+        "uv": "exit 1",
+        "launcher": """
+if [ "$1" = -I ]; then exec "$STAGE_PYTHON" "$@"; fi
+cd "$HOME/Library/Caches/ms-playwright" 2>/dev/null || exit 0
+for marker in */marker .links/marker; do
+    if [ -f "$marker" ]; then echo "$marker"; fi
+done
+""",
+    }.items():
+        (tools / name).write_text("#!/bin/sh\n" + script + "\n")
+        (tools / name).chmod(0o755)
+    env = dict(HOME=str(tmp_path), TMPDIR=str(tmp_path), PATH=str(tools) + ":" + os.environ["PATH"],
+               STAGE_PYTHON=sys.executable, FACTORY_LIVE=enabled, FACTORY_LIVE_BROWSERS=str(cache))
+    result = subprocess.run([ROOT / "run-tests.sh", "--pytest-python", tools / "launcher", "--collect-only"],
+                            cwd=tmp_path, env=env, text=True, capture_output=True, check=True)
+    home, *files = result.stdout.splitlines()
+    assert files == (["chromium-123/marker", "chromium_headless_shell-123/marker"] if enabled == "1" else [])
+    assert home.startswith("test home: ") and not Path(home[len("test home: "):]).exists()
+    assert (cache / "chromium-123/marker").read_text() == "chromium-123"
