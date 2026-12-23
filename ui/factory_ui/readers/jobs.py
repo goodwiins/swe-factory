@@ -73,6 +73,7 @@ SUMMARY_CACHE = (
     "lease_generation",
     "draft_intent",
     "checkpoint",
+    "commit_gate",
     "decision",
     "home",
     "pr_review_changes",

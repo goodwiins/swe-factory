@@ -196,7 +196,7 @@ def jobs(tmp_path, monkeypatch):
     monkeypatch.setattr(F, "claude_ancestor", lambda: None, raising=False)
     monkeypatch.setattr(F, "process_ancestor", lambda commands: None, raising=False)
     monkeypatch.setattr(F, "secrets", lambda text, where: [], raising=False)
-    monkeypatch.setattr(F, "check_commit_tests", lambda job, wt: None, raising=False)
+    monkeypatch.setattr(F, "check_commit_tests", lambda job, wt: (None, b""), raising=False)
     monkeypatch.setattr(F, "FACTORY", tmp_path)
     monkeypatch.setattr(F, "JOBS", tmp_path / "jobs")
     monkeypatch.setattr(F, "CANARIES", tmp_path / "canaries.jsonl")
@@ -4531,6 +4531,74 @@ def test_recovery_checkpoint_rejects_new_spec_dirty_tree_and_new_commit(jobs, mo
     assert not F.checkpoint_current(persisted)
     sh("git", "commit", "-qam", "update", cwd=wt)
     assert not F.checkpoint_current(persisted)
+
+
+def commit_with_gate_report(jobs, monkeypatch, wt, text, rc=0, later=None):
+    """F commit of one change, with factory-related-tests faked: it writes
+    `text` as the report, prints its hash and exits `rc`. `later`: what
+    another run writes over it before F commit reads it."""
+    monkeypatch.setattr(F, "check_commit_tests", REAL_CHECK_COMMIT_TESTS)
+    monkeypatch.setattr(F, "session_id", lambda: "builder")
+    monkeypatch.setattr(F, "staged_secrets", lambda *args, **kwargs: False)
+    real_run = subprocess.run
+
+    def run(args, **kwargs):
+        if len(args) > 2 and str(args[2]).endswith("/factory-related-tests"):
+            (jobs / "j" / "related-tests.md").write_text(later or text)
+            said = f"Report-SHA256: {hashlib.sha256(text.encode()).hexdigest()}\n"
+            return subprocess.CompletedProcess(args, rc, said)
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(F.subprocess, "run", run)
+    (wt / "README").write_text("changed\n")
+    return call(F.cmd_commit, "j", ["-m", "Update README"])
+
+
+@pytest.mark.parametrize("line1", [
+    "RELATED: GREEN",
+    "RELATED: SKIPPED no changed file maps to a test; doc-snippets passed on 1 file(s)"])
+def test_commit_keeps_its_gate_report_for_the_committed_head(jobs, monkeypatch, tmp_path, line1):
+    """GOO-1130: a reviewer whose ruff call the guard refuses may cite the
+    commit gate. The report's own HEAD line is the parent, and a later run
+    overwrites related-tests.md, so F commit keeps a copy and records its
+    hash with the head. Draft recovery is off here: the record needs none."""
+    wt = git_repo(tmp_path)
+    make_job(jobs, "j", worktree=str(wt))
+    text = f"{line1}\nLINT: CLEAN 1 python, 0 frontend file(s)\n"
+    assert commit_with_gate_report(jobs, monkeypatch, wt, text) == 0
+    (jobs / "j" / "related-tests.md").write_text("RELATED: RED\nLINT: FINDINGS ruff\n")
+    assert (jobs / "j" / "commit-gate.md").read_text() == text
+    assert F.load("j")["commit_gate"] == {
+        "head": sh("git", "rev-parse", "HEAD", cwd=wt).strip(),
+        "sha256": hashlib.sha256(text.encode()).hexdigest()}
+
+
+def test_commit_keeps_no_report_another_run_wrote(jobs, monkeypatch, tmp_path, capsys):
+    """The check releases its lock before F commit reads the shared report:
+    a run in between must not lend its result to this commit."""
+    wt = git_repo(tmp_path)
+    make_job(jobs, "j", worktree=str(wt))
+    assert commit_with_gate_report(
+        jobs, monkeypatch, wt, "RELATED: GREEN\nLINT: SKIPPED uvx not found; python lint skipped\n",
+        later="RELATED: GREEN\nLINT: CLEAN 1 python, 0 frontend file(s)\n") == 0
+    assert "commit_gate" not in F.load("j")
+    assert not (jobs / "j" / "commit-gate.md").exists()
+    assert "not the report of this check" in capsys.readouterr().err
+
+
+def test_a_refused_commit_records_no_gate_report(jobs, monkeypatch, tmp_path):
+    wt = git_repo(tmp_path)
+    make_job(jobs, "j", worktree=str(wt))
+    assert commit_with_gate_report(
+        jobs, monkeypatch, wt, "RELATED: GREEN\nLINT: FINDINGS ruff\n", rc=1) == 1
+    assert "commit_gate" not in F.load("j")
+    assert not (jobs / "j" / "commit-gate.md").exists()
+
+
+def test_a_session_cannot_set_the_gate_record(jobs, monkeypatch):
+    make_job(jobs, "j")
+    assert call(F.cmd_set, "j", ["commit_gate=x"]) != 0
+    assert "commit_gate" not in F.load("j")
 
 
 def test_recovery_stale_lease_cannot_save_after_takeover(jobs, monkeypatch):
