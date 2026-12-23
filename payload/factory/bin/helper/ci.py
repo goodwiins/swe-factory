@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import fcntl
 import hashlib
 import json
 import os
@@ -790,6 +791,7 @@ def cmd_evidence(pr: str) -> tuple[dict, str]:
     job = next((d for d in shared_jobs() if str(d.get("pr")) == pr and job_repo(d) == CTX.REPO_NAME),
                None)
     if not job:
+        outside_review_hint(pr)
         print(f"EVIDENCE: NONE no factory job for PR #{pr}"); sys.exit(1)
     job = merge(job, read_local(job["id"]))
     if job.get("hold"):
@@ -1095,6 +1097,140 @@ def cmd_external(job: str, argv: list[str]) -> None:
     with open(dest, "xb") as f:
         f.write(data)
     print(json.dumps({"id": d["id"], "saved": str(dest), "bytes": len(data)}))
+
+
+def _outside_head(pr: str) -> str | None:
+    row, err = _gh_json("pr", "view", pr, "--repo", CTX.GH_REPO,
+                        "--json", "number,state,headRefOid")
+    if (not err and isinstance(row, dict) and str(row.get("number")) == pr
+            and row.get("state") == "OPEN" and isinstance(row.get("headRefOid"), str)
+            and re.fullmatch("[0-9a-f]{40}", row["headRefOid"])):
+        return row["headRefOid"]
+    return None
+
+
+def _outside_folder(pr: str) -> list[str]:
+    return ["review", "outside", *CTX.GH_REPO.lower().split("/"), pr]
+
+
+def _outside_review_head(raw: bytes) -> str | None:
+    try:
+        lines = raw.decode("utf-8").replace("\r\n", "\n").split("\n", 2)
+    except UnicodeDecodeError:
+        return None
+    if (len(lines) >= 2 and lines[0] in ("VERDICT: PASS", "VERDICT: CHANGES")
+            and re.fullmatch("HEAD: [0-9a-f]{40}", lines[1])):
+        return lines[1][6:]
+    return None
+
+
+def _save_outside_review(fd: int, name: str, raw: bytes) -> None:
+    """Publish only a complete review, without replacing a concurrent writer."""
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        _publish_outside_review(fd, name, raw)
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def _publish_outside_review(fd: int, name: str, raw: bytes) -> None:
+    # Recover an interrupted link/unlink publication from an earlier writer.
+    try:
+        saved = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        saved = None
+    if saved and stat.S_ISREG(saved.st_mode) and saved.st_nlink == 2 and not saved.st_mode & 0o077:
+        for stage in os.listdir(fd):
+            if not re.fullmatch(r"\.review-[0-9a-f]{32}\.tmp", stage):
+                continue
+            candidate = os.stat(stage, dir_fd=fd, follow_symlinks=False)
+            if (candidate.st_dev, candidate.st_ino) != (saved.st_dev, saved.st_ino):
+                continue
+            check = os.open(stage, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+            try:
+                actual = os.fstat(check)
+                if (actual.st_dev, actual.st_ino, actual.st_nlink) != (saved.st_dev, saved.st_ino, 2):
+                    continue
+                with os.fdopen(check, "rb", closefd=False) as stream:
+                    if stream.read(len(raw) + 1) != raw:
+                        continue
+                os.unlink(stage, dir_fd=fd)
+            finally:
+                os.close(check)
+            break
+    if _artifact_raw(fd, name, complete=True) == raw:
+        return
+    tmp = f".review-{os.urandom(16).hex()}.tmp"
+    out = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+    try:
+        with os.fdopen(out, "wb") as f:
+            if f.write(raw) != len(raw):
+                raise OSError("short review write")
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.link(tmp, name, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+        except FileExistsError:
+            if _artifact_raw(fd, name, complete=True) != raw:
+                die("outside review archive entry is unreadable or changed")
+    finally:
+        os.unlink(tmp, dir_fd=fd)
+
+
+def cmd_outside_review(pr: str) -> None:
+    """Archive stdin for an outside PR. No writer authentication or evidence credit."""
+    if not re.fullmatch("[1-9][0-9]*", pr) or sys.stdin.isatty():
+        die("usage: pr-review --outside <pr-number> < review.md")
+    limit = 4 * DOC_MAX
+    raw = sys.stdin.buffer.read(limit + 1)
+    head = _outside_review_head(raw)
+    if not head or len(raw) > limit:
+        die(f"expected UTF-8 review up to {limit} bytes with VERDICT: PASS|CHANGES and HEAD: <sha>")
+    if any(str(j.get("pr")) == pr and job_repo(j) == CTX.REPO_NAME for j in shared_jobs()):
+        die("use pr-review <job> for a Factory PR")
+    current = _outside_head(pr)
+    if not current:
+        die("cannot confirm an open PR on GitHub", 5)
+    if head != current:
+        die("review HEAD is stale, review this revision again")
+    parts = [*_outside_folder(pr), head]
+    name = hashlib.sha256(raw).hexdigest() + ".md"
+    try:
+        fd = _dir_chain(FACTORY, parts, create=True)
+        try:
+            _save_outside_review(fd, name, raw)
+        finally:
+            os.close(fd)
+    except OSError:
+        die("cannot save the outside review archive")
+    print(f"Archived advisory review at {FACTORY.joinpath(*parts, name)}")
+
+
+def outside_review_hint(pr: str) -> None:
+    """Only query GitHub when this Mac has an archive. Never return a verdict."""
+    if not re.fullmatch("[1-9][0-9]*", pr):
+        return
+    parts = _outside_folder(pr)
+    try:
+        os.close(_dir_chain(FACTORY, parts))
+        head = _outside_head(pr)
+        if not head:
+            return
+        fd = _dir_chain(FACTORY, [*parts, head])
+        try:
+            with os.scandir(fd) as entries:
+                for entry in entries:
+                    if re.fullmatch(r"[0-9a-f]{64}\.md", entry.name):
+                        raw = _artifact_raw(fd, entry.name, complete=True)
+                        if (raw and hashlib.sha256(raw).hexdigest() + ".md" == entry.name
+                                and _outside_review_head(raw) == head):
+                            print(f"Local advisory reviews for this head in {FACTORY.joinpath(*parts, head)}",
+                                  file=sys.stderr)
+                            return
+        finally:
+            os.close(fd)
+    except OSError:
+        return
 
 
 def cmd_pr_review(job: str) -> None:

@@ -32,10 +32,17 @@ def cases(path):
         raise ValueError(f"Invalid {path.name}: {error}") from error
     if report.getroot().tag not in ("testsuite", "testsuites"):
         raise ValueError(f"Invalid JUnit root in {path.name}")
-    if (any(node.tag in ("failure", "error") for node in report.iter())
-            or any(suite.get(field, "0") != "0" for suite in report.iter("testsuite")
-                   for field in ("errors", "failures"))):
+    if any(node.tag in ("failure", "error") for node in report.iter()):
         raise ValueError(f"Failed tests in {path.name}")
+    for suite in report.iter():
+        if suite.tag not in ("testsuite", "testsuites") or not suite.attrib:
+            continue
+        if any(suite.get(field, "0") != "0" for field in ("errors", "failures")):
+            raise ValueError(f"Failed tests in {path.name}")
+        tests = list(suite.iter("testcase"))
+        for field, value in (("tests", len(tests)), ("skipped", counts(tests)["skipped"])):
+            if field in suite.attrib and suite.get(field) != str(value):
+                raise ValueError(f"Inconsistent JUnit {field} count in {path.name}")
     return list(report.iter("testcase"))
 
 
