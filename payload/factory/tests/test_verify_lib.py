@@ -13,7 +13,10 @@ skip unless FACTORY_LIVE=1. They write only under FACTORY_VERIFY_TEST_TMP
 `sandbox-exec` with outbound network denied except loopback, and the venv is
 built from the uv cache with --offline.
 
-Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q test_verify_lib.py
+Run from the checkout: ./run-tests.sh test_verify_lib.py
+For a live run in a disposable Mac account, set FACTORY_VERIFY_VITEST to
+the absolute path of that checkout's node_modules/vitest/vitest.mjs.
+The test runner replaces HOME, so the default lookup cannot see the original one.
 """
 from __future__ import annotations
 

@@ -1,7 +1,6 @@
 """Tests for bin/factory-bisect (layer 5-lite: find the develop merge that broke a test).
 
-Run: cd ~/.claude/factory/tests &&
-  uv run -q --no-project --with pytest python -m pytest -q test_bisect.py
+Run from the checkout: ./run-tests.sh test_bisect.py
 
 Every test builds a throwaway git repository with a linear history whose
 commit k breaks a tiny test (a Python script, or a Node script on the
