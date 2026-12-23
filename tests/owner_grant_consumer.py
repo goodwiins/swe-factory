@@ -1,149 +1,187 @@
-"""GOO-1156. Fixture-only consumer. Run via ./run-tests.sh in a temporary home."""
-import hashlib
+"""Run the source consumer against the isolated Factory dispatcher and temporary keys."""
+from copy import deepcopy
+from dataclasses import replace
 import json
 from pathlib import Path
-import shlex
+import subprocess
 import sys
-from unittest.mock import patch
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "plugin"))
 sys.path.insert(0, str(Path.cwd()))
+from owner_consumer import Assignment, Resolve, ResolveConsumer, STATE_NAMESPACE  # noqa: E402
 from test_owner_grant import signer  # noqa: F401
-from test_resolve import (F, RESOLVE, ResolveLinear, as_owner, call, esc, jobs, snapshot)  # noqa: F401
+from test_resolve import F, call, esc, jobs, prompts, snapshot  # noqa: F401
 
 
-def digest(data):
-    return hashlib.sha256(data).hexdigest()
+def sign(signer, node, relation, namespace=STATE_NAMESPACE):
+    message = json.dumps([node, relation], sort_keys=True, separators=(",", ":"), allow_nan=False)
+    result = subprocess.check_output(
+        [signer.KEYGEN, "-q", "-Y", "sign", "-n", namespace, "-f", signer.PRIVATE / "owner"],
+        input=message.encode("ascii"), env={}, timeout=10)
+    node["metadata"]["shadow_signature"] = result.decode("ascii")
+    return {**node, "issue": relation}
 
 
-def request(doc, argv, details):
-    return {"argv": argv, "repo": F.job_repo(doc), "job": doc["id"], "linear": doc["linear"],
-            "phase": doc["phase"], "rev": doc["rev"], "head": doc["pushed_head"],
-            "state_sha256": digest(json.dumps(doc, sort_keys=True).encode()),
-            "details": [*details, "dialog sha256 " + F.dialog_binding(doc)]}
+class Reader:
+    def __init__(self, node):
+        self.page = {"nodes": [node], "pageInfo": {"hasNextPage": False}}
 
-
-class ResolveConsumer:
-    """Run one fixed operation against the fake store. Accept only a grant."""
-
-    def __init__(self, store, signer, jobs):
-        assert isinstance(store, ResolveLinear) and F.STORE is store and F.JOBS == jobs
-        self.store = store
-        self.signer = signer
-        self.note = jobs / "note.md"
-
-    def apply(self, grant):
-        argv = ["resolve", "j", *RESOLVE, "--note", str(self.note)]
-
-        def authorize(details):
-            # Factory read and checked the checkout, reviews, PR head and
-            # note for this dispatch. Fetch authoritative state separately.
-            def current():
-                doc = self.store.get("j")
-                note_sha = digest(self.note.read_text().strip().encode())
-                if "note sha256 " + note_sha not in details:
-                    raise ValueError("note changed")
-                return request(doc, argv, details)
-
-            expected = current()
-            self.signer.redeem(expected, grant)
-            # Reject a change during redemption even at the same revision.
-            return current() == expected
-
-        # The consumer keeps control through the write. No transferable
-        # authorization result leaves this scope.
-        with patch.object(sys, "argv", ["factory", *argv]), patch.object(F, "_owner_authenticate", authorize):
-            return call(F.dispatch, argv)
+    def gql(self, query, variables):
+        assert "attachmentsForURL(url:$u, first:2)" in query and "pageInfo{hasNextPage}" in query
+        assert "nodes{id url metadata issue{id identifier team{id} project{id}}}" in query
+        assert variables == {"u": F.CTX.JOB_URL + "j"}
+        return {"attachmentsForURL": self.page}
 
 
 @pytest.fixture
-def consumer(esc, jobs, signer, monkeypatch):
-    as_owner(monkeypatch)
-    monkeypatch.setattr(F, "_owner_authenticate", lambda details: False)
-    target = ResolveConsumer(esc, signer, jobs)
-    target.note.write_text("Synthetic approval.")
-    return target
+def prepare(esc, jobs, signer, monkeypatch):
+    prompts(monkeypatch)
+    note = jobs / "note.md"
+    note.write_text("Synthetic approval.")
+    assert esc.get("j")["linear"] == "GOO-1"
+
+    def make(waivers=("pr_review",), with_note=True, explicit_repo=False):
+        doc = esc.get("j")
+        doc.pop("shadow_signature", None)
+        target = Assignment(repo="nous", github=F.CTX.GH_REPO, job="j", url=F.CTX.JOB_URL + "j",
+                            attachment="attachment-a", identifier="GOO-1", issue="fixture-GOO-1",
+                            team="team-a", project="project-a", revision=doc["rev"],
+                            write_token=doc["write_token"])
+        node = {"id": target.attachment, "url": target.url, "metadata": doc}
+        reader = Reader(sign(signer, node, target.relation()))
+        # LinearStore.get preserves every non-local field, including the signature.
+        esc.docs["j"] = deepcopy(doc)
+        esc._ids = {"j": target.attachment}
+        plan = Resolve(target, waivers, note if with_note else None, explicit_repo)
+        monkeypatch.setattr(sys, "argv", ["factory", *plan.argv()])
+        return ResolveConsumer(F, plan, reader, signer.ALLOWED, signer.redeem)
+
+    return make
 
 
-def issue(consumer, *, extra_args=()):
-    # Reproduce the signer's view independently of the consumer's dispatch.
-    d = consumer.store.get("j")
-    argv = ["resolve", "j", *RESOLVE, "--note", str(consumer.note), *extra_args]
-    details = ["factory " + shlex.join(argv),
-               f"job j: phase escalated, revision {d['rev']}, pushed head {d['pushed_head']}",
-               "waive pr_review on head " + d["pushed_head"],
-               f"then: the Owner: answer on {d['linear']}, F answers, F reopen j --to approve, "
-               "and factory-escalated off",
-               "note sha256 " + digest(consumer.note.read_bytes())]
-    return consumer.signer.issue(request(d, argv, details), lambda text: True)
+def issue(consumer, signer):
+    return signer.issue(consumer.request(), lambda text: True)
 
 
-def test_only_the_consumer_completes_the_authorized_operation(consumer, esc, jobs):
-    grant = issue(consumer)
+@pytest.mark.parametrize("waivers,with_note,prefix", [
+    (("pr_review",), True, False),
+    (("pr_review", "screenshots", "verify_ok"), False, True),
+])
+def test_exact_dispatch_and_waivers(prepare, signer, esc, jobs, waivers, with_note, prefix):
+    consumer = prepare(waivers, with_note, prefix)
+    grant = issue(consumer, signer)
+    original = F.is_owner
     assert esc.events == []
-    assert consumer.apply(grant) == 0
+    assert call(consumer.apply, grant) == 0
     assert esc.events == ["waive", "comment", "answers", "reopen", "label"]
-    assert esc.get("j")["phase"] == "approve"
-    assert "Synthetic approval." in (jobs / "j/answers-1.md").read_text()
-    assert F._OWNER_GRANT["job"] is None
+    result = esc.get("j")
+    assert result["phase"] == "approve" and "shadow_signature" not in result
+    for key in waivers:
+        assert result[key] == "waived:" + result["pushed_head"]
+    if with_note:
+        assert "Synthetic approval." in (jobs / "j/answers-1.md").read_text()
+    assert F._OWNER_GRANT["job"] is None and F.is_owner is original
 
 
-@pytest.mark.parametrize("change", ["command", "revision", "state", "note", "decision", "expired"])
-def test_mismatched_input_never_gets_a_write(consumer, esc, jobs, monkeypatch, change):
-    grant = issue(consumer, extra_args=("--waive", "screenshots") if change == "command" else ())
-    if change == "revision":
+@pytest.mark.parametrize("change", [
+    "command", "revision", "state", "note", "decision", "expired", "terminal", "native", "target",
+])
+def test_mismatched_input_never_gets_a_write(prepare, signer, esc, jobs, monkeypatch, change):
+    consumer = prepare()
+    grant = issue(consumer, signer)
+    if change == "command":
+        sys.argv.extend(["--waive", "screenshots"])
+    elif change == "revision":
         esc.docs["j"]["rev"] += 1
     elif change == "state":
         esc.docs["j"]["max_rounds"] += 1
     elif change == "note":
-        consumer.note.write_text("Changed.")
+        consumer.plan.note.write_text("Changed.")
     elif change == "decision":
         path = jobs / "j/decision.md"
         path.write_text(path.read_text().replace("rename", "different change"))
     elif change == "expired":
-        monkeypatch.setattr(consumer.signer.time, "time", lambda: grant["issued"] + consumer.signer.TTL)
+        monkeypatch.setattr(signer.time, "time", lambda: grant["issued"] + signer.TTL)
+    elif change == "terminal":
+        monkeypatch.setattr(F, "owner_terminal", lambda: False)
+    elif change == "native":
+        monkeypatch.setattr(F, "_owner_authenticate", lambda prompt: False)
+    elif change == "target":
+        # A new, correctly signed assignment still needs its own operation grant.
+        target = replace(consumer.plan.target, project="project-b")
+        consumer.plan = replace(consumer.plan, target=target)
+        node = {"id": target.attachment, "url": target.url, "metadata": esc.get("j")}
+        node["metadata"].pop("shadow_signature")
+        consumer.reader = Reader(sign(signer, node, target.relation()))
+        esc.docs["j"] = deepcopy(node["metadata"])
     before = snapshot(esc, jobs)
-    with pytest.raises(ValueError, match="signature|expired"):
-        consumer.apply(grant)
+    original = F.is_owner
+    if change == "native":
+        assert call(consumer.apply, grant) == 1
+    else:
+        with pytest.raises(ValueError):
+            consumer.apply(grant)
     assert snapshot(esc, jobs) == before and not esc.events
+    assert signer.pending(grant["nonce"], grant["issued"]).exists()
+    assert F.is_owner is original
 
 
-@pytest.mark.parametrize("fault", ["lost-reply", "changed-during-redemption"])
-def test_grant_spent_before_the_first_write(consumer, esc, jobs, monkeypatch, fault):
-    grant = issue(consumer)
-    redeem = consumer.signer.redeem
+@pytest.mark.parametrize("fault", ["lost-reply", "writer", "reader"])
+def test_grant_spent_before_the_first_write(prepare, signer, esc, jobs, fault):
+    consumer = prepare()
+    grant = issue(consumer, signer)
 
     def interrupt(*args):
-        redeem(*args)
+        signer.redeem(*args)
         if fault == "lost-reply":
             raise InterruptedError()
-        esc.docs["j"]["max_rounds"] += 1
+        if fault == "writer":
+            esc.docs["j"]["max_rounds"] += 1
+        else:
+            consumer.reader.page["nodes"][0]["issue"]["team"]["id"] = "other"
 
     before = snapshot(esc, jobs)
-    with monkeypatch.context() as m:
-        m.setattr(consumer.signer, "redeem", interrupt)
-        if fault == "lost-reply":
-            with pytest.raises(InterruptedError):
-                consumer.apply(grant)
-        else:
-            assert consumer.apply(grant) == 1
-            esc.docs["j"]["max_rounds"] -= 1
-    with pytest.raises(ValueError, match="redeemed"):
+    consumer.redeem = interrupt
+    with pytest.raises(InterruptedError if fault == "lost-reply" else ValueError):
         consumer.apply(grant)
+    if fault == "writer":
+        esc.docs["j"]["max_rounds"] -= 1
+    with pytest.raises(ValueError, match="redeemed"):
+        prepare().apply(grant)
     assert snapshot(esc, jobs) == before and not esc.events
 
 
-def test_interrupted_operation_needs_a_new_grant_to_resume(consumer, esc, jobs):
-    grant = issue(consumer)
+def test_interrupted_operation_needs_a_new_grant_to_resume(prepare, signer, esc, jobs):
+    consumer = prepare()
+    grant = issue(consumer, signer)
     esc.failing.add("post_comment")
-    assert consumer.apply(grant) == 4
+    assert call(consumer.apply, grant) == 4
     assert esc.events == ["waive"] and F._OWNER_GRANT["job"] is None
     esc.failing.clear()
+    assert "shadow_signature" not in esc.get("j")
+    consumer = prepare()  # A separately confirmed, re-signed checkpoint.
     before = snapshot(esc, jobs)
     with pytest.raises(ValueError, match="signature"):
         consumer.apply(grant)
     assert snapshot(esc, jobs) == before
-    assert consumer.apply(issue(consumer)) == 0
+    assert call(consumer.apply, issue(consumer, signer)) == 0
     assert esc.events == ["waive", "comment", "answers", "reopen", "label"]
+
+
+def test_changed_during_native_confirmation_keeps_grant_unspent(prepare, signer, esc, jobs, monkeypatch):
+    consumer = prepare()
+    grant = issue(consumer, signer)
+
+    def confirm(prompt):
+        consumer.reader.page["nodes"][0]["issue"]["project"] = None
+        return True
+
+    monkeypatch.setattr(F, "_owner_authenticate", confirm)
+    before = snapshot(esc, jobs)
+    with pytest.raises(ValueError, match="issue mismatch"):
+        consumer.apply(grant)
+    assert snapshot(esc, jobs) == before and not esc.events
+    assert signer.pending(grant["nonce"], grant["issued"]).exists()
