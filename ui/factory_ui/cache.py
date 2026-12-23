@@ -37,7 +37,7 @@ class CommandCache:
         self._cond = threading.Condition()
         self._running = False
         self._result: dict[str, Any] | None = None
-        self._result_at = 0.0
+        self._result_at: float | None = None
         self._last_start: float | None = None
         self._next_wall = 0.0
 
@@ -58,7 +58,7 @@ class CommandCache:
         with self._cond:
             now = self._clock()
             fresh = (
-                self._result is not None and now - self._result_at < self._policy.ttl
+                self._result_at is not None and now - self._result_at < self._policy.ttl
             )
             may_run = (
                 self._last_start is None
@@ -73,7 +73,18 @@ class CommandCache:
                 self._running = True
                 self._last_start = now
                 self._next_wall = self._wall() + self._policy.min_interval
-                threading.Thread(target=self._run, args=(produce,), daemon=True).start()
+                try:
+                    threading.Thread(target=self._run, args=(produce,), daemon=True).start()
+                except (RuntimeError, OSError):
+                    # No worker will signal completion. Keep any prior answer
+                    # and retry after the minimum interval, even within its TTL.
+                    self._running = False
+                    self._result_at = None
+                    self._cond.notify_all()
+                    if self._result is None:
+                        self._result = {"status": "error", "as_of": self._wall()}
+                    self._result["error"] = "Could not start the refresh worker."
+                    return self._stamped()
             self._cond.wait_for(
                 lambda: not self._running,
                 self._policy.wait if self._policy.serve_stale else None,
