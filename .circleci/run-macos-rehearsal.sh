@@ -72,3 +72,5 @@ evidence = json.loads((results / "checkout-evidence.json").read_text(encoding="u
 evidence.update(suite=sys.argv[2], result="passed")
 (results / "macos-result.json").write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
 PY
+
+# Exercise the macOS-required path in the isolated CI rehearsal.
