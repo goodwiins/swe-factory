@@ -483,6 +483,29 @@ claude plugin update swe-factory@swe-factory
 
 The new payload is installed when the next session starts.
 
+## Keeping a review for a PR without a Factory job
+
+Use the repository profile that owns the PR. The first two lines of the
+UTF-8 review must be `VERDICT: PASS` or `VERDICT: CHANGES`, followed by
+`HEAD: <full commit SHA>`. Supply the review on standard input.
+
+```sh
+~/.claude/factory/bin/factory --repo nous pr-review --outside 42 < review.md
+~/.claude/factory/bin/factory --repo nous --read-only evidence 42
+```
+
+The first command checks the open PR on GitHub and saves up to 800,000
+bytes locally under `~/.claude/factory/review/outside/`, grouped by
+repository, PR number and full head. Different reviews of the same head
+are kept separately. Repeating identical input reuses the saved copy.
+Exit zero means the archive succeeded for either verdict.
+
+The second command points to the local archive on standard error if it
+can confirm the current head and find an intact review. It still returns
+`EVIDENCE: NONE` and exits 1 without a Factory job. The archive cannot
+establish who wrote the review. It cannot authorize a merge, change the
+original PR or replace a Factory job's existing review and writer checks.
+
 ## Releasing
 
 1. Change files, then bump `version` in both `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`. [Travis CI](docs/ci.md)
