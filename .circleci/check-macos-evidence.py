@@ -12,6 +12,7 @@ from urllib.parse import quote
 REPO = "goodwiins/swe-factory"
 TRAVIS_APP = 67
 PR_CHECK = "Travis CI - Pull Request"
+MAC_CHECK = "macOS/trusted"
 
 
 def unique_fields(pairs):
@@ -55,11 +56,60 @@ def read_record(path, expected, allowed=None):
     return record
 
 
-def github(path):
+def github(path, method="GET", body=None):
+    payload = [] if body is None else ["--input", "-"]
     reply = subprocess.check_output(
-        ["gh", "api", "--hostname", "github.com", "--method", "GET", f"repos/{REPO}/{path}"],
+        ["gh", "api", "--hostname", "github.com", "--method", method, *payload, f"repos/{REPO}/{path}"],
+        input=None if body is None else json.dumps(body).encode(),
         cwd=Path(__file__).resolve().parent, timeout=30, stderr=subprocess.PIPE)
     return json.loads(reply, object_pairs_hook=unique_fields, parse_constant=reject_constant)
+
+
+def dedicated_app(value):
+    # Neither the Linux provider nor a PR's GitHub Actions workflow is the Mac verifier.
+    if not re.fullmatch("[1-9][0-9]*", value) or int(value) in (TRAVIS_APP, 15368):
+        raise argparse.ArgumentTypeError("Use the dedicated verifier's GitHub App ID.")
+    return int(value)
+
+
+def ruleset(app):
+    return {
+        "name": "SWE Factory trusted PR checks", "target": "branch", "enforcement": "disabled",
+        "bypass_actors": [], "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}},
+        "rules": [
+            {"type": "pull_request", "parameters": {
+                "required_approving_review_count": 0, "dismiss_stale_reviews_on_push": False,
+                "require_code_owner_review": False, "require_last_push_approval": False,
+                "required_review_thread_resolution": False,
+            }},
+            {"type": "required_status_checks", "parameters": {
+                "strict_required_status_checks_policy": True,
+                "required_status_checks": [
+                    {"context": PR_CHECK, "integration_id": TRAVIS_APP},
+                    {"context": MAC_CHECK, "integration_id": app},
+                ],
+            }},
+        ],
+    }
+
+
+def deliver(app, head, external_id, check_id=None, conclusion=None):
+    if check_id is None:
+        body = dict(name=MAC_CHECK, head_sha=head, external_id=external_id, status="in_progress")
+        reply = github("check-runs", "POST", body)
+    else:
+        body = dict(status="completed", conclusion=conclusion)
+        reply = github(f"check-runs/{check_id}", "PATCH", body)
+    try:
+        if (type(reply["id"]) is int and reply["id"] > 0 and check_id in (None, reply["id"])
+                and type(reply["app"]["id"]) is int and reply["app"]["id"] == app
+                and reply["head_sha"] == head and reply["name"] == MAC_CHECK
+                and reply["external_id"] == external_id and reply["status"] == body["status"]
+                and reply.get("conclusion") == conclusion):
+            return reply["id"]
+    except (KeyError, TypeError):
+        pass
+    raise ValueError("GitHub did not confirm the expected verifier check, app and revision.")
 
 
 def live_pr(number, head, base, build):
@@ -81,6 +131,8 @@ def live_pr(number, head, base, build):
         if type(runs["total_count"]) is not int or runs["total_count"] != 1 or len(runs["check_runs"]) != 1:
             raise ValueError("Expected exactly one current Travis PR check.")
         run = runs["check_runs"][0]
+        if run["status"] in ("queued", "in_progress", "pending", "waiting", "requested"):
+            raise ValueError(f"Travis PR check is {run['status']}. Wait for a successful build.")
         suite_id = run["check_suite"]["id"]
         if not (type(suite_id) is int and suite_id > 0 and type(run["id"]) is int and run["id"] > 0
                 and isinstance(run["completed_at"], str) and run["completed_at"]
@@ -103,8 +155,11 @@ def live_pr(number, head, base, build):
         raise ValueError("Missing or malformed GitHub PR or Travis data.") from exc
 
 
-def verify(checkout, macos, full, travis_build=None, allowed=None, pr_head=None, pr_base=None, github_pr=None):
+def verify(checkout, macos, full, travis_build=None, allowed=None, pr_head=None, pr_base=None,
+           github_pr=None, publish=None):
     policy = Path(__file__).with_name("checkout-evidence.py")
+    if publish is not None and github_pr is None:
+        raise ValueError("Publishing requires --github-pr and all signed checks.")
     if travis_build is not None and not re.fullmatch("[1-9][0-9]*", travis_build):
         raise ValueError("Expected a numeric Travis build ID.")
     if any(value is not None for value in (allowed, pr_head, pr_base, github_pr)):
@@ -134,20 +189,40 @@ def verify(checkout, macos, full, travis_build=None, allowed=None, pr_head=None,
         raise ValueError("Checkout does not match the supplied PR head and current main base.")
     # The Mac can run independently of the Linux workflow.
     del expected["workflow_id"]
-    # Both producers write checkout-evidence.json. Only the Linux job records these.
-    if github_pr is not None:
-        before = live_pr(github_pr, pr_head, pr_base, travis_build)
+    before = live_pr(github_pr, pr_head, pr_base, travis_build) if github_pr is not None else None
+    if publish is not None:
+        external_id = f"pr:{github_pr}:base:{pr_base}:travis:{travis_build}"
+        check_id = deliver(publish, pr_head, external_id)
+    try:
+        message = compare_records(checkout, macos, full, expected, travis_build, allowed, before)
+        if before is not None:
+            if before != live_pr(github_pr, pr_head, pr_base, travis_build):
+                raise ValueError("GitHub PR or Travis check changed during verification.")
+            message = "GitHub PR and Travis build rechecked. " + message
+    except (OSError, ValueError, subprocess.SubprocessError, RecursionError):
+        if publish is not None:
+            # Never copy local paths, logs or evidence into a public check.
+            deliver(publish, pr_head, external_id, check_id, "failure")
+        raise
+    if publish is not None:
+        deliver(publish, pr_head, external_id, check_id, "success")
+        message += f" Published {MAC_CHECK} check {check_id}."
+    return message
+
+
+def compare_records(checkout, macos, full, expected, travis_build, allowed, before):
     linux = read_record(checkout, expected)
     if travis_build is not None:
         if linux["workflow_id"] != f"travis:{travis_build}":
             raise ValueError(f"{checkout}: Travis build ID mismatch")
     elif linux["workflow_id"].startswith("travis:"):
         raise ValueError("Pass --travis-build with the ID from the successful Travis check.")
+    # Both producers write checkout-evidence.json. Only the Linux job records these.
     branch, job = linux.get("branch"), linux.get("job_number")
     if (not isinstance(branch, str) or not branch.strip() or linux["workflow_id"] == "local"
             or not isinstance(job, str) or not re.fullmatch(r"[1-9][0-9]*", job)):
         raise ValueError(f"{checkout}: expected the Linux branch, workflow and job number")
-    if github_pr is not None and branch != before[0]:
+    if before is not None and branch != before[0]:
         raise ValueError("Linux evidence does not match the PR source branch.")
     if macos is None:
         if full or expected["macos_required"]:
@@ -159,17 +234,13 @@ def verify(checkout, macos, full, travis_build=None, allowed=None, pr_head=None,
         if result.get("suite") not in suites:
             raise ValueError(f"{macos}: missing or insufficient macOS suite")
         prefix = "macOS signature verified. " if allowed is not None else ""
-        message = prefix + f"macOS {result['suite']} passed for {expected['head_sha']} on base {base}."
-    if github_pr is not None:
-        if before != live_pr(github_pr, pr_head, pr_base, travis_build):
-            raise ValueError("GitHub PR or Travis check changed during verification.")
-        message = "GitHub PR and Travis build rechecked. " + message
+        message = prefix + f"macOS {result['suite']} passed for {expected['head_sha']} on base {expected['base_sha']}."
     return message
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("checkout", type=Path, help="Linux checkout-evidence.json")
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("checkout", nargs="?", type=Path, help="Linux checkout-evidence.json")
     parser.add_argument("macos", nargs="?", type=Path, help="macos-result.json from the Mac")
     parser.add_argument("--travis-build", help="Build ID from the successful Travis CI check URL")
     parser.add_argument("--full", action="store_true", help="always require the full macOS suite")
@@ -177,10 +248,22 @@ def main():
     parser.add_argument("--pr-head", help="Full PR head SHA from GitHub")
     parser.add_argument("--pr-base", help="Full current main SHA from GitHub")
     parser.add_argument("--github-pr", help="Recheck an open PR and its Travis build via gh in signed mode")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--publish-check", type=dedicated_app, metavar="APP_ID",
+                      help="Report the signed live PR verdict through the dedicated GitHub App")
+    mode.add_argument("--print-ruleset", type=dedicated_app, metavar="APP_ID",
+                      help="Print a disabled main ruleset for review without accessing GitHub")
     args = parser.parse_args()
+    if args.print_ruleset is not None:
+        if any(v is not None and v is not False for k, v in vars(args).items() if k != "print_ruleset"):
+            parser.error("Use --print-ruleset on its own.")
+        print(json.dumps(ruleset(args.print_ruleset), indent=2))
+        return
+    if args.checkout is None:
+        parser.error("Expected the Linux checkout-evidence.json path.")
     try:
         print(verify(args.checkout, args.macos, args.full, args.travis_build,
-                     args.allowed_signers, args.pr_head, args.pr_base, args.github_pr))
+                     args.allowed_signers, args.pr_head, args.pr_base, args.github_pr, args.publish_check))
     except (OSError, ValueError, subprocess.SubprocessError, RecursionError) as error:
         parser.exit(1, f"{error}\n")
 
