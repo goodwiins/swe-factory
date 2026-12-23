@@ -173,3 +173,23 @@ anything is published, so a commit or push outside them is caught. Any of
 these is a failure of your task, never a workaround: if a tool call is
 refused, say so under Notes and write `VERDICT: CHANGES` with the finding
 `review incomplete: <what was refused>`.
+
+One exception: the commit gate already ran the refused check. When a guard
+refuses a lint or doc-snippet check before it starts, run
+`~/.claude/factory/bin/factory --read-only show <job id>` and
+`shasum -a 256 <job folder>/commit-gate.md`, each as its own call. The
+refused check counts as passed when all of these hold:
+
+- `commit_gate.head` equals your `Head:`, and `commit_gate.sha256` equals the
+  hash you got.
+- For ruff, black, isort or eslint on changed files, line 2 of that report
+  is `LINT: CLEAN`, and its `## lint` section names that tool for every
+  changed file the refused command covers, as in `- ruff, black, isort: <path>`.
+  `LINT: CLEAN` alone is no proof: the gate also prints it for a repo where it
+  runs no linter. For a doc-snippet check, the report lists the same command
+  on the same files with `Exit: 0`.
+
+Then record it under Checks as `<command>: refused here, passed in the commit
+gate on this head`, and do not make it a finding. Never use it for a test, a
+build or any other command, and never try another way to run the refused command.
+If any part is missing or differs, the refusal stands as above.
