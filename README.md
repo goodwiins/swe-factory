@@ -490,8 +490,8 @@ UTF-8 review must be `VERDICT: PASS` or `VERDICT: CHANGES`, followed by
 `HEAD: <full commit SHA>`. Supply the review on standard input.
 
 ```sh
-F --repo nous pr-review --outside 42 < review.md
-F --repo nous --read-only evidence 42
+~/.claude/factory/bin/factory --repo nous pr-review --outside 42 < review.md
+~/.claude/factory/bin/factory --repo nous --read-only evidence 42
 ```
 
 The first command checks the open PR on GitHub and saves up to 800,000
