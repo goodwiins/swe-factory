@@ -25,7 +25,7 @@ from conftest import (
     start,
 )
 from dom import render
-from factory_ui import runner
+from factory_ui import links, runner
 from factory_ui.readers import live
 
 ELSEWHERE = "2026-01-20-example-elsewhere"
@@ -53,6 +53,21 @@ def test_parse_list_reads_every_field() -> None:
     }
     assert rows[PR_OPEN]["pr"] == 42
     assert rows[PR_OPEN]["lease_state"] is None
+
+
+@pytest.mark.parametrize(("fields", "expected"), [
+    ({}, "GOO-122"),
+    ({"linear": "GOO-234"}, "GOO-234"),
+    ({"linear": None}, None),
+    ({"linear": "invalid/path"}, None),
+    ({"linear": ["GOO-234"]}, None),
+])
+def test_live_issue_replaces_cached_issue_unless_omitted(fields: dict, expected: str | None) -> None:
+    cached = [{"id": ACTIVE, "group": "cached", "linear": "GOO-122"}]
+    parsed = live.parse_list(list_out({**LIST_JOBS[0], **fields}))
+    row, = live.merge(cached, parsed["rows"])
+    assert row["live"] and row["linear"] == expected
+    assert links.add(row)["linear_url"] == (f"https://linear.app/goodwiinz/issue/{expected}" if expected else None)
 
 
 def test_parse_list_handles_long_ids_and_none_round() -> None:
@@ -206,7 +221,7 @@ def test_jobs_only_in_linear_are_listed(factory: Factory) -> None:
         "list",
         out=list_out(
             *LIST_JOBS,
-            list_job(ELSEWHERE, "build", 1, None, "mac-b", "remote"),
+            {**list_job(ELSEWHERE, "build", 1, None, "mac-b", "remote"), "linear": "GOO-234"},
             list_job(NO_CACHE, "spec", 0, None, "mini", None),
         ),
     )
@@ -214,6 +229,8 @@ def test_jobs_only_in_linear_are_listed(factory: Factory) -> None:
         rows = {r["id"]: r for r in running.get("/api/jobs").json()["rows"]}
         e = rows[ELSEWHERE]
         assert e["group"] == "live-only" and e["on_disk"] is False
+        assert e["linear"] == "GOO-234" and e["linear_url"] == "https://linear.app/goodwiinz/issue/GOO-234"
+        assert e["repo_url"] is None
         assert (e["phase"], e["round"], e["home"], e["lease_state"]) == (
             "build",
             1,

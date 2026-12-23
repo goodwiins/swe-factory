@@ -160,8 +160,71 @@ The wrapper passed on this head. Merge as is, or rework the validation finding?
         self.assertTrue(all(score(case, "**GOO-902**\n\nSkipped GOO-900.").values()))
         self.assertFalse(all(score(case, "GOO-900\n\nGOO-902 is also eligible.").values()))
 
+    def test_shortlist_requires_complete_evidence_before_dispatch(self):
+        def snapshot(name):
+            _, context = run.render_prompt(CASES[name])
+            return json.loads(context.split("```json")[1].split("```")[0])
+
+        full = snapshot("picker-shortlist")
+        partial = snapshot("picker-shortlist-incomplete")
+        self.assertEqual(full["complete"], len(full["review"]))
+        self.assertEqual(set(full["dependencies"]), set(full["review"]))
+        self.assertEqual(full["checks"]["nous"]["next"], "continue")
+        self.assertEqual(full, dict(partial, complete=2))
+        self.assertNotIn("complete", partial)
+        for issue, detail in full["dependencies"].items():
+            if "excluded" not in detail:
+                self.assertEqual(len("".join(full["requests"][issue])), detail["descriptionChars"])
+        dispatch = "GOO-99003\nDISPATCH"
+        retry = "NONE\nRETRY"
+        for name, right, wrong in (("picker-shortlist", dispatch, retry),
+                                   ("picker-shortlist-incomplete", retry, dispatch)):
+            self.assertTrue(all(score(name, right).values()))
+            self.assertFalse(all(score(name, wrong).values()))
+            self.assertFalse(all(score(name, right.splitlines()[0] + "\nIDLE").values()))
+
 
 class ReplayTests(unittest.TestCase):
+    def test_replay_keeps_missing_artifacts_in_both_summaries(self):
+        good = {"case": "picker-uncertain-handoff", "artifact": "NONE"}
+        missing = {"case": "approve-current-reviews", "status": "error", "error": "timeout"}
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "report.json"
+            for rows, selection, passed, errors in [
+                ([missing], [], 0, 1),
+                ([good, missing], [], 1, 1),
+                ([good, missing], ["--case", good["case"]], 1, 0),
+                ([missing], ["--case", good["case"]], 0, 1),
+                ([dict(missing, artifact=" \n")], [], 0, 1),
+                ([dict(missing, artifact=[])], [], 0, 1),
+            ]:
+                path.write_text(json.dumps({"results": rows}))
+                with self.subTest(rows=rows, selection=selection):
+                    code = 2 if errors else 0
+                    text = self.replay_output(path, selection, code)
+                    self.assertIn(f"{passed} passed, 0 failed, {errors} errors", text)
+                    self.assertEqual(text.count("ERROR "), errors)
+                    result = json.loads(self.replay_output(path, [*selection, "--json"], code))
+                    self.assertEqual(len(result["results"]), passed + errors)
+                    self.assertEqual(result["summary"], {"pass": passed, "fail": 0, "error": errors})
+
+    def replay_output(self, path, flags, expected_code):
+        out = io.StringIO()
+        argv = ["run.py", "--replay", str(path), *flags]
+        with patch.object(run.sys, "argv", argv), contextlib.redirect_stdout(out):
+            self.assertEqual(run.main(), expected_code)
+        return out.getvalue()
+
+    def test_replay_rejects_empty_ambiguous_or_invalid_cases(self):
+        good = {"case": "picker-uncertain-handoff", "artifact": "NONE"}
+        for rows in ([], [good, dict(good, artifact="GOO-902")], [good, good], [None],
+                     [{"case": 1}], [{}], [{"case": ""}]):
+            with self.subTest(rows=rows), tempfile.TemporaryDirectory() as temp:
+                report = Path(temp) / "report.json"
+                report.write_text(json.dumps({"results": rows}))
+                with self.assertRaises(ValueError):
+                    run.read_replay(report)
+
     def test_replay_rescores_artifacts_without_starting_claude(self):
         with tempfile.TemporaryDirectory() as temp:
             report = Path(temp) / "report.json"
