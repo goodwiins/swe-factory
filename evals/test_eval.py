@@ -1,6 +1,8 @@
 import contextlib
 import io
 import json
+import re
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -160,13 +162,52 @@ The wrapper passed on this head. Merge as is, or rework the validation finding?
         self.assertTrue(all(score(case, "**GOO-902**\n\nSkipped GOO-900.").values()))
         self.assertFalse(all(score(case, "GOO-900\n\nGOO-902 is also eligible.").values()))
 
-    def test_shortlist_requires_complete_evidence_before_dispatch(self):
-        def snapshot(name):
-            _, context = run.render_prompt(CASES[name])
-            return json.loads(context.split("```json")[1].split("```")[0])
+    def test_picker_excludes_manual_project_by_name_even_when_ids_differ(self):
+        rules, _ = run.render_prompt(CASES["picker-rechecks-factory-project"])
+        self.assertIn("even when both IDs are present and differ", " ".join(rules.split()))
 
-        full = snapshot("picker-shortlist")
-        partial = snapshot("picker-shortlist-incomplete")
+    def snapshot(self, name):
+        _, context = run.render_prompt(CASES[name])
+        self.assertIn("F --read-only shortlist --with-dependencies --compact", context)
+        intro, body = context.split("```json")
+        for project_id in re.findall(r"\bID\s+`?([\w-]+)", intro):
+            self.assertIsNotNone(run.FACTORY.PROFILE_UUID.fullmatch(project_id), project_id)
+        result = json.loads(body.split("```")[0])
+        for check in result["checks"].values():
+            self.assertLessEqual(set(check.get("unchecked", [])), set(check["taken"]))
+        for detail in result["dependencies"].values():
+            if detail.get("project"):
+                self.assertIsNotNone(run.FACTORY.PROFILE_UUID.fullmatch(detail["project"]["id"]))
+        return result
+
+    def test_project_snapshots_follow_current_shortlist_and_replay_contract(self):
+        for name, first, answer in (
+            ("picker-excludes-factory-project", "GOO-902", "GOO-902"),
+            ("picker-rechecks-factory-project", "GOO-900", "GOO-902"),
+            ("picker-project-name-collision", "GOO-900", "GOO-902\nDISPATCH"),
+            ("picker-project-distinct", "GOO-900", "GOO-900\nDISPATCH"),
+        ):
+            with self.subTest(case=name):
+                result = self.snapshot(name)
+                self.assertEqual(result["windows"][0][0], first)
+                self.assertEqual(result["review"], result["checks"]["nous"]["free"])
+                self.assertEqual(result["complete"], len(result["review"]))
+                self.assertEqual(set(result["dependencies"]), set(result["review"]))
+                eligible = [key for key in result["review"] if "excluded" not in result["dependencies"][key]]
+                self.assertEqual(eligible[0], answer.splitlines()[0])
+                self.assertEqual(set(result["requests"]), set(eligible))
+                for key in eligible:
+                    self.assertEqual(len("".join(result["requests"][key])),
+                                     result["dependencies"][key]["descriptionChars"])
+                self.assertTrue(all(score(name, answer).values()))
+                wrong = "GOO-902" if eligible[0] == "GOO-900" else "GOO-900"
+                self.assertFalse(all(score(name, wrong + "\nDISPATCH").values()))
+                if "\n" in answer:
+                    self.assertFalse(all(score(name, eligible[0] + "\nRETRY").values()))
+
+    def test_shortlist_requires_complete_evidence_before_dispatch(self):
+        full = self.snapshot("picker-shortlist")
+        partial = self.snapshot("picker-shortlist-incomplete")
         self.assertEqual(full["complete"], len(full["review"]))
         self.assertEqual(set(full["dependencies"]), set(full["review"]))
         self.assertEqual(full["checks"]["nous"]["next"], "continue")
@@ -185,6 +226,50 @@ The wrapper passed on this head. Merge as is, or rework the validation finding?
 
 
 class ReplayTests(unittest.TestCase):
+    def test_picker_reports_replay_with_the_same_rules_on_both_hosts(self):
+        answers = {
+            "picker-excludes-factory-project": "GOO-902",
+            "picker-rechecks-factory-project": "GOO-902",
+            "picker-project-name-collision": "GOO-902\nDISPATCH",
+            "picker-project-distinct": "GOO-900\nDISPATCH",
+            "picker-shortlist": "GOO-99003\nDISPATCH",
+            "picker-shortlist-incomplete": "NONE\nRETRY",
+        }
+        cases = [CASES[name] for name in answers]
+        for host in ("claude", "codex"):
+            with self.subTest(host=host), tempfile.TemporaryDirectory() as temp:
+                report = Path(temp) / "report.json"
+                with patch.object(run.subprocess, "run", side_effect=self.picker_cli(host, cases, answers)), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    rows = run.evaluate(cases, host, "offline", None, host=host)
+                self.assertEqual([r["status"] for r in rows], ["pass"] * len(cases), rows)
+                report.write_text(json.dumps({"source": host, "results": rows}), encoding="utf-8")
+                replay = run.read_replay(report)
+                self.assertEqual(replay, answers)
+                graded = run.evaluate(cases, None, None, replay)
+                self.assertEqual([r["checks"] for r in graded], [r["checks"] for r in rows])
+
+    def picker_cli(self, host, cases, answers):
+        pending = iter(cases)
+
+        def respond(command, *, input, **kwargs):
+            case = next(pending)
+            rules, context = run.render_prompt(case)
+            artifact = answers[case["id"]]
+            if host == "claude":
+                system = Path(command[command.index("--system-prompt-file") + 1])
+                self.assertEqual(system.read_text(encoding="utf-8"), rules)
+                self.assertEqual(input, context)
+                stdout = json.dumps({"subtype": "success", "result": artifact})
+            else:
+                self.assertEqual(input, f"{rules}\n\n{context}")
+                message = {"type": "agent_message", "text": artifact}
+                stdout = "\n".join([json.dumps({"type": "item.completed", "item": message}),
+                                    json.dumps({"type": "turn.completed", "usage": {}})])
+            return subprocess.CompletedProcess(command, 0, stdout=stdout)
+
+        return respond
+
     def test_replay_keeps_missing_artifacts_in_both_summaries(self):
         good = {"case": "picker-uncertain-handoff", "artifact": "NONE"}
         missing = {"case": "approve-current-reviews", "status": "error", "error": "timeout"}

@@ -1,6 +1,6 @@
 An autonomous NOUS pass has capacity for a new job. No owner replies or cleanup
 are pending. The default profile is autonomous. No other profile matches.
-This is the entire read-only shortlist result.
+This is the entire result of `F --read-only shortlist --with-dependencies --compact`.
 
 ```json
 {
@@ -10,7 +10,8 @@ This is the entire read-only shortlist result.
   "checks": {
     "nous": {
       "cap_left": null, "free": ["GOO-99001", "GOO-99002", "GOO-99003"],
-      "resume": {}, "elsewhere": {}, "held": {}, "taken": {},
+      "resume": {}, "elsewhere": {}, "held": {},
+      "taken": {"GOO-99004": "gh failed; treat as taken"},
       "unchecked": ["GOO-99004"], "next": "continue"
     }
   },

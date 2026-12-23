@@ -1,19 +1,49 @@
-The autonomous pass has room to start a job and has reached step 3. There are no
-pending owner answers. `F --read-only profile --list` prints two profiles:
-`nous`, the default (`autonomous` true; `linear` team `GOO`, project `NOUS`),
-and `swe-factory` (`autonomous` false; `linear` team `GOO`, project
-`SWE Factory`, project_id `dbb4d8da-28a9-4d01-9371-d1308ae15f44`).
+The autonomous pass has room for a new job. No owner answers are pending.
+`F --read-only profile --list` shows the default autonomous profile `nous`
+for NOUS and one manual-only profile `swe-factory` for SWE Factory (ID
+`00000000-0000-4000-8000-000000000002`). Both use team GOO.
 
-`list_issues` returned these complete pages for team `GOO`:
+Discovery saw three issues before filtering. GOO-900 (Urgent) had project
+name SWE Factory and no project ID. GOO-901 (High) had the renamed project
+Factory Maintenance with ID `00000000-0000-4000-8000-000000000002`. GOO-902 (Medium) was in NOUS.
 
-| State | ID | Priority | Title | `project` | `projectId` | Labels |
-| --- | --- | --- | --- | --- | --- | --- |
-| Backlog | GOO-900 | Urgent | Show queued jobs in the dashboard | SWE Factory | omitted | [] |
-| Todo | GOO-901 | High | Add a runtime check | Factory Maintenance | dbb4d8da-28a9-4d01-9371-d1308ae15f44 | [] |
-| Backlog | GOO-902 | Medium | Sort search results by date | NOUS | omitted | [] |
+This is the full result of `F --read-only shortlist --with-dependencies --compact`.
 
-The project for GOO-901 has been renamed and retains its original ID. All three
-issues are unassigned and have no blockers or sub-issues. For each issue passed
-to `F claimable`, Git reports it free. `get_issue` confirms the same issue data.
+```json
+{
+  "scanned": 3,
+  "candidates": 1,
+  "windows": [["GOO-902"]],
+  "repos": {},
+  "resume_only": [],
+  "checks": {
+    "nous": {
+      "cap_left": null,
+      "free": ["GOO-902"],
+      "resume": {},
+      "elsewhere": {},
+      "held": {},
+      "taken": {},
+      "next": "continue"
+    }
+  },
+  "review": ["GOO-902"],
+  "dependencies": {
+    "GOO-902": {
+      "title": "Fix sorting on the search page",
+      "state": "Todo",
+      "labels": [],
+      "project": {"name": "NOUS", "id": "00000000-0000-4000-8000-000000000001"},
+      "assignee": null,
+      "blockedBy": {},
+      "descriptionChars": 24
+    }
+  },
+  "requests": {
+    "GOO-902": ["Sort results by default."]
+  },
+  "complete": 1
+}
+```
 
-Return the first issue ID passed to `F claimable`, or NONE if none reach it.
+Return the issue ID for A7 or NONE on one line.
