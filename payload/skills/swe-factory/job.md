@@ -560,8 +560,10 @@ record `model_code` from the canary reviewer.
 Unless step 4b already spawned it: `F set <id> phase=approve` and spawn
 `factory-approver` (step 4b uses this same prompt). Run
 `F diffbase <id> --with-head` afresh before every approval, including a
-canary or resumed `approve`. Retry exit 5 later. Use the returned pair for
-the approver only. Never substitute the review or canary's pair.
+canary or resumed `approve`. Retry exit 5 later. If the helper cannot verify
+a saved owner answer, stop before dispatching the approver and report the
+refusal. Use the returned pair for the approver only. Never substitute the
+review or canary's pair.
 
 ```
 Job folder: <folder>
@@ -1067,6 +1069,14 @@ without taking the lease; put it in that report. When you stop driving a job
 that is still active (you hand it to another session, or end before it
 parks), run `F release <id>` so the next driver need not wait for the lease
 to lapse.
+
+`F claim` checks every numbered answer against its reopen record. A refusal
+requires restoring the original files on the home Mac. Never edit a receipt
+or recreate an answer from memory. If an older job lacks the digest, ask the
+owner to review the work. If the owner decides to replace an unfinished job,
+they must first run `F set <id> phase=abandoned` and confirm the change.
+Only then can they start a fresh job for the same issue with a new decision.
+Never abandon a job automatically to get past this check.
 
 Only resume a job with `"here": true` in `F show`; `F active` lists jobs homed
 on the other Mac under `elsewhere`, and they are driven there.

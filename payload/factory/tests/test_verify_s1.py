@@ -4,7 +4,7 @@ and policy text (VERIFIER-SPEC.md sections 3, 6.1, 6.4, 6.7, 6.9).
 
 The numbers in the docstrings are the tests of section 9.1.
 
-Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q
+Run from the checkout: ./run-tests.sh test_verify_s1.py
 """
 import datetime as dt
 import hashlib
@@ -308,7 +308,14 @@ def test_reopen_clears_the_verify_waiver(vjobs, tmp_path):
     assert "verify_ok" not in d and "verify_shots" not in d
     assert d["verify_pin"] == PIN and d["verify_reproducible"] == "no:" + "5" * 64
     make_job(vjobs, "a", phase="pr-open", pr=6, verify_ok=f"waived:{h}", verify_shots=2)
-    assert call(F.cmd_reopen, "a", ["--to", "approve", "--note", str(note)]) == 0
+    # An ordinary CI failure note cannot stand in for the owner's decision.
+    approve = ["--to", "approve", "--note", str(note)]
+    before = F.load("a")
+    assert call(F.cmd_reopen, "a", approve) == 1
+    assert F.load("a") == before
+    note.write_text("Proceed with the reviewed change.")
+    recorded_note("a", note)
+    assert call(F.cmd_reopen, "a", approve) == 0
     d = F.load("a")  # the code stays: an answer to a [needs decision] PR
     assert d["verify_ok"] == f"waived:{h}" and d["verify_shots"] == 2
 

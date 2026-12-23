@@ -334,29 +334,27 @@ def repo_folder_missing(name: str) -> str | None:
     return f"repo folder not on this Mac: {path}"
 
 
-def folder_skip(d: dict) -> str | None:
-    """GOO-899: why the loop skips job `d` on this Mac (its profile's repo
-    folder is not here), or None. The one test for "occupies this Mac":
-    a skipped job does not, so `F active`, `F slot`, `F wake` and `F init`
-    all pass it by and none waits on it. A job another live session holds
-    (lease_state "other") is never skipped: that session drives it, so it
-    occupies this Mac as any job does."""
+def resume_skip(d: dict) -> str | None:
+    """Use the same eligibility check for selection, admission and wake.
+    A missing repo or unverifiable local answer keeps this job out of the
+    queue. Another session's live lease still occupies the Mac. An explicit
+    claim or wake checks the answer again before taking the lease."""
     if lease_state(d) == "other":
         return None
-    return repo_folder_missing(job_repo(d))
+    return repo_folder_missing(job_repo(d)) or saved_answer_problem(d)
 
 
 def loop_skip(d: dict) -> str | None:
     """GOO-904: why the autonomous loop never hands out job `d` on this
     Mac in parallel mode on, or None: its profile is manual-only (GOO-879,
-    whoever holds it) or its repo folder is not here (folder_skip). The
+    whoever holds it) or it cannot resume here (resume_skip). The
     one test `_active_on` and admit's `drive <job> first` share: a queued
     job the loop never hands out holds back no new job, or new work would
     wait on it for good. A job a session drives runs (is_running), so it
-    fills its slot whatever this says. Mode off keeps folder_skip alone:
+    fills its slot whatever this says. Mode off keeps resume_skip alone:
     there a manual-only job still occupies this Mac."""
     name = job_repo(d)
-    return manual_only(name) if not autonomous_ok(name) else folder_skip(d)
+    return manual_only(name) if not autonomous_ok(name) else resume_skip(d)
 
 
 def manual_project_issues(issues: list[str], *, titles: dict | None = None) -> dict[str, str]:

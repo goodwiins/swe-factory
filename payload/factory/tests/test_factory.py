@@ -1,6 +1,6 @@
 """Tests for the factory helper (bin/factory) and the gh-guard hook.
 
-Run: cd ~/.claude/factory/tests && uv run -q --no-project --with pytest python -m pytest -q
+Run from the checkout: ./run-tests.sh test_factory.py
 """
 import hashlib
 import importlib.machinery
@@ -669,9 +669,10 @@ def test_handoff_needs_the_lease_and_an_active_job(jobs, monkeypatch, capsys):
     assert F.STORE.docs["j"]["lease"] is None
 
 
-def test_a_handoff_from_the_other_mac_is_not_taken_here(jobs, monkeypatch, capsys):
+@pytest.mark.parametrize("handoff_host", ["mbp", "mini"])
+def test_a_handoff_from_the_other_mac_is_not_taken_here(jobs, monkeypatch, capsys, handoff_host):
     t = time.time()
-    make_job(jobs, "j", home="mbp", lease={"session": "handoff", "host": "mbp", "since": t,
+    make_job(jobs, "j", home="mbp", lease={"session": "handoff", "host": handoff_host, "since": t,
                                            "beat": t, "expires": t + 900, "handoff": True})
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "J")
     assert call(F.cmd_claim, "j") == 3
@@ -785,6 +786,7 @@ def test_reopen_ci_rework(jobs, tmp_path):
     d = F.load("j")
     assert (d["phase"], d["round"]) == ("build", 2)
     assert (jobs / "j" / "rework-2.md").read_text() == "CI failed: unit tests"
+    assert "answer_sha" not in d["reopens"][-1] and not (jobs / "j" / "answers-1.md").exists()
     assert not (jobs / "j" / "decision.md").exists() and (jobs / "j" / "decision-1.md").exists()
 
 
@@ -2409,6 +2411,58 @@ def recording_run(seen):
             seen.append(a)
         return subprocess.CompletedProcess(a, 0, "", "")
     return run
+
+
+def test_saved_answer_checked_at_approval_push_and_evidence(jobs, tmp_path, monkeypatch):
+    """A terminal decision stays bound across preflight and a read on another Mac."""
+    h = "a" * 40
+    make_job(jobs, "j", phase="escalated", kind="SENSITIVE", round=1,
+             lenses_round={"1": ["code", "security"]})
+    folder = jobs / "j"
+    note = tmp_path / "owner.md"
+    note.write_text("Keep the current checks.")
+    saved = folder / "answers-1.md"
+    as_owner(monkeypatch)
+    assert call(F.cmd_reopen, "j", ["--to", "approve", "--note", str(note)]) == 0
+    assert call(F.cmd_claim, "j") == 0
+    (folder / "decision.md").write_text(f"APPROVE\nHEAD: {h}\n")
+    (folder / "round-1").mkdir()
+    for lens in ("code", "security"):
+        (folder / "round-1" / f"review-{lens}.md").write_text(f"VERDICT: PASS\nHEAD: {h}\nBASE: b\n")
+    pushed = []
+    with monkeypatch.context() as m:
+        m.setattr(F, "head", lambda d: h)
+        m.setattr(F, "changed_files", lambda d: ["backend/x.py"])
+        m.setattr(F, "remote_head", lambda d: None)
+        m.setattr(F, "cmd_preflight", lambda *a, **kw: saved.write_text("Changed during preflight"))
+        m.setattr(F.subprocess, "run", recording_run(pushed))
+        assert call(F.cmd_push, "j") == 1 and not pushed
+        assert saved.read_text() == "Changed during preflight"
+        before = F.load("j")
+        assert call(F.cmd_diffbase, "j", "--with-head") == 1
+        assert call(F.cmd_push, "j") == 1 and not pushed
+        assert F.load("j") == before
+        saved.write_bytes(note.read_bytes())
+        m.setattr(F, "cmd_preflight", lambda *a, **kw: None)
+        assert call(F.cmd_push, "j") == 0 and len(pushed) == 1
+
+    F.STORE.docs["j"].update(phase="pr-open", pr=7, pr_review=h)
+    monkeypatch.setattr(F, "gh", lambda *a, **k: subprocess.CompletedProcess(
+        a, 0, json.dumps({"headRefOid": h, "headRefName": "factory/j"}), ""))
+    assert call(F.cmd_evidence, "7") == 0
+    with monkeypatch.context() as m:
+        as_host(m, tmp_path, "other")
+        assert call(F.cmd_evidence, "7") == 0
+        m.setitem(F.STORE.docs["j"]["reopens"][0], "answer_sha", "f" * 64)
+        assert call(F.cmd_evidence, "7") == 1
+        # Before numbered terminal decisions, the record contained only a
+        # rework path. A remote check cannot rely on an empty approval set.
+        legacy = {"from": "escalated", "to": "build", "note": "rework-1.md", "answered": False}
+        m.setitem(F.STORE.docs["j"], "reopens", [legacy])
+        m.setitem(F.STORE.docs["j"]["decision"], "answers_sha", F.saved_answer_set(F.STORE.docs["j"]))
+        assert call(F.cmd_evidence, "7") == 1
+    saved.unlink()
+    assert call(F.cmd_evidence, "7") == 1
 
 
 def test_push_needs_approval_on_head_and_untouched_branch(jobs, monkeypatch):
@@ -4662,6 +4716,8 @@ def test_escalation_before_review_keeps_its_round(jobs, tmp_path):
     text = (jobs / "j" / "rework-2.md").read_text()
     assert "CI failed: unit tests" in text and "go on" in text
     assert not (jobs / "j" / "rework-3.md").exists()
+    assert (jobs / "j" / "answers-1.md").read_bytes() == note.read_bytes()
+    assert d["reopens"][0]["answer_sha"] == F.file_sha(note)
 
 
 def usage(folder: Path, sid: str, pct: float, resets_at=None, seen_at=None):
@@ -5098,6 +5154,16 @@ def test_reworks_keep_the_ask_and_consumed_answers_clear_it(jobs, monkeypatch, t
     assert not F.load("j").get("asked_at")
 
 
+@pytest.mark.parametrize("collected", [True, False])
+def test_missing_historical_rework_answer_cannot_resume(jobs, collected):
+    make_job(jobs, "j", phase="build", reopens=[{
+        "from": "escalated", "to": "build", "note": "rework-1.md", "answered": collected}])
+    before = F.load("j")
+    assert call(F.cmd_claim, "j") == 1
+    assert call(F.cmd_set, "j", ["phase=approve"]) == 1
+    assert F.load("j") == before
+
+
 def test_owner_answers_sent_as_rework_reach_the_approver(jobs, tmp_path):
     """H5: an escalation answered with --to build put the owner's answers only
     in rework-N.md; the approver reads answers-*.md."""
@@ -5116,6 +5182,11 @@ def test_owner_answers_sent_as_rework_reach_the_approver(jobs, tmp_path):
     ci.write_text("CI failed")
     assert call(F.cmd_reopen, "j", ["--to", "build", "--note", str(ci)]) == 0
     assert not (jobs / "j" / "answers-2.md").exists()  # a CI note is no answer
+    # Even a much later approval still reads the first answer.
+    (jobs / "j" / "answers-1.md").write_text("Edited after rework")
+    before = F.load("j")
+    assert call(F.cmd_set, "j", ["phase=approve"]) == 1
+    assert F.load("j") == before
 
 
 def test_owner_waiver_stands_over_a_changes_review(jobs, monkeypatch, capsys):
@@ -6965,6 +7036,10 @@ def test_the_owners_own_rework_carries_their_decision(jobs, monkeypatch, tmp_pat
     d = F.load("j")
     assert d["phase"] == "build" and "open_question" not in d and F.provisional_problem(d) is None
     assert asked   # the owner was authenticated for it
+    saved = jobs / "j" / "answers-1.md"
+    assert saved.read_bytes() == note.read_bytes() and F.saved_answer_problem(d) is None
+    saved.unlink()
+    assert call(F.cmd_claim, "j") == 1 and F.load("j") == d
 
 
 def test_an_answered_question_stays_answered_after_a_later_escalation(jobs, monkeypatch, tmp_path):
