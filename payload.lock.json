@@ -118,7 +118,7 @@
     {
       "src": "payload/factory/bin/factory-bisect",
       "dst": ".claude/factory/bin/factory-bisect",
-      "sha256": "b468d43e6e754d13e2907ec0beaaf8cc9141194682c57f851c88ae0e7f171eb7",
+      "sha256": "b6ce394735e7777e665c75d5132bdfdc87ac8a127151884dec0629f7900daef6",
       "mode": 493
     },
     {

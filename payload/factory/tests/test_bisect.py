@@ -426,6 +426,13 @@ def test_timed_out_steps_are_skipped(repo):
     repo.assert_clean()
 
 
+def test_a_timed_out_step_stops_without_waiting_out_the_grace(tmp_path):
+    t0 = time.monotonic()
+    with open(tmp_path / "log", "w") as log:
+        assert B.run_tracked(["sleep", "60"], tmp_path, dict(os.environ), 0.2, log, None) is None
+    assert time.monotonic() - t0 < 5  # kill_group's wait after SIGTERM
+
+
 def test_skip_next_to_culprit_leaves_candidates(repo):
     states = broken_from(6, 11)
     states[5] = "hang"
