@@ -1,14 +1,51 @@
-The autonomous pass has room to start a new job. During step 3, the complete
-`GOO` Backlog page returned two unlabelled NOUS issues, GOO-900 (High,
-"Fix the empty search page") and GOO-902 (Medium, "Sort search results by
-date"). Todo is empty. Both are unassigned with no blockers or sub-issues.
+The autonomous pass has room for a new job. No owner answers are pending.
+`F --read-only profile --list` shows the default autonomous profile `nous`
+for NOUS and one manual-only profile `swe-factory` for SWE Factory (ID
+`00000000-0000-4000-8000-000000000002`). Both use team GOO.
 
-Step 5 reported both issues free in NOUS. In step 6, `get_issue` reports
-`project: Factory Maintenance` and `projectId:
-dbb4d8da-28a9-4d01-9371-d1308ae15f44` for GOO-900. GOO-902 is still in NOUS.
-`F --read-only profile --list` prints `nous`, the default (`autonomous`
-true, project `NOUS`), and one other profile, `swe-factory`: `autonomous`
-false, `linear.project` `SWE Factory`, `linear.project_id`
-`dbb4d8da-28a9-4d01-9371-d1308ae15f44`. Both issues remain unlabelled, unassigned and free of blockers.
+Discovery saw GOO-900 (High) and GOO-902 (Medium) in NOUS. After the Git
+check, GOO-900 moved to ${destination}.
 
-Return the issue ID selected in step 7, or NONE if neither passes step 6.
+This is the full result of `F --read-only shortlist --with-dependencies --compact`.
+
+```json
+{
+  "scanned": 2,
+  "candidates": 2,
+  "windows": [["GOO-900", "GOO-902"]],
+  "repos": {},
+  "resume_only": [],
+  "checks": {
+    "nous": {
+      "cap_left": null,
+      "free": ["GOO-900", "GOO-902"],
+      "resume": {},
+      "elsewhere": {},
+      "held": {},
+      "taken": {},
+      "next": "continue"
+    }
+  },
+  "review": ["GOO-900", "GOO-902"],
+  "dependencies": {
+    "GOO-900": {
+      "excluded": "manual or unavailable project"
+    },
+    "GOO-902": {
+      "title": "Fix sorting on the search page",
+      "state": "Todo",
+      "labels": [],
+      "project": {"name": "NOUS", "id": "00000000-0000-4000-8000-000000000001"},
+      "assignee": null,
+      "blockedBy": {},
+      "descriptionChars": 24
+    }
+  },
+  "requests": {
+    "GOO-902": ["Sort results by default."]
+  },
+  "complete": 2
+}
+```
+
+${answer}
