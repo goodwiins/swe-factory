@@ -12,7 +12,8 @@ public repositories, so its jobs run side by side.
   shards cover what the Travis job runs one after another.
 - Four `payload-macos` shards run the whole payload suite on a Mac,
   including the seven verifier files. They are skipped when
-  `checkout-evidence.py` reports `macos_required: false`.
+  `checkout-evidence.py` reports `macos_required: false`. A push to `main` is
+  compared with the tip before the push, so every commit in it counts.
 - `ci` passes only if every job it needs passed. Require this one check in
   branch protection.
 

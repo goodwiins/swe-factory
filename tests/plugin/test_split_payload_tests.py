@@ -297,6 +297,18 @@ def test_bad_seconds_fail(tests_dir, tmp_path, seconds):
     assert result.stdout == ""
 
 
+@pytest.mark.parametrize(("text", "seconds"), [
+    ("1/5", {}),  # five shards for four files
+    ("1/2", dict.fromkeys(("test_a.py", "test_b.py", "c_test.py", "test_verify_s2.py"), 0)),
+])
+def test_an_empty_shard_fails(tests_dir, tmp_path, text, seconds):
+    """run-tests.sh with no file arguments would run the whole suite."""
+    result = shard(tests_dir, tmp_path, text, seconds)
+    assert result.returncode == 1
+    assert "leave a shard empty" in result.stderr
+    assert result.stdout == ""
+
+
 def test_the_github_jobs_cover_every_payload_file(tmp_path):
     """The workflow's Linux shards leave out the files Travis leaves out, its
     macOS shards leave out none, and each matrix lists every shard."""

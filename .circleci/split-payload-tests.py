@@ -96,6 +96,8 @@ def shares_by_seconds(names, total, seconds):
         split[shard].append(name)
         load[shard] += cost[name]
     print("Expected seconds per shard: " + ", ".join(f"{value:.0f}" for value in load), file=sys.stderr)
+    if not all(split):  # run-tests.sh with no file would run the whole suite
+        raise ValueError(f"{total} shards for {len(names)} test files leave a shard empty.")
     return split
 
 

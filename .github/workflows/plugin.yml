@@ -41,9 +41,11 @@ jobs:
         id: evidence
         env:
           BRANCH: ${{ github.head_ref || github.ref_name }}
+          BEFORE: ${{ github.event.before }}
         run: |
           if [[ "$GITHUB_REF" == refs/heads/main ]]; then
-            base=$(git rev-parse HEAD^)
+            # One push can bring several commits. A manual run has no BEFORE.
+            base=$(git rev-parse --verify "${BEFORE:-HEAD^}^{commit}")
           else
             base=$(git rev-parse origin/main)
           fi

@@ -1,8 +1,10 @@
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -453,3 +455,24 @@ def test_live_pr_check_rejects_changed_or_ambiguous_results(live_check, change):
         run["id"] += 1
     result = check(after)
     assert result.returncode == 1 and "Traceback" not in result.stderr and not result.stdout
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_a_push_to_main_is_compared_with_the_tip_before_it(checkout, tmp_path, manual):
+    """A push of a payload change followed by a documentation change needs
+    the macOS jobs. A manual run has no earlier tip and uses the first parent."""
+    repo, git, commit = checkout
+    before = git("rev-parse", "HEAD")
+    parent = commit("payload/factory/bin/factory")
+    commit("README.md")
+    workflow = (CHECK.parents[1] / ".github" / "workflows" / "plugin.yml").read_text(encoding="utf-8")
+    choose = re.search(r'\n( +if \[\[ "\$GITHUB_REF" .*?\n +fi\n)', workflow, re.S).group(1)
+    env = {**os.environ, "GITHUB_REF": "refs/heads/main", "BEFORE": "" if manual else before}
+    base = subprocess.run(["bash", "-e", "-c", textwrap.dedent(choose) + 'echo "$base"'], cwd=repo, env=env,
+                          capture_output=True, text=True, check=True).stdout.strip()
+    assert base == (parent if manual else before)
+
+    output = tmp_path / "evidence.json"
+    result = evidence(repo, base, output)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(output.read_text())["macos_required"] is not manual
