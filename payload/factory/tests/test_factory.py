@@ -8025,6 +8025,46 @@ def test_review_ci_tracks_only_current_success_and_backs_off(jobs, monkeypatch, 
     assert not capsys.readouterr().out
 
 
+@pytest.mark.parametrize("exit_code,status,expected", [(28, "200", 1), (0, "503", 1), (0, "200", 0)])
+def test_confirmed_and_unconfirmed_upload_leave_evidence_pending(
+        jobs, monkeypatch, capsys, exit_code, status, expected):
+    """Neither a failed PUT nor a successful PUT without the comment counts as UI evidence."""
+    head = "c" * 40
+    evidence_job(jobs, monkeypatch, head, ("code", "security", "ui", "ux"), ["frontend/src/app.tsx"])
+    doc = F.STORE.docs["j"]
+    doc.update(pr_review=head, pushed_head=head)
+    del doc["screenshots"]
+    before = F.STORE.get("j")
+    shots = jobs / "j" / "screenshots"
+    shots.mkdir()
+    png(shots / "main-before.png", 40, 30, (200, 0, 0))
+    png(shots / "main-after.png", 40, 30, (0, 200, 0))
+    assert call(F.dispatch, ["sheets", "j"]) == 0
+    sheet, = json.loads(capsys.readouterr().out)["sheets"]
+    calls = []
+
+    def transport(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, exit_code, status, "failed " + UPLOAD_URL)
+
+    spec = json.dumps({"uploadRequest": {"url": UPLOAD_URL, "headers": {"content-type": "image/png"}}})
+    with monkeypatch.context() as upload:
+        upload.setattr(F.subprocess, "run", transport)
+        assert call(F.dispatch, ["put-upload", sheet, spec]) == expected
+    output = capsys.readouterr()
+    assert len(calls) == 1 and calls[0][-1] == UPLOAD_URL and f"@{sheet}" in calls[0]
+    assert "X-Goog-Signature" not in output.err + output.out
+    if expected:
+        assert not output.out and "Upload unconfirmed" in output.err
+    else:
+        assert "UPLOADED sheet-01.png HTTP 200" in output.out
+    assert F.STORE.get("j") == before and not F.STORE.comments("GOO-1")
+    assert call(F.dispatch_next, ["evidence", "7"]) == 1
+    evidence = capsys.readouterr().out
+    assert "UI change without before/after screenshots" in evidence
+    assert evidence.splitlines()[-1] == 'NEXT: {"next": "hold"}'
+
+
 def test_regional_upload_long_inline_json_and_stale_retry(jobs, monkeypatch, capsys):
     make_job(jobs, "j")
     sheet = jobs / "j" / "screenshots" / "sheets" / "sheet-01.png"
