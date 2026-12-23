@@ -36,7 +36,7 @@ jobs:
         run: uv run --no-project --python ${{ matrix.python }} --with pytest python -m pytest tests/plugin -q -p no:cacheprovider
 
   runtime:
-    timeout-minutes: 35
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:

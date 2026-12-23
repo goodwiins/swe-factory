@@ -128,7 +128,7 @@ class Resolve:
     def argv(self):
         if (not isinstance(self.waivers, tuple) or not self.waivers
                 or len(set(self.waivers)) != len(self.waivers)
-                or not set(self.waivers) <= {"pr_review", "screenshots", "verify_ok"}):
+                or not set(self.waivers) <= {"pr_review", "screenshots", "verify_ok", "security"}):
             raise ValueError("unsupported resolve waiver")
         args = ["--repo", self.target.repo] if self.explicit_repo else []
         args.extend(["resolve", self.target.job, "--waive", ",".join(self.waivers), "--to", "approve"])
@@ -137,6 +137,37 @@ class Resolve:
                 raise ValueError("expected a trusted absolute note path")
             args.extend(["--note", str(self.note)])
         return args
+
+    def review_lines(self, engine, doc):
+        """Bind the signed verdict and the complete local finding to the preview."""
+        if "security" not in self.waivers:
+            return []
+        rnd = str(doc.get("round"))
+        try:
+            recorded = doc["verdicts"][rnd]["security"]
+            lenses = doc["lenses_round"][rnd]
+        except (KeyError, TypeError) as exc:
+            raise ValueError("missing security review record") from exc
+        if (not rnd.isascii() or not rnd.isdigit() or not isinstance(lenses, list)
+                or lenses.count("security") != 1 or not isinstance(recorded, dict)
+                or not isinstance(doc.get("waived") or {}, dict)
+                or recorded.get("verdict") != "CHANGES" or recorded.get("head") != doc["pushed_head"]):
+            raise ValueError("missing current security CHANGES verdict")
+        job_fd = engine._artifact_job_fd(self.target.job)
+        try:
+            folder = engine._artifact_round_fd(job_fd, f"round-{rnd}")
+            try:
+                raw = engine._artifact_raw(folder, "review-security.md")
+            finally:
+                os.close(folder)
+        finally:
+            os.close(job_fd)
+        # _artifact_raw returns a bounded prefix. Refuse possible truncation.
+        if (not raw or len(raw) >= 4 * engine.DOC_MAX
+                or engine._review_header_lines(raw.decode("utf-8").splitlines()) != (
+                    "VERDICT: CHANGES", recorded["head"], recorded.get("base"))):
+            raise ValueError("missing or changed security review")
+        return [f"round {rnd} security CHANGES sha256 {digest(raw)}"]
 
     def lines(self, head):
         lines = [f"waive {', '.join(self.waivers)} on head {head}",
@@ -153,7 +184,7 @@ class Resolve:
         return lines
 
 
-class _ResolveStore:
+class _SignedStore:
     """A single dispatch's shared-state adapter. Other store operations keep their native checks."""
 
     def __init__(self, consumer, expected, confirmed, journal):
@@ -163,11 +194,6 @@ class _ResolveStore:
         self.expected = expected
         self.current = expected["state_sha256"]
         self.signature = confirmed["shadow_signature"]
-        self.waivers = {key: canonical("waived:" + expected["head"] if key in consumer.plan.waivers
-                                       else confirmed.get(key))
-                        for key in (*consumer.engine.WAIVABLE, "waived")}
-        self.note_digest = next((line.removeprefix("note sha256 ") for line in expected["details"]
-                                 if line.startswith("note sha256 ")), "")
         self.cache = consumer.engine.write_local
 
     def __getattr__(self, name):
@@ -176,10 +202,10 @@ class _ResolveStore:
     def get(self, job, linear=None):
         target = self.consumer.checkpoint
         if job != target.job or linear not in (None, target.identifier):
-            raise ValueError("unexpected resolve target")
+            raise ValueError("unexpected shared target")
         doc = self.store.get(job, linear=target.identifier)
         if self.store._ids.get(job) != target.attachment or digest(canonical(doc)) != self.current:
-            raise ValueError("unexpected resolve read")
+            raise ValueError("unexpected shared read")
         return doc
 
     def write_local(self, data):
@@ -194,7 +220,7 @@ class _ResolveStore:
     def write(self, doc):
         owner = self.consumer
         engine, target = owner.engine, owner.checkpoint
-        if (engine._OWNER_GRANT["job"] != target.job or engine.STORE is not self
+        if (engine._OWNER_GRANT["job"] != self.grant_job or engine.STORE is not self
                 or engine.sys.argv[1:] != self.expected["argv"]
                 or engine.CTX.REPO_NAME != target.repo or engine.CTX.GH_REPO != target.github
                 or engine.CTX.JOB_URL + target.job != target.url):
@@ -207,14 +233,7 @@ class _ResolveStore:
         # Subsequent native loads include the predecessor's signature.
         if candidate.pop("shadow_signature", None) != self.signature:
             raise ValueError("wrong predecessor signature")
-        head = self.expected["head"]
-        record = candidate.get("resolve") or {}
-        if (not isinstance(record, dict) or candidate.get("phase") not in ("escalated", "approve")
-                or candidate.get("pushed_head") != head or record.get("head") != head
-                or record.get("waive") != list(owner.plan.waivers)
-                or record.get("note_sha") != self.note_digest
-                or any(canonical(candidate.get(k)) != value for k, value in self.waivers.items())):
-            raise ValueError("unexpected resolve transition")
+        self._validate_change(candidate)
         message = _message(successor, candidate)
         signature = owner.sign_state(message)
         _verify(message, signature, owner.allowed_signers)
@@ -224,6 +243,7 @@ class _ResolveStore:
         before = _read_state(engine, target, owner.reader, owner.allowed_signers, self.store)
         if digest(canonical(before)) != self.current:
             raise ValueError("changed shared predecessor")
+        self._before_publish(candidate)
         new_digest = digest(payload)
         with self.journal.updating(target, self.current, successor, new_digest):
             self._publish(target, successor, payload)
@@ -247,6 +267,48 @@ class _ResolveStore:
         after = _read_state(engine, successor, owner.reader, owner.allowed_signers, self.store)
         if canonical(after) != payload:
             raise ValueError("different signed successor")
+
+
+class _ResolveStore(_SignedStore):
+    def __init__(self, consumer, expected, confirmed, journal):
+        super().__init__(consumer, expected, confirmed, journal)
+        self.grant_job = consumer.plan.target.job
+        self.waivers = {key: canonical("waived:" + expected["head"] if key in consumer.plan.waivers
+                                       else confirmed.get(key))
+                        for key in (*consumer.engine.WAIVABLE, "waived")}
+        self.round = confirmed.get("round")
+        self.add_security = "security" in consumer.plan.waivers and not consumer.engine.lens_waived(
+            confirmed, "security", expected["head"])
+        self.note_digest = next((line.removeprefix("note sha256 ") for line in expected["details"]
+                                 if line.startswith("note sha256 ")), "")
+
+    def _validate_change(self, candidate):
+        owner, engine = self.consumer, self.consumer.engine
+        head = self.expected["head"]
+        record = candidate.get("resolve") or {}
+        if self.add_security:
+            # The native dispatcher writes the waiver. Permit only its single
+            # new entry, and keep the full record fixed on subsequent saves.
+            entry = (candidate.get("waived") or {}).get("security")
+            if (not engine.lens_waived(candidate, "security", head, self.round)
+                    or set(entry) != {"by", "head", "round", "at"}
+                    or not isinstance(entry["at"], str) or not engine.epoch(entry["at"])):
+                raise ValueError("invalid security waiver")
+            prior = json.loads(self.waivers["waived"]) or {}
+            self.waivers["waived"] = canonical({**prior, "security": entry})
+            self.add_security = False
+        if (not isinstance(record, dict) or candidate.get("phase") not in ("escalated", "approve")
+                or candidate.get("round") != self.round
+                or candidate.get("pushed_head") != head or record.get("head") != head
+                or record.get("waive") != list(owner.plan.waivers)
+                or record.get("note_sha") != self.note_digest
+                or any(canonical(candidate.get(k)) != value for k, value in self.waivers.items())):
+            raise ValueError("unexpected resolve transition")
+
+    def _before_publish(self, candidate):
+        owner, engine = self.consumer, self.consumer.engine
+        if any(line not in self.expected["details"] for line in owner.plan.review_lines(engine, candidate)):
+            raise ValueError("security review changed before publication")
 
 
 class ResolveConsumer:
@@ -282,7 +344,8 @@ class ResolveConsumer:
             raise ValueError("expected an escalated job with a pushed head")
         details = ["factory " + shlex.join(argv),
                    f"job {target.job}: phase escalated, revision {target.revision}, pushed head {head}",
-                   *self.plan.lines(head), "dialog sha256 " + runtime.dialog_binding(doc),
+                   *self.plan.lines(head), *self.plan.review_lines(runtime, doc),
+                   "dialog sha256 " + runtime.dialog_binding(doc),
                    f"github {target.github}", f"attachment {target.attachment} {target.url}",
                    f"issue {target.issue} team {target.team} project {target.project}"]
         return {"argv": argv, "job": target.job, "repo": target.repo, "linear": target.identifier,
