@@ -551,7 +551,7 @@ def scenario(M, root: Path, monkeypatch, capsys, git_log: list, mode: str | None
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(M, "staged_secrets", lambda wt, only, **kwargs: False)
     if hasattr(M, "check_commit_tests"):
-        monkeypatch.setattr(M, "check_commit_tests", lambda job, wt: None)
+        monkeypatch.setattr(M, "check_commit_tests", lambda job, wt: (None, b""))
     # Session history is tested separately and did not exist in the reference helper.
     if hasattr(M, "note_session"):
         monkeypatch.setattr(M, "note_session", lambda job, sid: None)
