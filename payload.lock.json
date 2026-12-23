@@ -1,5 +1,5 @@
 {
-  "version": "0.2.185",
+  "version": "0.2.186",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -328,7 +328,7 @@
     {
       "src": "payload/factory/repos/swe-factory.json",
       "dst": ".claude/factory/repos/swe-factory.json",
-      "sha256": "a300bdbd0fe1e72d0582ea5a7396740f90cad04fa852d18b8f3de64bdbfc2e56",
+      "sha256": "38fe4b27db87a45d4e3f7025e287d34aae499d8448f5232171eea231e794bacc",
       "mode": 420
     },
     {
@@ -352,7 +352,7 @@
     {
       "src": "ui/factory_ui/cache.py",
       "dst": ".claude/factory/ui/factory_ui/cache.py",
-      "sha256": "ddf40fe4faf7018ad3e68875fe946c9ca71f1e1c260f5e84644116befa67dd2d",
+      "sha256": "d24c3c3293de6fcc850e4a94bc80038417365616115625f95e2e20862ca88069",
       "mode": 420
     },
     {
@@ -364,7 +364,7 @@
     {
       "src": "ui/factory_ui/links.py",
       "dst": ".claude/factory/ui/factory_ui/links.py",
-      "sha256": "7b53bac61eac25efc8afb003b9dfd46ff24e02ce8c062115b21312c1f47c81ae",
+      "sha256": "70fef681dd459837da7f91a26d0bbd70ef5b2a8318e6fcc1445def578051b542",
       "mode": 420
     },
     {
@@ -418,7 +418,7 @@
     {
       "src": "ui/factory_ui/readers/live.py",
       "dst": ".claude/factory/ui/factory_ui/readers/live.py",
-      "sha256": "d371a36e5292efd80079024d429cc0a70dc5a3381b1b77e841e58cd94e5c75eb",
+      "sha256": "22e0cbdd711ee4a15bb9a2ba5be34f49c3107847d99c08a86f9681d92f39a88d",
       "mode": 420
     },
     {
