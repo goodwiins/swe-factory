@@ -230,3 +230,5 @@ Travis app (ID 67) on the current `main` commit. The publisher checks the
 latest run, build URL and suite again before updating either ref. A PR
 check cannot publish. Until activation, follow the
 [manual release process](../README.md#releasing).
+
+This branch exercises the documentation-only path in the isolated CI rehearsal.
