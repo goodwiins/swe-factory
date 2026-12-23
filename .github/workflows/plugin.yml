@@ -55,7 +55,12 @@ jobs:
             --job-number "$GITHUB_RUN_NUMBER" --output evidence/checkout-evidence.json
           cat evidence/checkout-evidence.json
           echo "base=$base" >> "$GITHUB_OUTPUT"
-          echo "macos=$(jq .macos_required evidence/checkout-evidence.json)" >> "$GITHUB_OUTPUT"
+          macos=$(jq .macos_required evidence/checkout-evidence.json)
+          # The first parent can hide earlier commits, so a manual run needs the Mac.
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            macos=true
+          fi
+          echo "macos=$macos" >> "$GITHUB_OUTPUT"
       - name: Prepare the package after client migration
         if: hashFiles('tools/release-base') != ''
         run: python3 -I tools/release.py prepare
@@ -106,10 +111,16 @@ jobs:
           uv run --no-project --with-requirements .circleci/test-requirements.txt
           python -m pytest tests/plugin -q -rs -p no:cacheprovider --durations=10
 
+  # Always on both systems: the server's port guard works around how macOS
+  # treats SO_REUSEADDR, and test_run_sh.py needs sandbox-exec.
   dashboard:
     needs: checkout-base
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     env:
       UV_MANAGED_PYTHON: "1"
       UV_PYTHON: "3.12"
@@ -227,11 +238,6 @@ jobs:
           uvx --no-config --from bandit==1.9.4 python -I -c 'import bandit'
           echo "FACTORY_UVX=$(command -v uvx)" >> "$GITHUB_ENV"
           echo "UV_CACHE_DIR=$(uv cache dir)" >> "$GITHUB_ENV"
-      - name: Dashboard sandbox tests
-        if: strategy.job-index == 0
-        run: >-
-          uv run --no-project --with-requirements .circleci/test-requirements.txt
-          python -m pytest ui/tests/test_run_sh.py -q -rs
       - name: Test this shard of the factory payload
         env:
           SHARD: ${{ matrix.shard }}

@@ -9,11 +9,15 @@ public repositories, so its jobs run side by side.
 - `checkout-base` runs first. A PR head that does not contain `main`, or a
   shipped change without a new version, fails here and nothing else starts.
 - `packaging` (Python 3.9 and 3.12), `dashboard` and four `payload-linux`
-  shards cover what the Travis job runs one after another.
+  shards cover what the Travis job runs one after another. `dashboard` also
+  runs on a Mac, for the port guard and the sandbox tests.
 - Four `payload-macos` shards run the whole payload suite on a Mac,
   including the seven verifier files. They are skipped when
   `checkout-evidence.py` reports `macos_required: false`. A push to `main` is
   compared with the tip before the push, so every commit in it counts.
+- To replace a failed or cancelled push run, re-run that run: it keeps its
+  base. A new manual run on `main` always includes the Mac shards, but it
+  checks the version against the first parent only.
 - `ci` passes only if every job it needs passed. Require this one check in
   branch protection.
 
