@@ -84,6 +84,22 @@ def test_concurrent_redemption_has_one_winner(signer, request_data):
         assert sum(pool.map(consume, range(4))) == 1
 
 
+def test_a_delete_that_succeeds_for_every_caller_cannot_redeem_twice(signer, request_data, monkeypatch):
+    grant = signer.issue(request_data, lambda text: True)
+    # APFS can report success to several concurrent unlink calls on one file.
+    # The file that stays also stands for a crash between claim and delete.
+    with monkeypatch.context() as m:
+        m.setattr(Path, "unlink", lambda self, missing_ok=False: None)
+        signer.redeem(request_data, grant)
+        with pytest.raises(ValueError, match="redeemed"):
+            signer.redeem(request_data, grant)
+    left, = signer.LEDGER.iterdir()
+    assert grant["nonce"] not in left.name
+    monkeypatch.setattr(signer.time, "time", lambda: grant["issued"] + signer.TTL)
+    signer.issue(request_data, lambda text: True)
+    assert not left.exists()
+
+
 def test_no_fallback_when_boot_identity_is_missing(signer, request_data, monkeypatch):
     monkeypatch.setattr(signer.subprocess, "check_output", lambda *args, **kwargs: b"")
     with pytest.raises(ValueError):
