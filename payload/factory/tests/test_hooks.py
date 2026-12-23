@@ -7,6 +7,7 @@ Set FACTORY_TEST_TMP to keep the throwaway trees somewhere other than tmp_path.
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.machinery
 import importlib.util
 import io
@@ -1089,8 +1090,11 @@ def test_related_lint_clean_and_unavailable_lines(job):
     change_foo(job)
     run_hook(RELATED, stop_payload(job), job["env"])
     assert report(job).splitlines()[1] == "LINT: CLEAN 1 python, 0 frontend file(s)"
+    passed = "- ruff, black, isort: backend/src/services/foo.py"
+    assert passed in report(job).splitlines()  # what a reviewer may cite
     run_hook(RELATED, stop_payload(job), dict(job["env"], FAKE_UNAVAILABLE="black"))
     line = report(job).splitlines()[1]
+    assert passed not in report(job).splitlines()
     assert line.startswith("LINT: SKIPPED black==26.5.1 unavailable")
     ulog = [json.loads(ln) for ln in job["ulog"].read_text().splitlines()]
     assert all("--offline" in c for c in ulog)
@@ -1128,6 +1132,7 @@ def test_related_hoisted_root_node_modules_runs_vitest_and_eslint(job):
     assert r.stdout == "", r.stdout
     rep = report(job)
     assert rep.splitlines()[:2] == ["RELATED: GREEN", "LINT: CLEAN 0 python, 1 frontend file(s)"]
+    assert "- eslint: frontend/src/a.ts" in rep.splitlines()
     assert ("<worktree>/node_modules/.bin/vitest related <worktree>/frontend/src/a.ts --run --passWithNoTests "
             "--root <worktree>/frontend") in rep
     (call,) = calls(job["vlog"])
@@ -1808,6 +1813,10 @@ def test_check_staged_runs_fresh_and_requires_the_commit_worktree(job):
     fresh = run_check("--check-staged", JOB, env=env, cwd=job["wt"])
     assert fresh.returncode == 1 and "RELATED: RED" in fresh.stdout
     assert "How: ran the checks" in fresh.stdout and pytest_calls(job) == 2
+    assert "Report-SHA256" not in fresh.stdout
+    passed = run_check("--check-staged", JOB, env=job["env"], cwd=job["wt"])
+    want = hashlib.sha256(report(job).encode()).hexdigest()
+    assert passed.returncode == 0 and f"Report-SHA256: {want}" in passed.stdout.splitlines()
 
 
 def test_check_green_red_and_no_block_state(job):

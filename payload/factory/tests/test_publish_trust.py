@@ -275,7 +275,7 @@ def test_commit_pins_config_written_while_it_runs(jobs, tmp_path, monkeypatch):
         (wt / ".git" / "info" / "attributes").write_text("* filter=evil\n")
         later = (wt / "README").stat().st_mtime + 10
         os.utime(wt / "README", (later, later))   # stat-dirty: status cleans it again
-        return "tree"
+        return "tree", b""
     monkeypatch.setattr(F, "check_commit_tests", tests_then_plant)
     assert call(F.cmd_commit, "j", ["-m", "feat: add a"]) == 0
     assert marked(marks) == []
