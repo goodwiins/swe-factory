@@ -1,8 +1,10 @@
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -591,3 +593,30 @@ def test_live_pr_check_rejects_changed_or_ambiguous_results(live_check, change):
         run["id"] += 1
     result = check(after)
     assert result.returncode == 1 and "Traceback" not in result.stderr and not result.stdout
+
+
+@pytest.mark.parametrize(("event", "paths", "base", "macos"), [
+    ("push", ["payload/factory/bin/factory", "README.md"], "before", "true"),
+    ("push", ["README.md", "docs/ci.md"], "before", "false"),
+    ("workflow_dispatch", ["payload/factory/bin/factory", "README.md"], "parent", "true"),
+])
+def test_a_run_on_main_does_not_hide_earlier_commits(checkout, tmp_path, event, paths, base, macos):
+    """A push is compared with the tip before it. A manual run has no such
+    tip and uses the first parent, so it always asks for the macOS jobs."""
+    repo, git, commit = checkout
+    before = git("rev-parse", "HEAD")
+    for path in paths:
+        commit(path)
+    expected = before if base == "before" else git("rev-parse", "HEAD^")
+    workflow = (CHECK.parents[1] / ".github" / "workflows" / "plugin.yml").read_text(encoding="utf-8")
+    step = re.search(r"- name: Record the checkout and its base\n.*? run: \|\n(.*?)\n      - ", workflow, re.S).group(1)
+    (repo / ".circleci").mkdir(exist_ok=True)
+    shutil.copy(CHECK, repo / ".circleci")
+    output = tmp_path / "output"
+    env = {**os.environ, "GITHUB_EVENT_NAME": event, "GITHUB_REF": "refs/heads/main", "BRANCH": "main",
+           "BEFORE": before if event == "push" else "", "GITHUB_REPOSITORY": "goodwiins/swe-factory",
+           "GITHUB_RUN_ID": "1", "GITHUB_RUN_NUMBER": "1", "GITHUB_OUTPUT": str(output)}
+    result = subprocess.run(["bash", "-e", "-c", textwrap.dedent(step)], cwd=repo, env=env,
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert output.read_text().splitlines() == [f"base={expected}", f"macos={macos}"]

@@ -4188,6 +4188,9 @@ def test_active_slot_2_hands_back_this_sessions_job(jobs, monkeypatch, capsys):
     """Appendix 2: `F active --slot 2` hands back the job whose lease is
     mine, refreshing it, in every mode; else idle, exit 1. `--slot 1` and
     no flag are today's `F active`."""
+    # Both forms of active report idle_s and refresh the lease. Compare them at the same instant.
+    now = int(time.time())
+    monkeypatch.setattr(F.time, "time", lambda: now)
     s5_env(monkeypatch)
     make_job(jobs, "a", phase="build", lease=live("other"))
     for mode in (None, "shadow"):
@@ -4207,7 +4210,7 @@ def test_active_slot_2_hands_back_this_sessions_job(jobs, monkeypatch, capsys):
     assert call(F.cmd_active, ["--slot", "2"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["id"] == "b" and out["lease"] == "mine"
-    assert F.STORE.docs["b"]["lease"]["beat"] > 1
+    assert F.STORE.docs["b"]["lease"]["beat"] == now
     assert call(F.cmd_active, ["--slot", "x"]) == 2
     # --slot 1 is today's answer, as is no flag.
     a = call(F.cmd_active, ["--slot", "1"]), capsys.readouterr().out

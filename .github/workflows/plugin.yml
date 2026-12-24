@@ -2,8 +2,10 @@ name: plugin
 
 on:
   pull_request:
+    branches: [main]
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -12,46 +14,221 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Only standard runners: they are free on a public repository. Never add a
+# self-hosted runner here, because a pull request from a fork would run its
+# code on that machine. Actions are pinned to the commit of their release.
+env:
+  UV_VERSION: "0.13.5"
+  # Test the PR head itself, not GitHub's test merge, so that checkout-base
+  # can refuse a head that does not contain main.
+  HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+
 jobs:
-  plugin:
-    timeout-minutes: 10
+  # Runs first on its own: a stale head or a shipped change with no new
+  # version fails here in seconds and the other jobs do not start.
+  checkout-base:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ steps.evidence.outputs.macos }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Record the checkout and its base
+        id: evidence
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            # One push can bring several commits. A manual run has no BEFORE.
+            base=$(git rev-parse --verify "${BEFORE:-HEAD^}^{commit}")
+          else
+            base=$(git rev-parse origin/main)
+          fi
+          python3 -I .circleci/checkout-evidence.py \
+            --repository "$GITHUB_REPOSITORY" --base "$base" \
+            --workflow-id "github:$GITHUB_RUN_ID" --branch "$BRANCH" \
+            --job-number "$GITHUB_RUN_NUMBER" --output evidence/checkout-evidence.json
+          cat evidence/checkout-evidence.json
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          macos=$(python3 -I -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["macos_required"]))' \
+            < evidence/checkout-evidence.json)
+          # The first parent can hide earlier commits, so a manual run needs the Mac.
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            macos=true
+          fi
+          echo "macos=$macos" >> "$GITHUB_OUTPUT"
+      - name: Prepare the package after client migration
+        if: hashFiles('tools/release-base') != ''
+        run: python3 -I tools/release.py prepare
+      - name: Require newer versions for plugin changes
+        env:
+          BASE: ${{ steps.evidence.outputs.base }}
+        run: python3 -I .circleci/check-release-version.py "$BASE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: checkout-evidence
+          path: evidence/checkout-evidence.json
+          retention-days: 30
+
+  packaging:
+    needs: checkout-base
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         # 3.9 is /usr/bin/python3 on macOS, which the SessionStart hook runs.
         # uv supplies it: actions/setup-python has no 3.9 for current Ubuntu.
         python: ["3.9", "3.12"]
+    env:
+      UV_MANAGED_PYTHON: "1"
+      UV_PYTHON: ${{ matrix.python }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.HEAD_SHA }}
           fetch-depth: 0
+          persist-credentials: false
       - name: Prepare the package after client migration
         if: hashFiles('tools/release-base') != ''
         run: python3 -I tools/release.py prepare
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          cache-python: true
+          cache-suffix: packaging-${{ matrix.python }}
+      - name: Compile every Python file on Python 3.9
+        if: matrix.python == '3.9'
+        run: uv run --no-project python -I .circleci/compile-py39.py
       - name: Generated files are current
-        run: uv run --no-project --python ${{ matrix.python }} python -I scripts/build-plugin --check
+        run: uv run --no-project python -I scripts/build-plugin --check
       - name: Plugin tests
-        run: uv run --no-project --python ${{ matrix.python }} --with pytest python -m pytest tests/plugin -q -p no:cacheprovider
+        run: >-
+          uv run --no-project --with-requirements .circleci/test-requirements.txt
+          python -m pytest tests/plugin -q -rs -p no:cacheprovider --durations=10
 
-  runtime:
+  # Always on both systems: the server's port guard works around how macOS
+  # treats SO_REUSEADDR, and test_run_sh.py needs sandbox-exec.
+  dashboard:
+    needs: checkout-base
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    env:
+      UV_MANAGED_PYTHON: "1"
+      UV_PYTHON: "3.12"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          cache-python: true
+          cache-suffix: dashboard
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Offline eval grader
+        run: uv run --no-project python -m unittest discover -s evals -p 'test_*.py'
+      - name: Dashboard tests
+        run: >-
+          uv run --no-project --with-requirements .circleci/test-requirements.txt
+          python -m pytest ui/tests -q -rs --durations=10
+
+  payload-linux:
+    needs: checkout-base
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/4", "2/4", "3/4", "4/4"]
+    env:
+      UV_MANAGED_PYTHON: "1"
+      UV_PYTHON: "3.12"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          cache-python: true
+          cache-suffix: payload
+      - name: Fetch gitleaks and the packages the offline tests use
+        run: |
+          bash .circleci/install-gitleaks.sh "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          uv run --no-project --with-requirements .circleci/test-requirements.txt python -I -c 'import pytest'
+          uv run --no-project --with pillow python -I -c 'from PIL import Image'
+          echo "FACTORY_UVX=$(command -v uvx)" >> "$GITHUB_ENV"
+      - name: Test this shard of the factory payload
+        env:
+          SHARD: ${{ matrix.shard }}
+          UV_OFFLINE: "1"
+          # Outside /tmp and /home, as under macOS's TMPDIR: some guard tests
+          # run from /tmp, and the guard never looks up /home.
+          TMPDIR: /var/tmp/factory-tests
+        run: |
+          mkdir -p "$TMPDIR"
+          # These verifier files need /usr/bin/sandbox-exec; payload-macos runs them.
+          ignore=(
+            --ignore=test_verify_min.py --ignore=test_verify_r31.py
+            --ignore=test_verify_s2.py --ignore=test_verify_s3.py
+            --ignore=test_verify_s4.py --ignore=test_verify_s5.py
+            --ignore=test_verify_vfix.py
+          )
+          python3 -I .circleci/split-payload-tests.py "${ignore[@]}" --shard "$SHARD" \
+            --seconds .circleci/payload-test-seconds.json payload/factory/tests > "$RUNNER_TEMP/share"
+          mapfile -t share < "$RUNNER_TEMP/share"
+          ./run-tests.sh -rs --durations=10 "${share[@]}"
+
+  # The whole payload suite again on a Mac, with the tests that need
+  # sandbox-exec, codesign or libproc. A change that cannot affect them (see
+  # MACOS_PREFIXES in .circleci/checkout-evidence.py) skips it.
+  payload-macos:
+    needs: checkout-base
+    if: needs.checkout-base.outputs.macos == 'true'
+    runs-on: macos-latest
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        suite: [factory, verifier]
-    runs-on: macos-latest
+        # The account runs at most five macOS jobs at a time.
+        shard: ["1/4", "2/4", "3/4", "4/4"]
+    env:
+      UV_PYTHON: "3.12"
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          cache-python: true
+          cache-suffix: payload
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - name: Cache builder test and lint dependencies
+      - name: Fetch gitleaks and the builder test and lint packages
         run: |
+          bash .circleci/install-gitleaks.sh "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           uv python install 3.9 3.11 3.12
-          uv run --no-project --python 3.12 --with pillow python -I -c 'from PIL import Image'
+          uv run --no-project --with-requirements .circleci/test-requirements.txt python -I -c 'import pytest'
+          uv run --no-project --with pillow python -I -c 'from PIL import Image'
           for version in 3.9 3.11 3.12; do
             uvx --no-config --python "$version" --from pytest python -I -c 'import pytest'
           done
@@ -62,52 +239,33 @@ jobs:
           uvx --no-config --from bandit==1.9.4 python -I -c 'import bandit'
           echo "FACTORY_UVX=$(command -v uvx)" >> "$GITHUB_ENV"
           echo "UV_CACHE_DIR=$(uv cache dir)" >> "$GITHUB_ENV"
-      - run: command -v gitleaks || brew install gitleaks
-      - name: Run factory tests
+      - name: Test this shard of the factory payload
         env:
-          SUITE: ${{ matrix.suite }}
-          UV_PYTHON: "3.12"
+          SHARD: ${{ matrix.shard }}
           UV_OFFLINE: "1"
           FACTORY_CI_OFFLINE: "1"
         run: |
-          if [[ "$SUITE" == verifier ]]; then
-            files=(payload/factory/tests/test_verify*.py)
-            ./run-tests.sh "${files[@]##*/}" --durations=10 --junitxml="$RUNNER_TEMP/results.xml"
-          else
-            ./run-tests.sh --ignore-glob='test_verify*.py' --durations=10 --junitxml="$RUNNER_TEMP/results.xml"
-          fi
-      - name: Save failing test report
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: runtime-${{ matrix.suite }}-results
-          path: ${{ runner.temp }}/results.xml
-          if-no-files-found: ignore
-          retention-days: 7
+          python3 -I .circleci/split-payload-tests.py --shard "$SHARD" \
+            --seconds .circleci/payload-test-seconds.json payload/factory/tests > "$RUNNER_TEMP/share"
+          # Bash 3.2 on macOS has no mapfile.
+          share=()
+          while IFS= read -r file; do
+            share+=("$file")
+          done < "$RUNNER_TEMP/share"
+          ./run-tests.sh -rs --durations=10 "${share[@]}"
 
-  dashboard:
-    runs-on: macos-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - run: uv run --no-project --python 3.12 --with pytest python -m pytest ui/tests -q --durations=10
-
-  version-bump:
-    timeout-minutes: 5
-    if: github.event_name == 'pull_request'
+  # The one check to require in branch protection.
+  ci:
+    if: always()
+    needs: [checkout-base, packaging, dashboard, payload-linux, payload-macos]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Prepare the package after client migration
-        if: hashFiles('tools/release-base') != ''
-        run: python3 -I tools/release.py prepare
-      - name: Require newer versions for plugin changes
+      - name: Require every job, except macOS when the change does not need it
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 -I .circleci/check-release-version.py "$BASE"
+          RESULTS: ${{ toJSON(needs) }}
+          MACOS: ${{ needs.checkout-base.outputs.macos }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$RESULTS"
+          jq -e --arg macos "$MACOS" 'to_entries | all(.value.result == "success" or
+            (.key == "payload-macos" and .value.result == "skipped" and $macos == "false"))' <<< "$RESULTS"
