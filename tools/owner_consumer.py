@@ -395,7 +395,7 @@ class ResolveConsumer:
             return True
 
         # cmd_reopen restores its archived decision only on OSError or
-        # SystemExit. Let adapter refusals take that same rollback path,
+        # SystemExit. Let adapter refusals and interrupts take that rollback path,
         # then propagate the original error without retrying the mutation.
         class ReopenSaveError(OSError):
             pass
@@ -405,7 +405,7 @@ class ResolveConsumer:
         def save_with_rollback(data, **kwargs):
             try:
                 return save(data, **kwargs)
-            except Exception as exc:
+            except (Exception, KeyboardInterrupt) as exc:
                 if not spent or data.get("phase") != "approve" or isinstance(exc, OSError):
                     raise
                 raise ReopenSaveError() from exc
