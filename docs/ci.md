@@ -7,10 +7,11 @@ pushes to `main` and by hand. Standard GitHub-hosted runners are free for
 public repositories, so its jobs run side by side.
 
 - `checkout-base` runs first. A PR head that does not contain `main`, or a
-  shipped change without a new version, fails here and nothing else starts.
+  shipped change without a new version, fails here before the test jobs start.
 - `packaging` (Python 3.9 and 3.12), `dashboard` and four `payload-linux`
-  shards cover what the Travis job runs one after another. `dashboard` also
-  runs on a Mac, for the port guard and the sandbox tests.
+  shards run in parallel. Packaging checks generated files, Python 3.9
+  compatibility and the plugin tests. The dashboard and offline eval grader
+  run on Linux and macOS with Node 24.
 - Four `payload-macos` shards run the whole payload suite on a Mac,
   including the seven verifier files. They are skipped when
   `checkout-evidence.py` reports `macos_required: false`. A push to `main` is
@@ -18,8 +19,9 @@ public repositories, so its jobs run side by side.
 - To replace a failed or cancelled push run, re-run that run: it keeps its
   base. A new manual run on `main` always includes the Mac shards, but it
   checks the version against the first parent only.
-- `ci` passes only if every job it needs passed. Require this one check in
-  branch protection.
+- `ci` is the merge check. It requires all of the above jobs to pass except
+  the explicitly optional Mac payload shards. If configuring branch
+  protection, select `ci` from GitHub Actions.
 
 `.circleci/split-payload-tests.py` picks each shard's files from the seconds
 in `.circleci/payload-test-seconds.json`. A file without an entry counts as
@@ -28,32 +30,22 @@ in `.circleci/payload-test-seconds.json`. A file without an entry counts as
 Keep self-hosted runners, including the Mac mini, out of this workflow. A
 fork's pull request would run its code on them.
 
-## Travis CI
+GitHub Actions is the only CI provider for merges. The top-level
+[Travis condition](https://docs.travis-ci.com/user/conditions-v1/) in
+`.travis.yml` skips requests while the app is installed. Ignore old Travis
+checks. The CircleCI workflow remains disabled. GitHub Actions uses the
+shared scripts under `.circleci/` locally. The historical Factory
+`ci-report` command reads CircleCI and cannot verify Actions runs.
 
-Travis CI runs one Linux job on pull requests targeting `main` and on pushes
-to `main`. It checks the PR head against the first parent of GitHub's test
-merge, then checks the release version, Python 3.9 compatibility, plugin
-packaging on Python 3.9 and 3.12, the offline eval grader, the dashboard
-with Node 24, and the Linux runtime suite. The suites run sequentially.
-The job prints `checkout-evidence.json` during `before_install`. Use the
-record only after the whole job passes. A new commit on a PR branch must
-contain the current `main` to pass. Other branch pushes are excluded.
-
-The CircleCI workflow is disabled. Travis and the Mac use shared scripts
-and requirements under `.circleci/` without contacting CircleCI. The
-historical Factory `ci-report` command reads CircleCI and cannot verify
-Travis builds. Use the [merge checks](#merge-verification) below.
-
-The Linux suite excludes seven verifier files that need macOS. The
-helper runs on the system Python at `/usr/bin/python3`, while the test
-suite runs on Python 3.12. Tests that need codesign, libproc or the
-builder sandbox run on macOS.
+Linux excludes seven verifier files that need macOS. Hosted Mac jobs
+cover these files and the tests that need codesign, libproc or the
+builder sandbox. Live tests still need an isolated account or VM.
 
 ## macOS verification
 
-Run this from a worktree at the PR head on an isolated Mac with `uv`,
-Python 3.12, Node.js 24, and `gitleaks`. Use the base SHA recorded by the
-Linux job.
+The hosted Mac jobs are part of `ci`. For an independent check, use a
+worktree at the PR head on an isolated Mac with `uv`, Python 3.12,
+Node.js 24 and `gitleaks`. Use the base SHA from `checkout-base`.
 
 ```sh
 results_dir=$(mktemp -d)
@@ -105,7 +97,7 @@ Any test and skip totals declared in a suite or its parent must match the
 individual cases. A reported failure or error invalidates the run.
 The runtime and dashboard counts separate executed and skipped cases.
 Verifier counts are a subset of runtime and sandbox probes a subset of
-dashboard. Each of the seven verifier modules Travis omits must execute
+dashboard. Each of the seven verifier modules Linux omits must execute
 at least one case. All three sandbox denial probes must run. Review
 changes to those lists alongside the installed runner.
 
@@ -119,37 +111,47 @@ nightly runs prove reliable.
 
 ## Merge verification
 
-1. Open the current PR head's **Travis CI - Pull Request** check from the
-   Travis CI GitHub App. Require a successful build that ran both
-   `.travis/checkout.sh` and `.travis/linux.sh`. A skipped build or an old
-   packaging-only check is insufficient.
-2. Copy the JSON object from the checkout step to `checkout-evidence.json`.
-   Take the numeric build ID from the check URL ending in `/builds/<id>`.
-   Check the branch and job ID against the log. Verify the head and base
-   against the live PR. Update the PR and rerun CI if the base moves.
-3. In a clean checkout of that PR head, compare the Travis record with
-   the Mac's result.
+1. Require a successful `pull_request` run of
+   [plugin.yml](../.github/workflows/plugin.yml) for the current PR head
+   and a green **ci** job from GitHub Actions. Review the Mac jobs and any
+   skips. A manual run or a push run cannot substitute for the PR run.
+2. Take the run ID from `/actions/runs/<id>`. Download the checkout record
+   from that run and compare its branch, head, tree and base against the
+   PR checkout and current `main`. The workflow ID should be
+   `github:<id>` and `job_number` is the workflow run number.
+   If the base advanced, update the PR and run CI again.
 
    ```sh
+   download_dir=$(mktemp -d)
+   gh run download "$run_id" -R goodwiins/swe-factory -n checkout-evidence -D "$download_dir"
+   cat "$download_dir/checkout-evidence.json"
    git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
-   python3 -I .circleci/check-macos-evidence.py --travis-build "$build_id" \
-       "$download_dir/checkout-evidence.json" "$results_dir/macos-result.json"
+   git rev-parse HEAD 'HEAD^{tree}' origin/main
    ```
 
-   The check recomputes `macos_required` from the changed paths and compares
-   the repository, head, tree and base with Git. Omit the second argument
-   only if macOS is optional. A supplied result must report a passing
-   `focused` or `full` suite. Add `--full` to require a full run even for
-   documentation changes. On `main` itself the base is its first parent.
+3. Obtain owner review for changes to CI, the path policy or the evidence
+   checker. Recheck both revisions before merging, then verify the resulting
+   `push` run on `main`.
 
-This default check validates consistency only. Obtain the result from a
-trusted Mac. Changes to CI, path policy and the checker need owner review.
+For an additional [independent Mac run](#macos-verification), compare the
+two records in a clean checkout of the PR head with an up-to-date
+`origin/main`. This optional comparison checks consistency only.
+
+```sh
+python3 -I .circleci/check-macos-evidence.py --github-run "$run_id" \
+    "$download_dir/checkout-evidence.json" "$results_dir/macos-result.json"
+```
+
+The checker recomputes `macos_required` from the changed paths. It requires
+a passing `focused` or `full` Mac result for affected changes. Add `--full`
+to require a full run even for documentation changes. On `main` the
+independent checker assumes a single first-parent step.
 
 ### Optional signed Mac results for PRs
 
 Run the checker in a clean PR checkout from an independent environment.
-Keep reviewed copies of `check-macos-evidence.py` and `checkout-evidence.py`
-together outside that checkout. Protect them and the OpenSSH
+Keep reviewed copies of `check-macos-evidence.py`, `checkout-evidence.py`
+and `github-ci.py` together outside that checkout. Protect them and the OpenSSH
 `allowed_signers` file from PR code and artifact downloads. Provision the
 Mac verifier's public key independently under principal `macos-verifier`.
 Use a personal or root-owned trust file without group or public write access.
@@ -161,11 +163,11 @@ Keep signing authority separate from the tested code. Never sign an
 unverified result supplied by a PR.
 
 Use the live GitHub PR head and current main SHA, refresh `origin/main`
-and verify the successful Travis App check as above.
+and verify the successful Actions run as above.
 
 ```sh
 python3 -I "$reviewed/check-macos-evidence.py" --allowed-signers "$trust/allowed_signers" \
-    --pr-head "$head_sha" --pr-base "$base_sha" --travis-build "$build_id" \
+    --pr-head "$head_sha" --pr-base "$base_sha" --github-run "$run_id" \
     "$download_dir/checkout-evidence.json" "$results_dir/macos-result.json"
 ```
 
@@ -175,24 +177,23 @@ record.
 
 For a read-only GitHub cross-check, add `--github-pr "$pr_number"` to the
 signed command above. Keep all three pins. Use a trusted `gh` installation
-with read access to the PR, refs and checks. Before and after checking the
-artifacts, the checker reads the open PR, current `main` ref and latest
-Travis PR check and suite. It requires the same repository for both branches,
-one successful check from app 67, one matching PR association on both the
-check and suite, and a Linux record naming the source branch and build.
-Missing data, changed pins or a replacement check stop verification.
-Without `--github-pr` the comparison stays offline.
+with read access to PRs, refs, checks and Actions. The checker reads the
+open PR, current `main`, latest `ci` job, suite and matching plugin run
+before and after checking the artifacts. It requires both branches in
+this repository, the GitHub Actions app (15368), matching PR associations
+and the same branch, run ID and number. Missing data, changed pins and
+replacement runs stop verification. Without `--github-pr` it stays offline.
 
-GitHub reports current PR associations. They cannot prove which base the
-Travis job actually tested, which steps ran or where the Linux JSON came
-from. Check the job ID, checkout record and steps against the trusted build
-log. The reads are separate snapshots. Recheck at merge. This command
-neither enrolls signers nor posts or enforces a GitHub status.
+GitHub's PR associations describe the current refs. Compare the checkout
+artifact and steps with the trusted workflow log to confirm the actual
+base. Recheck at merge. The command neither enrolls signers nor posts
+a GitHub status.
 
-Travis runs verification only. Keep the release workflow template inactive.
-After [client migration](../README.md#moving-releases-out-of-prs), the
-template accepts only a successful `Travis CI - Branch` check from the
-Travis app (ID 67) on the current `main` commit. The publisher checks the
-latest run, build URL and suite again before updating either ref. A PR
-check cannot publish. Until activation, follow the
-[manual release process](../README.md#releasing).
+## Releases
+
+Keep the release workflow template inactive until
+[client migration](../README.md#moving-releases-out-of-prs). The template
+listens for a successful `plugin` push run on the current `main` commit.
+The publisher verifies the workflow, final `ci` job and suite again before
+updating either ref. PR and manual runs cannot publish. Until activation,
+follow the [manual release process](../README.md#releasing).

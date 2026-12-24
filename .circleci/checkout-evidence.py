@@ -6,11 +6,11 @@ import subprocess
 from pathlib import Path
 
 MACOS_PREFIXES = (
-    ".agents/plugins/", ".circleci/", ".travis/", ".claude/", ".claude-plugin/", ".codex/",
+    ".agents/plugins/", ".circleci/", ".claude/", ".claude-plugin/", ".codex/",
     ".codex-plugin/", "codex/", "hooks/", "payload/", "scripts/", "skills/", "tests/plugin/",
 )
 MACOS_FILES = {
-    ".github/workflows/plugin.yml", ".travis.yml", "payload.lock.json", "pyproject.toml", "run-tests.sh",
+    ".github/workflows/plugin.yml", "payload.lock.json", "pyproject.toml", "run-tests.sh",
     "ui/run.sh", "ui/tests/test_run_sh.py", "uv.lock",
 }
 

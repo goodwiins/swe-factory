@@ -49,8 +49,7 @@ def evidence(repo, base, output):
     ("ui/run.sh", True),
     ("payload/factory/bin/factory", True),
     (".circleci/checkout-evidence.py", True),
-    (".travis/checkout.sh", True),
-    (".travis.yml", True),
+    (".github/workflows/plugin.yml", True),
 ])
 def test_evidence_identifies_the_tested_tree(checkout, tmp_path, path, macos):
     repo, git, commit = checkout
@@ -97,7 +96,7 @@ def artifacts(checkout, tmp_path, path="payload/factory/bin/factory"):
     mac = tmp_path / "macos-result.json"
     run = subprocess.run([
         sys.executable, "-I", str(CHECK), "--repository", "goodwiins/swe-factory",
-        "--base", "origin/main", "--workflow-id", "linux-workflow",
+        "--base", "origin/main", "--workflow-id", "github:42",
         "--branch", "topic", "--job-number", "12", "--output", str(linux),
     ], cwd=repo, capture_output=True, text=True)
     assert run.returncode == 0, run.stderr
@@ -117,23 +116,23 @@ def verify(repo, *args, checker=CHECK.with_name("check-macos-evidence.py")):
 def test_required_result_and_suite(checkout, tmp_path):
     repo, git, _ = checkout
     linux, mac = artifacts(checkout, tmp_path)
-    assert verify(repo, linux).returncode == 1
-    assert verify(repo, linux, mac).returncode == 0
-    assert verify(repo, linux, mac, "--full").returncode == 1
+    assert verify(repo, "--github-run", "42", linux).returncode == 1
+    assert verify(repo, "--github-run", "42", linux, mac).returncode == 0
+    assert verify(repo, "--github-run", "42", linux, mac, "--full").returncode == 1
     mac.write_text(json.dumps(dict(json.loads(mac.read_text()), suite="full")))
-    assert verify(repo, linux, mac, "--full").returncode == 0
+    assert verify(repo, "--github-run", "42", linux, mac, "--full").returncode == 0
     # On main itself the producer and runner use the first parent as base.
     git("update-ref", "refs/remotes/origin/main", "HEAD")
-    assert verify(repo, linux, mac).returncode == 0
+    assert verify(repo, "--github-run", "42", linux, mac).returncode == 0
 
 
 def test_docs_only_needs_no_result_unless_full_requested(checkout, tmp_path):
     repo, _, _ = checkout
     linux, mac = artifacts(checkout, tmp_path, "docs/ci.md")
     mac.unlink()
-    assert verify(repo, linux).returncode == 0
-    assert verify(repo, linux, "--full").returncode == 1
-    assert verify(repo, linux, mac).returncode == 1
+    assert verify(repo, "--github-run", "42", linux).returncode == 0
+    assert verify(repo, "--github-run", "42", linux, "--full").returncode == 1
+    assert verify(repo, "--github-run", "42", linux, mac).returncode == 1
 
 
 @pytest.mark.parametrize(("field", "bad"), [
@@ -147,7 +146,7 @@ def test_wrong_macos_result(checkout, tmp_path, field, bad):
     result = json.loads(mac.read_text())
     result[field] = bad
     mac.write_text(json.dumps(result))
-    run = verify(repo, linux, mac)
+    run = verify(repo, "--github-run", "42", linux, mac)
     assert run.returncode == 1 and field in run.stderr
 
 
@@ -157,20 +156,20 @@ def test_checkout_evidence_must_match_git(checkout, tmp_path):
     record = json.loads(linux.read_text())
     for bad in (False, 0, "true", None):
         linux.write_text(json.dumps(dict(record, macos_required=bad)))
-        run = verify(repo, linux)
+        run = verify(repo, "--github-run", "42", linux)
         assert run.returncode == 1 and "macos_required" in run.stderr
     linux.write_text(json.dumps(record))
     commit("README.md")
-    assert verify(repo, linux, mac).returncode == 1
+    assert verify(repo, "--github-run", "42", linux, mac).returncode == 1
 
 
-def test_macos_checkout_cannot_replace_circleci_artifact(checkout, tmp_path):
+def test_macos_checkout_cannot_replace_actions_artifact(checkout, tmp_path):
     repo, _, _ = checkout
     linux, mac = artifacts(checkout, tmp_path)
     record = json.loads(mac.read_text())
     del record["suite"], record["result"]
     linux.write_text(json.dumps(record))
-    assert verify(repo, linux, mac).returncode == 1
+    assert verify(repo, "--github-run", "42", linux, mac).returncode == 1
 
 
 def test_base_advanced_after_both_runs(checkout, tmp_path):
@@ -179,7 +178,7 @@ def test_base_advanced_after_both_runs(checkout, tmp_path):
     git("switch", "-c", "other", "origin/main")
     git("update-ref", "refs/remotes/origin/main", commit("other-change"))
     git("switch", "main")
-    run = verify(repo, linux, mac)
+    run = verify(repo, "--github-run", "42", linux, mac)
     assert run.returncode == 1 and "does not contain main" in run.stderr
 
 
@@ -189,26 +188,14 @@ def test_missing_or_invalid_evidence(checkout, tmp_path):
     for broken in ("{", "[]", "{}", '{"bad":NaN,' + mac.read_text()[1:],
                    '{"result":"failed",' + mac.read_text()[1:]):
         mac.write_text(broken)
-        run = verify(repo, linux, mac)
+        run = verify(repo, "--github-run", "42", linux, mac)
         assert run.returncode == 1 and "Traceback" not in run.stderr
     linux.unlink()
-    assert verify(repo, linux).returncode == 1
-
-
-def travis_checkout(repo, event, **env):
-    (repo / ".circleci").mkdir(exist_ok=True)
-    for script in (CHECK, CHECK.with_name("check-release-version.py")):
-        shutil.copy(script, repo / ".circleci")
-    return subprocess.run(
-        ["bash", str(CHECK.parents[1] / ".travis" / "checkout.sh")],
-        cwd=repo, capture_output=True, text=True,
-        env=dict(os.environ, TRAVIS_BRANCH="main", TRAVIS_EVENT_TYPE=event, TRAVIS_TAG="",
-                 TRAVIS_REPO_SLUG="goodwiins/swe-factory", TRAVIS_BUILD_ID="42", TRAVIS_JOB_ID="86", **env),
-    )
+    assert verify(repo, "--github-run", "42", linux).returncode == 1
 
 
 @pytest.mark.parametrize("stale", [False, True])
-def test_travis_checks_source_instead_of_synthetic_merge(checkout, stale):
+def test_actions_checks_source_instead_of_synthetic_merge(checkout, tmp_path, stale):
     repo, git, commit = checkout
     git("switch", "-c", "topic")
     head = commit("docs/ci.md")
@@ -217,11 +204,14 @@ def test_travis_checks_source_instead_of_synthetic_merge(checkout, stale):
         commit("main-update")
     base = git("rev-parse", "main")
     git("update-ref", "refs/remotes/origin/main", base)
-    git("switch", "--detach", base)
-    git("merge", "--no-ff", "-m", "GitHub test merge", head)
-    bad = travis_checkout(repo, "pull_request", TRAVIS_PULL_REQUEST_SHA=base, TRAVIS_PULL_REQUEST_BRANCH="topic")
-    assert bad.returncode != 0 and "PR head" in bad.stderr
-    run = travis_checkout(repo, "pull_request", TRAVIS_PULL_REQUEST_SHA=head, TRAVIS_PULL_REQUEST_BRANCH="topic")
+    workflow = (CHECK.parents[1] / ".github/workflows/plugin.yml").read_text()
+    assert "HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}" in workflow
+    assert workflow.count("- uses: actions/checkout@") == 5
+    assert 'python3 -I .circleci/check-release-version.py "$BASE"' in workflow
+    assert all('ref: ${{ env.HEAD_SHA }}' in block.split("      - ", 1)[0]
+               for block in workflow.split("- uses: actions/checkout@")[1:])
+    git("switch", "--detach", head)
+    run = run_checkout_step(repo, tmp_path, workflow, "pull_request", "topic", "")
     output = repo / "evidence/checkout-evidence.json"
     if stale:
         assert run.returncode != 0 and "does not contain main" in run.stderr
@@ -230,29 +220,17 @@ def test_travis_checks_source_instead_of_synthetic_merge(checkout, stale):
     assert run.returncode == 0, run.stderr
     record = json.loads(output.read_text())
     assert (record["head_sha"], record["base_sha"], record["tree_sha"]) == (head, base, git("rev-parse", "HEAD^{tree}"))
-    assert (record["branch"], record["workflow_id"], record["job_number"]) == ("topic", "travis:42", "86")
-    assert verify(repo, output, "--travis-build", "42").returncode == 0
-    assert verify(repo, output, "--travis-build", "43").returncode != 0
+    assert (record["branch"], record["workflow_id"], record["job_number"]) == ("topic", "github:42", "12")
+    assert verify(repo, output, "--github-run", "42").returncode == 0
+    assert verify(repo, output, "--github-run", "43").returncode != 0
     assert verify(repo, output).returncode != 0
 
 
-def test_travis_main_checks_version_and_first_parent(checkout):
-    repo, git, commit = checkout
-    base = git("rev-parse", "main")
-    head = commit("docs/ci.md")
-    run = travis_checkout(repo, "push", TRAVIS_COMMIT=head)
-    assert run.returncode == 0, run.stderr
-    record = json.loads((repo / "evidence/checkout-evidence.json").read_text())
-    assert (record["head_sha"], record["base_sha"], record["branch"]) == (head, base, "main")
-    assert "No shipped plugin files changed" in run.stdout
-
-
-def test_travis_build_id_cannot_replace_mac_results(checkout, tmp_path):
+def test_actions_run_id_cannot_replace_mac_results(checkout, tmp_path):
     repo, _, _ = checkout
     linux, mac = artifacts(checkout, tmp_path)
-    args = ["--travis-build", "42"]
-    assert verify(repo, linux, mac, *args).returncode != 0
-    linux.write_text(json.dumps(dict(json.loads(linux.read_text()), workflow_id="travis:42")))
+    args = ["--github-run", "42"]
+    assert verify(repo, linux, mac, "--github-run", "41").returncode != 0
     assert verify(repo, linux, *args).returncode != 0
     assert verify(repo, linux, mac, *args).returncode == 0
     assert verify(repo, linux, mac, *args, "--full").returncode != 0
@@ -281,9 +259,8 @@ def signer(tmp_path, monkeypatch):
     return allowed, sign
 
 
-def trusted_args(git, linux, allowed):
-    linux.write_text(json.dumps(dict(json.loads(linux.read_text()), workflow_id="travis:42")))
-    return ["--travis-build", "42", "--allowed-signers", str(allowed),
+def trusted_args(git, allowed):
+    return ["--github-run", "42", "--allowed-signers", str(allowed),
             "--pr-head", git("rev-parse", "HEAD"), "--pr-base", git("rev-parse", "origin/main")]
 
 
@@ -291,7 +268,7 @@ def test_signed_mac_result_authenticates_the_exact_bytes(checkout, signer, tmp_p
     repo, git, _ = checkout
     linux, mac = artifacts(checkout, tmp_path)
     allowed, sign = signer
-    args = trusted_args(git, linux, allowed)
+    args = trusted_args(git, allowed)
     assert verify(repo, linux, *args).returncode == 1
     assert verify(repo, linux, mac, *args).returncode == 1
     sign(mac)
@@ -321,7 +298,7 @@ def test_signature_requires_external_trust_and_policy(checkout, signer, tmp_path
     linux, mac = artifacts(checkout, tmp_path)
     allowed, sign = signer
     sign(mac)
-    args = trusted_args(git, linux, allowed)
+    args = trusted_args(git, allowed)
     local = repo / "allowed_signers"
     local.write_text(allowed.read_text())
     allowed.chmod(0o666)
@@ -336,7 +313,7 @@ def test_signature_requires_external_trust_and_policy(checkout, signer, tmp_path
     allowed.unlink()
     allowed.symlink_to(local)
     assert verify(repo, linux, mac, *args).returncode == 1
-    assert verify(repo, linux, mac, *trusted_args(git, linux, local)).returncode == 1
+    assert verify(repo, linux, mac, *trusted_args(git, local)).returncode == 1
     allowed.unlink()
     allowed.write_text(local.read_text())
     allowed.chmod(0o600)
@@ -350,7 +327,7 @@ def test_signature_requires_external_trust_and_policy(checkout, signer, tmp_path
 def test_unsigned_optional_change_still_requires_current_pr_pins(checkout, signer, tmp_path):
     repo, git, _ = checkout
     linux, _ = artifacts(checkout, tmp_path, "docs/ci.md")
-    args = trusted_args(git, linux, signer[0])
+    args = trusted_args(git, signer[0])
     assert verify(repo, linux, *args).returncode == 0
     assert verify(repo, linux, *args, "--full").returncode == 1
     git("update-ref", "refs/remotes/origin/main", "HEAD")
@@ -363,22 +340,28 @@ def live_check(checkout, signer, tmp_path, monkeypatch):
     linux, mac = artifacts(checkout, tmp_path)
     allowed, sign = signer
     sign(mac)
-    args = trusted_args(git, linux, allowed) + ["--github-pr", "7"]
+    args = trusted_args(git, allowed) + ["--github-pr", "7"]
     slug = "goodwiins/swe-factory"
     head, base = git("rev-parse", "HEAD"), git("rev-parse", "origin/main")
     pr = dict(number=7, state="open", head=dict(ref="topic", sha=head, repo=dict(full_name=slug)),
               base=dict(ref="main", sha=base, repo=dict(full_name=slug)))
     main = dict(ref="refs/heads/main", object=dict(type="commit", sha=base))
-    green = dict(app=dict(id=67), head_sha=head, status="completed", conclusion="success",
+    green = dict(app=dict(id=15368), head_sha=head, status="completed", conclusion="success",
                  pull_requests=[json.loads(json.dumps(pr))])
-    run = dict(green, id=8, name="Travis CI - Pull Request", external_id="42", check_suite=dict(id=11),
-               details_url=f"https://app.travis-ci.com/github/{slug}/builds/42", completed_at="2026-01-02T00:00:00Z")
+    run = dict(green, id=8, name="ci", check_suite=dict(id=11),
+               details_url=f"https://github.com/{slug}/actions/runs/42/job/8", completed_at="2026-01-02T00:00:00Z")
     checks = dict(total_count=1, check_runs=[run])
     suite = dict(green, id=11, repository=dict(full_name=slug), head_branch="topic")
+    workflow = dict(id=42, path=".github/workflows/plugin.yml", head_sha=head, event="pull_request",
+                    repository=dict(full_name=slug), head_repository=dict(full_name=slug), head_branch="topic",
+                    run_number=12, run_attempt=1, status="completed", conclusion="success", check_suite_id=11,
+                    pull_requests=[json.loads(json.dumps(pr))])
     routes = {
         "pulls/7": pr, "git/ref/heads/main": main,
-        f"commits/{head}/check-runs?check_name=Travis%20CI%20-%20Pull%20Request&app_id=67&filter=latest": checks,
+        f"commits/{head}/check-runs?check_name=ci&app_id=15368&filter=latest": checks,
         "check-suites/11": suite,
+        f"actions/workflows/plugin.yml/runs?event=pull_request&head_sha={head}&per_page=1": {
+            "workflow_runs": [workflow]},
     }
     gh = tmp_path / "gh"
     gh.write_text(f"""#!{sys.executable} -I
@@ -412,7 +395,10 @@ def test_live_pr_check_reads_twice_around_the_signed_evidence(live_check, tmp_pa
     result = check()
     assert result.returncode == 0 and "signature verified" in result.stdout, result.stderr
     assert (tmp_path / "calls").read_text().splitlines() == list(routes) * 2
-    linux.write_text(json.dumps(dict(json.loads(linux.read_text()), branch="different")))
+    record = json.loads(linux.read_text())
+    linux.write_text(json.dumps(dict(record, job_number="99")))
+    assert check().returncode == 1
+    linux.write_text(json.dumps(dict(record, branch="different")))
     result = check()
     assert result.returncode == 1 and "source branch" in result.stderr
     assert (tmp_path / "calls").read_text().splitlines() == list(routes)
@@ -420,12 +406,13 @@ def test_live_pr_check_reads_twice_around_the_signed_evidence(live_check, tmp_pa
 
 @pytest.mark.parametrize("change", [
     "closed", "fork", "stale-head", "stale-main", "missing", "multiple", "foreign-app",
-    "wrong-build", "wrong-branch", "no-link", "failed", "in-progress", "rerun",
+    "wrong-run", "wrong-path", "wrong-event", "wrong-job", "replaced", "wrong-branch", "no-link", "failed", "in-progress", "rerun",
 ])
 def test_live_pr_check_rejects_changed_or_ambiguous_results(live_check, change):
     check, routes, _ = live_check
     after = json.loads(json.dumps(routes))
-    pr, main, checks, suite = after.values()
+    pr, main, checks, suite, actions = after.values()
+    workflow = actions["workflow_runs"][0]
     run = checks["check_runs"][0]
     if change == "closed":
         pr["state"] = "closed"
@@ -441,8 +428,16 @@ def test_live_pr_check_rejects_changed_or_ambiguous_results(live_check, change):
         checks.update(total_count=2, check_runs=[run, run])
     elif change == "foreign-app":
         run["app"]["id"] = 99
-    elif change == "wrong-build":
-        run["external_id"] = "43"
+    elif change == "wrong-run":
+        workflow["id"] = 43
+    elif change == "wrong-event":
+        workflow["event"] = "workflow_dispatch"
+    elif change == "wrong-path":
+        workflow["path"] = ".github/workflows/unrelated.yml"
+    elif change == "wrong-job":
+        run["details_url"] += "9"
+    elif change == "replaced":
+        workflow["run_attempt"] += 1
     elif change == "wrong-branch":
         suite["head_branch"] = "main"
     elif change == "no-link":
@@ -471,14 +466,21 @@ def test_a_run_on_main_does_not_hide_earlier_commits(checkout, tmp_path, event, 
         commit(path)
     expected = before if base == "before" else git("rev-parse", "HEAD^")
     workflow = (CHECK.parents[1] / ".github" / "workflows" / "plugin.yml").read_text(encoding="utf-8")
+    result = run_checkout_step(repo, tmp_path, workflow, event, "main", before)
+    output = tmp_path / "output"
+    assert result.returncode == 0, result.stderr
+    assert output.read_text().splitlines() == [f"base={expected}", f"macos={macos}"]
+
+
+def run_checkout_step(repo, tmp_path, workflow, event, branch, before):
     step = re.search(r"- name: Record the checkout and its base\n.*? run: \|\n(.*?)\n      - ", workflow, re.S).group(1)
     (repo / ".circleci").mkdir(exist_ok=True)
     shutil.copy(CHECK, repo / ".circleci")
     output = tmp_path / "output"
-    env = {**os.environ, "GITHUB_EVENT_NAME": event, "GITHUB_REF": "refs/heads/main", "BRANCH": "main",
+    ref = "refs/heads/main" if branch == "main" else "refs/pull/7/merge"
+    env = {**os.environ, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref,
+           "BRANCH": branch,
            "BEFORE": before if event == "push" else "", "GITHUB_REPOSITORY": "goodwiins/swe-factory",
-           "GITHUB_RUN_ID": "1", "GITHUB_RUN_NUMBER": "1", "GITHUB_OUTPUT": str(output)}
-    result = subprocess.run(["bash", "-e", "-c", textwrap.dedent(step)], cwd=repo, env=env,
-                            capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
-    assert output.read_text().splitlines() == [f"base={expected}", f"macos={macos}"]
+           "GITHUB_RUN_ID": "42", "GITHUB_RUN_NUMBER": "12", "GITHUB_OUTPUT": str(output)}
+    return subprocess.run(["bash", "-e", "-c", textwrap.dedent(step)], cwd=repo, env=env,
+                          capture_output=True, text=True)
