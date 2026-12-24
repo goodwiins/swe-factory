@@ -64,8 +64,7 @@ iterating, then run each affected suite on the final tree.
 | Development docs only | Verify links, paths and command examples against the checkout. Check that Claude still imports the shared instructions. No version bump is needed. |
 
 Use the Python versions in the [GitHub Actions matrix](../.github/workflows/plugin.yml)
-and the [pinned requirements](../.circleci/test-requirements.txt) used by
-the [Linux suite](../.travis/linux.sh).
+and the [pinned requirements](../.circleci/test-requirements.txt) used by the Linux jobs.
 
 ```sh
 uv run --no-project --python 3.9 --with-requirements .circleci/test-requirements.txt python -m pytest tests/plugin -q -rs -p no:cacheprovider
@@ -73,8 +72,8 @@ uv run --no-project --python 3.12 --with-requirements .circleci/test-requirement
 ```
 
 Before recommending a merge, follow [Merge verification](ci.md#merge-verification).
-Match each result to the current PR head and base. Record GitHub Actions,
-Travis and the required Mac evidence separately. A queued check is pending.
+Match each result to the current PR head and base. Record the GitHub Actions
+`ci` result and the Mac jobs. A queued Actions check is pending.
 For a cancelled check, read its annotations before attributing it to a timeout.
 
 Before reporting, inspect `git status --short`, the staged and unstaged

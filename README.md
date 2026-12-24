@@ -508,7 +508,7 @@ original PR or replace a Factory job's existing review and writer checks.
 
 ## Releasing
 
-1. Change files, then bump `version` in both `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`. [Travis CI](docs/ci.md)
+1. Change files, then bump `version` in both `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`. [GitHub Actions](docs/ci.md)
    fails a PR that changes what the plugin ships without a
    new version. Two open PRs cannot share one version: the one merged second
    takes the next.
@@ -523,8 +523,8 @@ here).
 ### Moving releases out of PRs
 
 The instructions above apply until cutover. The inactive template requires
-the Travis CI GitHub App's successful `Travis CI - Branch` check on the
-current `main` commit. Verify hosted runner capacity with a test-only job
+a successful `plugin` push run and its final `ci` job on the current
+`main` commit. Verify hosted runner capacity with a test-only job
 before activation. Keep the release workflow in
 `tools/release.workflow.yml` so GitHub cannot allocate a runner before
 client migration. Lint it with `actionlint tools/release.workflow.yml`.
@@ -599,13 +599,13 @@ Keep the history and retired paths for tests shipped by earlier releases.
    Keep the lock and both version fields frozen at that baseline in this
    and subsequent source PRs. Continue to commit generated hook
    changes. After cutover, only `release` and its version tags are installable.
-3. Travis records the original checkout and runs the package checks on
+3. GitHub Actions records the original checkout and runs the package checks on
    a detached candidate. To reproduce it in a **disposable full clone**,
    fetch `origin/release`, run `python3 -I tools/release.py prepare`, then
    run `python3 -I scripts/build-plugin --check` and the plugin tests.
    The command changes the checkout. Its two parents are the source and
    the previous release, whose lock supplies the installation history.
-4. After migration, require a successful Travis push build on `main`
+4. After migration, require a successful `plugin` push run on `main`
    before GitHub Actions rebuilds and tests the package. The publisher
    must recheck the current source and the successful build
    before publishing the next patch version, advancing `release` and
