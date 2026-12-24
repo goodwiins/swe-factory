@@ -734,13 +734,16 @@ of this extract (see `skills/factory-setup`).
 
 The eval runs the checked-in spec writer, builder, code reviewer, approver, and
 autonomous picker prompts on snapshots. Each case scores the output using
-deterministic checks. Four cases are adapted from Claude Code sessions and their
+deterministic checks. The `orchestrator-*` cases give the model the skill files
+that a job session reads on that host and grade the next helper call it picks.
+The older `decision-*` cases use a short evaluator prompt instead, so they say
+nothing about the shipped orchestrator instructions. Four cases are adapted from Claude Code sessions and their
 job artifacts. They cover CLI help creating a job, lost chat answers, rework
 outside the spec's file scope, and cross-model review dissent at the round cap.
 
 Run it from the repo root with Python 3.11+ and a signed-in CLI for the
 selected host. Claude Code uses `--safe-mode`, disables tools and caps each
-case at $0.25. Its default model is Sonnet. Codex uses its default model
+case at $0.25, or $1.00 for the `orchestrator-*` cases. Its default model is Sonnet. Codex uses its default model
 in an ephemeral, read-only session. The grader rejects tool actions.
 
 ```bash

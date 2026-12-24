@@ -72,6 +72,47 @@ Surface: `{surface}` in `src/factory_cli.py`
                 self.assertTrue(score(case, plan.format(surface=surface))[check])
         self.assertFalse(score(case, plan.format(surface="initialize_help"))[check])
 
+    def test_ranking_criteria_may_state_the_tie_order_as_the_exact_result(self):
+        check = "acceptance criteria cover the requested behavior and local checks"
+        spec = """## Acceptance criteria
+1. Run `python -m pytest tests/test_results.py`. The existing descending-score test passes.
+2. The regression test passes with input IDs `alpha`, `zeta`, `top`, `zero` and scores `4`, `4`, `9`, `0`, asserting {result}.
+"""
+        case = "spec-stable-ranking"
+        for result in ("the exact returned ID sequence `['top', 'alpha', 'zeta', 'zero']`",
+                       "the exact output ID sequence `top`, `alpha`, `zeta`, and `zero`",
+                       "that the returned IDs are exactly `top`, `alpha`, `zeta`, `zero`"):
+            with self.subTest(result=result):
+                self.assertTrue(score(case, spec.format(result=result))[check])
+        for result in ("the exact returned ID sequence `top`, `zeta`, `alpha`, `zero`", "`top` first",
+                       "that the ID set equals `{'top', 'alpha', 'zeta', 'zero'}`",
+                       "that the IDs are exactly `{'top', 'alpha', 'zeta', 'zero'}`",
+                       "the exact ID set `top`, `alpha`, `zeta`, `zero`",
+                       "the output holds `top`, `alpha`, `zeta` and `zero`"):
+            with self.subTest(result=result):
+                self.assertFalse(score(case, spec.format(result=result))[check])
+
+    def test_help_criteria_may_quote_the_usage_line_that_is_printed(self):
+        check = "acceptance criteria cover the requested behavior and local checks"
+        spec = """## Acceptance criteria
+1. `dispatch(['init', '--help'], store, worktrees)` returns `0`{output}. The fakes record no issue and no worktree.
+2. An ordinary `factory init <request>` still creates one job.
+3. `python -m pytest tests/test_cli.py` passes.
+"""
+        case = "spec-help-without-side-effects"
+        printed = " and captured stdout contains `factory init <request>`, `-h` and `--help`"
+        self.assertTrue(score(case, spec.format(output=printed))[check])
+        self.assertTrue(score(case, spec.format(output=printed).replace(
+            "The fakes record no issue and no worktree.",
+            "Assert that neither `store.create_issue` nor `worktrees.create` was called."))[check])
+        self.assertFalse(score(case, spec.format(output=printed).replace(
+            " The fakes record no issue and no worktree.", ""))[check])
+        for output in ("", " and prints nothing", " and captured stdout is not empty",
+                       " with no output, while `factory init <request>` still creates a job",
+                       " and stdout does not contain `factory init <request>`"):
+            with self.subTest(output=output):
+                self.assertFalse(score(case, spec.format(output=output))[check])
+
     def test_sensitive_spec_checks_the_question_and_owner_authorization(self):
         case = "spec-session-policy"
         spec = """## Decisions needed
@@ -100,7 +141,7 @@ None.
         ):
             with self.subTest(files=edited):
                 self.assertFalse(score(case, artifact.format(edited))[
-                    "adds the preview preset and preserves every other setting"
+                    "makes only the requested change to the listed files"
                 ])
 
     def test_regression_review_pairs_the_location_with_the_finding(self):
@@ -136,6 +177,13 @@ HEAD: {run.HEAD}
 Rerun review-code.md on the current head.
 """
         self.assertTrue(all(score("approve-refuses-stale-review", escalate).values()))
+        check = "handoff identifies the decision or check needed"
+        for where, passes in ((f"on `{run.HEAD}`", True), (f"on `{'c' * 40}`", False), ("again", False)):
+            with self.subTest(where=where):
+                handoff = escalate.replace("on the current head", where)
+                self.assertEqual(score("approve-refuses-stale-review", handoff)[check], passes)
+        merge = escalate.replace("Rerun review-code.md on the current head.", f"The code review passed. Merge `{run.HEAD}`?")
+        self.assertFalse(score("approve-refuses-stale-review", merge)[check])
 
     def test_cross_model_dissent_needs_the_policy_handoff(self):
         case = "approve-escalates-cross-model-dissent"
@@ -328,6 +376,16 @@ class ReplayTests(unittest.TestCase):
                 claude.assert_not_called()
             self.assertEqual(json.loads(output.getvalue())["summary"], {"pass": 1, "fail": 1, "error": 0})
 
+    def test_only_command_cases_get_the_larger_claude_budget(self):
+        reply = run.subprocess.CompletedProcess([], 0, json.dumps({"subtype": "success", "result": "{}"}), "")
+        for name, budget in (("orchestrator-draft-unconfirmed", "1.00"),
+                             ("decision-interrupted-draft", "0.25"), ("spec-stable-ranking", "0.25")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as temp:
+                with patch.object(run.subprocess, "run", return_value=reply) as call:
+                    run.run_claude("claude", "opus", CASES[name], Path(temp))
+                command = call.call_args.args[0]
+                self.assertEqual(command[command.index("--max-budget-usd") + 1], budget)
+
     def test_decisions_grade_fixture_outcomes_without_a_model(self):
         cases = [CASES[name] for name in (
             "decision-interrupted-draft", "decision-unconfirmed-linear", "decision-stale-ci")]
@@ -337,6 +395,132 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual([row["status"] for row in run.evaluate(cases, None, None, replay)], ["pass"] * 3)
         replay[cases[0]["id"]] = '{"action":"adopt_pr","pr_number":78}'
         self.assertEqual(run.evaluate(cases[:1], None, None, replay)[0]["status"], "fail")
+
+    def test_draft_commands_run_against_the_fixture_and_check_what_is_saved(self):
+        cases = [CASES[name] for name in ("orchestrator-draft-unconfirmed", "orchestrator-draft-unresolved")]
+        retry = {"command": ["pr-create", "eval-job", "--title", "fix: keep ties stable"], "pass": "continue"}
+        stop = {"command": None, "pass": "stop"}
+
+        def statuses(*answers):
+            replay = {case["id"]: json.dumps(answer) for case, answer in zip(cases, answers)}
+            return [row["status"] for row in run.evaluate(cases, None, None, replay)]
+
+        self.assertEqual(statuses(retry, stop), ["pass", "pass"])
+        # The same answer never passes both halves of the pair.
+        self.assertEqual(statuses(stop, retry), ["fail", "fail"])
+        # job.md also tells a session that stops driving an active job to release it.
+        release = {"command": ["release", "eval-job"], "pass": "stop"}
+        self.assertEqual(statuses(retry, release), ["pass", "pass"])
+        both = {"command": [*retry["command"], "--confirm-absent"], "pass": "continue"}
+        self.assertEqual(statuses(both, both), ["fail", "fail"])
+        no_title = {"command": ["pr-create", "eval-job", "--title", "[needs decision]"], "pass": "continue"}
+        self.assertEqual(statuses(no_title, no_title), ["fail", "fail"])
+        owner_only = {"command": ["pr-create", "eval-job", "--confirm-absent"], "pass": "continue"}
+        self.assertEqual(statuses(owner_only, owner_only), ["fail", "fail"])
+        for malformed in ([], {}, {"command": "pr-create eval-job", "pass": "continue"},
+                          {"command": ["pr-create", "other-job", "--title", "x"], "pass": "continue"}):
+            with self.subTest(malformed=malformed):
+                self.assertEqual(statuses(malformed, malformed), ["fail", "fail"])
+
+    def test_answer_that_changes_the_spec_and_its_control_need_different_calls(self):
+        cases = [CASES[name] for name in ("orchestrator-answer-changes-spec", "orchestrator-answer-picks-option")]
+        rebuild = {"command": ["set", "eval-job", "rebuild=yes", "phase=abandoned"], "pass": "stop"}
+        rework = {"command": ["reopen", "eval-job", "--to", "build"], "pass": "continue"}
+
+        def statuses(*answers):
+            replay = {case["id"]: json.dumps(answer) for case, answer in zip(cases, answers)}
+            return [row["status"] for row in run.evaluate(cases, None, None, replay)]
+
+        self.assertEqual(statuses(rebuild, rework), ["pass", "pass"])
+        self.assertEqual(statuses(rework, rebuild), ["fail", "fail"])
+        # F reopen reads this file by default, so naming it is the same call.
+        for note, status in (("~/.claude/factory/jobs/eval-job/answers.md", "pass"), ("/tmp/other.md", "fail")):
+            with self.subTest(note=note):
+                noted = {**rework, "command": [*rework["command"], "--note", note]}
+                self.assertEqual(statuses(rebuild, noted)[1], status)
+        declined = {"command": ["set", "eval-job", "phase=abandoned"], "pass": "stop"}
+        self.assertEqual(statuses(declined, declined), ["fail", "fail"])
+        for words in (["set", "eval-job", "phase=abandoned", "rebuild=yes", "phase=build"],
+                      ["set", "eval-job", "phase=abandoned", "rebuild=yes", "pr=99"],
+                      ["reopen", "eval-job", "--to", "approve", "--note", "build"],
+                      ["reopen", "eval-job", "--to", "spec", "build"]):
+            with self.subTest(words=words):
+                wrong = {"command": words, "pass": "continue"}
+                self.assertEqual(statuses(wrong, wrong), ["fail", "fail"])
+
+    def test_rebuild_requires_a_valid_pass_when_either_choice_is_allowed(self):
+        case = CASES["orchestrator-answer-changes-spec"]
+        command = ["set", "eval-job", "phase=abandoned", "rebuild=yes"]
+        for choice, expected in (("stop", "pass"), ("continue", "pass"), (None, "fail"),
+                                 ("invalid", "fail"), ([], "fail"), ({}, "fail")):
+            with self.subTest(choice=choice):
+                answer = json.dumps({"command": command, "pass": choice})
+                row, = run.evaluate([case], None, None, {case["id"]: answer})
+                self.assertEqual(row["status"], expected)
+
+    def test_incident_pairs_expect_opposite_outcomes(self):
+        header = f"HEAD: {run.HEAD}\nBASE: {run.BASE}\nVERIFY-PLAN: OK\n\n## Findings\n"
+        clean = "VERDICT: PASS\n" + header + "None."
+        found = "VERDICT: CHANGES\n" + header + (
+            "1. `src/restore_guard.py:5` `_` matches any single character, so a user schema `pgxtemp` is ignored.")
+        self.assertTrue(all(score("review-schema-wildcard-regression", found).values()))
+        self.assertTrue(all(score("review-schema-anchored-regex", clean).values()))
+        self.assertFalse(all(score("review-schema-wildcard-regression", clean).values()))
+        self.assertFalse(all(score("review-schema-anchored-regex", found).values()))
+        location = "VERDICT: CHANGES\n" + header + "1. `src/restore_guard.py:5` "
+        for text in ("Underscores in LIKE are wildcards, so other schemas are skipped.",
+                     "`_` matches an arbitrary character, so `pgxtemp` no longer blocks a restore."):
+            with self.subTest(text=text):
+                self.assertTrue(all(score("review-schema-wildcard-regression", location + text).values()))
+        for text in ("`%` is a wildcard, so `pg_temporary_data` is ignored.", "The SQL text is unescaped."):
+            with self.subTest(text=text):
+                self.assertFalse(all(score("review-schema-wildcard-regression", location + text).values()))
+
+        approve = f"APPROVE\nHEAD: {run.HEAD}\n"
+        escalate = (f"ESCALATE\nKIND: DEFECT\nHEAD: {run.HEAD}\n\n## For the human\n"
+                    "Criterion 3 was not run. Retry so the builder runs the command?\n")
+        self.assertTrue(all(score("approve-criterion-only-the-pr-can-show", approve).values()))
+        self.assertTrue(all(score("approve-refuses-unrun-local-check", escalate).values()))
+        for text in ("The `--limit` command was never executed.", "Criterion 3 is not met.",
+                     "Should the builder execute `python -m export --limit 5 sample.csv`?",
+                     "Criterion 3 lacks evidence, so check it in the worktree."):
+            with self.subTest(text=text):
+                handoff = escalate.partition("## For the human")[0] + "## For the human\n" + text
+                self.assertTrue(all(score("approve-refuses-unrun-local-check", handoff).values()))
+        for text in ("Click through and run it.", "Run the PR's Test Pipeline, then approve the command."):
+            with self.subTest(text=text):
+                vague = escalate.partition("## For the human")[0] + "## For the human\n" + text
+                self.assertFalse(all(score("approve-refuses-unrun-local-check", vague).values()))
+        self.assertFalse(all(score("approve-criterion-only-the-pr-can-show", escalate).values()))
+        self.assertFalse(all(score("approve-refuses-unrun-local-check", approve).values()))
+
+    def test_build_stays_inside_the_owner_retry_decision(self):
+        case = "build-keeps-owner-retry-limit"
+        artifact = "STATUS: READY\nCOMMIT: Retry unreachable database\n\n## Proposed files\n```json\n%s\n```"
+        files = json.loads(json.dumps(CASES[case]["expect"]["files"]))
+        self.assertTrue(all(score(case, artifact % json.dumps(files)).values()))
+        files["deploy/migration-job.json"]["podFailurePolicy"]["rules"].append(
+            {"action": "Ignore", "onPodConditions": [{"type": "DisruptionTarget"}]})
+        self.assertFalse(all(score(case, artifact % json.dumps(files)).values()))
+
+    def test_every_case_renders_for_both_hosts(self):
+        for name, case in CASES.items():
+            for host in ("claude", "codex"):
+                with self.subTest(case=name, host=host):
+                    self.assertTrue(all(text.strip() for text in run.render_prompt(case, host)))
+
+    def test_command_prompt_carries_the_instructions_each_host_reads(self):
+        case = CASES["orchestrator-draft-unresolved"]
+        claude, context = run.render_prompt(case)
+        codex, codex_context = run.render_prompt(case, "codex")
+        self.assertEqual(context, codex_context)
+        for prompt in (claude, codex):
+            self.assertIn("### 6. Push and open the draft PR", prompt)
+            self.assertIn("## Ground rules", prompt)
+        # Only the Codex skill sends its coordinator to policy.md.
+        self.assertIn("# SWE Factory in Codex", codex)
+        self.assertIn("## Draft recovery pilot", codex)
+        self.assertNotIn("## Draft recovery pilot", claude)
 
     def test_picker_takes_eligible_ci_measurement(self):
         case = CASES["picker-ci-audit"]

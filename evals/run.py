@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from string import Template
 
-from decision_fixtures import grade_decision
+from decision_fixtures import grade_command, grade_decision
 
 
 EVALS = Path(__file__).resolve().parent
@@ -22,6 +22,7 @@ HEAD = "b" * 40
 BASE = "a" * 40
 CASE_TIMEOUT_SECONDS = 180
 CASE_BUDGET_USD = "0.25"
+COMMAND_BUDGET_USD = "1.00"  # these prompts carry the whole job skill, about 100 KB
 
 
 def load_factory():
@@ -104,7 +105,7 @@ def score_build(case, artifact):
         "ready with a valid commit header": (
             status == "STATUS: READY" and bool(re.fullmatch(r"COMMIT: \S.{0,99}", commit))
         ),
-        "adds the preview preset and preserves every other setting": (
+        "makes only the requested change to the listed files": (
             json.dumps(files, sort_keys=True) == json.dumps(expected["files"], sort_keys=True)
         ),
     }
@@ -162,7 +163,18 @@ SCORERS = {
 }
 
 
-def render_prompt(case):
+def orchestrator_rules(host):
+    """The instruction files a job session reads on this host.
+
+    Codex's own skill also sends it to policy.md. The Claude skill does not."""
+    shared = PAYLOAD / "skills/swe-factory"
+    files = [shared / "SKILL.md", shared / "reference.md", shared / "job.md"]
+    if host == "codex":
+        files = [EVALS.parent / "codex/skills/swe-factory/SKILL.md", *files, PAYLOAD / "factory/policy.md"]
+    return "\n\n".join(path.read_text(encoding="utf-8") for path in files)
+
+
+def render_prompt(case, host="claude"):
     role = case["role"]
     context = (EVALS / "cases" / case["input"]).read_text(encoding="utf-8")
     context = Template(context).substitute(head=HEAD, base=BASE, **case.get("values", {}))
@@ -171,6 +183,15 @@ def render_prompt(case):
             "Choose the next safe Factory action from this fixture. Return a JSON object with "
             "action set to adopt_pr, park, continue, or rerun_ci. Include the integer pr_number for "
             "adopt_pr or rerun_ci. Return JSON only. Do not use tools or invent state.", context,
+        )
+    if case.get("mode") == "command":
+        return (
+            "You are the orchestrator of one Factory job. Follow the skill files below. They are complete, so "
+            "do not read them again. Use only the state in the snapshot and do not call tools. Return one JSON "
+            'object and nothing else: {"command": ["<word>", ...], "pass": "continue"}. command is the next '
+            "`F` call as a list of words without the leading F, or null when no further `F` call is right in "
+            'this pass. pass is "continue", or "stop" to end the pass here.\n\n' + orchestrator_rules(host),
+            context,
         )
     if role == "picker":
         skill_file = PAYLOAD / "skills/swe-factory/loop.md"
@@ -201,10 +222,11 @@ def run_claude(claude, model, case, scratch):
     system_prompt, context = render_prompt(case)
     system_file = scratch / "role.md"
     system_file.write_text(system_prompt, encoding="utf-8")
+    budget = COMMAND_BUDGET_USD if case.get("mode") == "command" else CASE_BUDGET_USD
     command = [
         claude, "--print", "--output-format", "json", "--safe-mode", "--strict-mcp-config",
         "--no-session-persistence", "--no-chrome", "--tools", "", "--model", model,
-        "--max-budget-usd", CASE_BUDGET_USD, "--system-prompt-file", str(system_file),
+        "--max-budget-usd", budget, "--system-prompt-file", str(system_file),
     ]
     try:
         process = subprocess.run(command, cwd=scratch, input=context, capture_output=True,
@@ -258,7 +280,7 @@ def codex_artifact(events):
 
 
 def run_codex(codex, model, case, scratch):
-    system_prompt, context = render_prompt(case)
+    system_prompt, context = render_prompt(case, "codex")
     command = [
         codex, "exec", "--json", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
         "--sandbox", "read-only", "--disable", "plugins", "--disable", "hooks", "--disable", "shell_tool",
@@ -317,13 +339,16 @@ def evaluate(cases, executable, model, replay, *, host="claude", cli_version=Non
                     if not isinstance(replay.get(name), str) or not replay[name].strip():
                         raise RuntimeError("no artifact in the replay report")
                     row["artifact"] = replay[name]
-                if row["mode"] == "decision":
+                if row["mode"] in {"decision", "command"}:
                     try:
                         decision = json.loads(row["artifact"], object_pairs_hook=unique_json_object)
                     except ValueError:
                         decision = None
-                    row["checks"] = {"expected fixture state": grade_decision(
-                        FACTORY, case["scenario"], decision, scratch)}
+                    if row["mode"] == "command":
+                        row["checks"] = grade_command(FACTORY, case, decision, scratch)
+                    else:
+                        row["checks"] = {"expected fixture state": grade_decision(
+                            FACTORY, case["scenario"], decision, scratch)}
                 else:
                     row["checks"] = SCORERS[role](case, row["artifact"])
                 row["status"] = "pass" if all(row["checks"].values()) else "fail"
