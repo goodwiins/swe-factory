@@ -665,6 +665,16 @@ def test_read_only_store_passes_reads_and_refuses_writes(jobs):
                 F.READ_ONLY = False
 
 
+def test_linux_doctor_does_not_launch_the_macos_firewall(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    def unexpected_probe(*args, **kwargs):
+        pytest.fail("Linux has no macOS firewall command")
+
+    monkeypatch.setattr(subprocess, "run", unexpected_probe)
+    assert F.verify_inbound_blocked() is None
+
+
 def test_gql_mutation_is_refused_before_any_request(monkeypatch):
     sent = []
     monkeypatch.setattr(F.LinearStore, "key", lambda self: sent.append("key") or "k")

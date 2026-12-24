@@ -272,7 +272,10 @@ def quiet_signals() -> None:
         signal.signal(s, signal.SIG_IGN)
 
 
-def kill_group(pgid: int, grace: float = 5.0) -> None:
+def kill_group(pgid: int, grace: float = 5.0, child: subprocess.Popen | None = None) -> None:
+    """SIGTERM, wait up to `grace` seconds, then SIGKILL. Pass the group's
+    leader as `child` when this process started it: on Linux a dead leader
+    keeps the group visible until it is reaped, so the wait never ends early."""
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(pgid, sig)
@@ -280,6 +283,8 @@ def kill_group(pgid: int, grace: float = 5.0) -> None:
             return
         end = time.time() + grace
         while time.time() < end:
+            if child is not None:
+                child.poll()
             try:
                 os.killpg(pgid, 0)
             except (ProcessLookupError, PermissionError):
@@ -372,13 +377,13 @@ def run_tracked(args: list[str], cwd: Path, env: dict, timeout: float, log,
             pgid_file.write_text(f"{p.pid} {proc_start(p.pid)}".strip())
         return p.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
-        kill_group(p.pid)
+        kill_group(p.pid, child=p)
         p.wait()
         log.write(f"# timed out after {int(timeout)}s\n")
         return None
     finally:
         if p.poll() is None:  # a signal (or an error) arrived while waiting
-            kill_group(p.pid)
+            kill_group(p.pid, child=p)
             p.wait()
         _CHILD[0] = None
         if pgid_file is not None:
@@ -1235,7 +1240,7 @@ def cleanup(c: dict) -> None:
     def stop_child() -> None:
         child = _CHILD[0]
         if child is not None and child.poll() is None:
-            kill_group(child.pid)
+            kill_group(child.pid, child=child)
 
     def stop_step_group() -> None:
         pf = c["sd"] / "child.pgid"
