@@ -3716,6 +3716,9 @@ def verify_inbound_blocked() -> bool | None:
     Playwright run opens on the LAN address, which its sandbox cannot
     refuse. None when the firewall tool gives no answer. Read-only: turning
     it on needs the owner (an admin password)."""
+    if sys.platform != "darwin":
+        return None
+
     def ask(flag: str) -> str | None:
         try:
             res = subprocess.run([VERIFY_FIREWALL, flag], capture_output=True, text=True, timeout=10)
