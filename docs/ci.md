@@ -129,8 +129,9 @@ nightly runs prove reliable.
    git rev-parse HEAD 'HEAD^{tree}' origin/main
    ```
 
-3. Recheck both revisions before merging. Review changes to CI, path
-   policy and evidence checks. Verify the resulting `push` run on `main`.
+3. Obtain owner review for changes to CI, the path policy or the evidence
+   checker. Recheck both revisions before merging, then verify the resulting
+   `push` run on `main`.
 
 For an additional [independent Mac run](#macos-verification), compare the
 two records in a clean checkout of the PR head with an up-to-date
