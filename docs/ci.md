@@ -1,5 +1,35 @@
 # SWE Factory CI
 
+## GitHub Actions
+
+`.github/workflows/plugin.yml` runs on pull requests targeting `main`, on
+pushes to `main` and by hand. Standard GitHub-hosted runners are free for
+public repositories, so its jobs run side by side.
+
+- `checkout-base` runs first. A PR head that does not contain `main`, or a
+  shipped change without a new version, fails here and nothing else starts.
+- `packaging` (Python 3.9 and 3.12), `dashboard` and four `payload-linux`
+  shards cover what the Travis job runs one after another. `dashboard` also
+  runs on a Mac, for the port guard and the sandbox tests.
+- Four `payload-macos` shards run the whole payload suite on a Mac,
+  including the seven verifier files. They are skipped when
+  `checkout-evidence.py` reports `macos_required: false`. A push to `main` is
+  compared with the tip before the push, so every commit in it counts.
+- To replace a failed or cancelled push run, re-run that run: it keeps its
+  base. A new manual run on `main` always includes the Mac shards, but it
+  checks the version against the first parent only.
+- `ci` passes only if every job it needs passed. Require this one check in
+  branch protection.
+
+`.circleci/split-payload-tests.py` picks each shard's files from the seconds
+in `.circleci/payload-test-seconds.json`. A file without an entry counts as
+10 seconds and still runs. Update the numbers when the shards drift apart.
+
+Keep self-hosted runners, including the Mac mini, out of this workflow. A
+fork's pull request would run its code on them.
+
+## Travis CI
+
 Travis CI runs one Linux job on pull requests targeting `main` and on pushes
 to `main`. It checks the PR head against the first parent of GitHub's test
 merge, then checks the release version, Python 3.9 compatibility, plugin
