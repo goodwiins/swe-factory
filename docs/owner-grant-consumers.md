@@ -30,10 +30,12 @@ gate, re-reads authenticated state, redeems the grant and re-reads again
 before the first protected write. A failed or unconfirmed redemption must
 raise. The signer returns `None` only after consuming the pending record.
 After redemption the consumer installs a scoped store adapter for this
-dispatch. A refused reopen save takes the native decision rollback path
-and propagates the original error. A missing receipt still requires
-independent reconciliation before retry. The consumer restores the original
-store, save function, cache writer and owner check on exit.
+dispatch. A reopen save that fails before the provider update restores the
+decision and propagates the original error. Once the update is attempted,
+keep the question archived if the save fails. An independent reviewer must
+check the signed shared state and checkpoint before deciding whether to
+restore the archive or finish the reopen. The consumer restores the
+original store, save function, cache writer and owner check on exit.
 
 [The integration cases](../tests/owner_grant_consumer.py) use temporary
 keys, simulated OS authentication and fake providers. They check the waiver,
