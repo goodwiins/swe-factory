@@ -186,8 +186,70 @@ replacement runs stop verification. Without `--github-pr` it stays offline.
 
 GitHub's PR associations describe the current refs. Compare the checkout
 artifact and steps with the trusted workflow log to confirm the actual
-base. Recheck at merge. The command neither enrolls signers nor posts
-a GitHub status.
+base. Recheck at merge. This read-only check leaves enrollment and check
+publication to the independent verifier.
+
+### Publish a trusted PR check
+
+Use a dedicated GitHub App installed on `goodwiins/swe-factory` with read
+access to contents, pull requests and Actions and write access to checks. Keep its
+installation credentials on the independent verifier. Never give PR code,
+the test process or a PR workflow access to the publisher or signing key.
+Use a clean checkout for inspecting Git objects only. Run the reviewed
+checker from outside it. The owner supplies the App ID and trusted public
+keys independently of the PR. The App ID differs from its installation ID.
+
+After verifying the Actions artifact and log, use the signed command with both
+`--github-pr` and `--publish-check`. Run one publisher at a time per head.
+The `gh` process must already authenticate as the verifier App.
+
+```sh
+python3 -I "$reviewed/check-macos-evidence.py" --allowed-signers "$trust/allowed_signers" \
+    --pr-head "$head_sha" --pr-base "$base_sha" --github-run "$run_id" \
+    --github-pr "$pr_number" --publish-check "$app_id" \
+    "$download_dir/checkout-evidence.json" "$results_dir/macos-result.json"
+```
+
+For an unaffected PR, omit the Mac path. The independently computed path
+policy decides whether that is allowed. Pass `--full` to require a full
+suite regardless of paths. Fork PRs need a reviewed same-repository branch
+before the checker can verify their Actions association.
+
+After the first live check, the publisher starts `macOS/trusted` on the
+PR head. Its external ID records the PR, base SHA, Actions run and run attempt. It
+checks the returned App and run IDs, verifies the records and rechecks
+the live PR and Actions result before reporting success. Bad evidence
+reports failure. A delivery error exits nonzero. Inspect the check on
+GitHub before retrying an interrupted request. No logs or local paths
+are published. The separate `macOS/nightly` status remains advisory.
+
+### Stage and activate the main ruleset
+
+Generate the proposed [GitHub ruleset](https://docs.github.com/en/rest/repos/rules#create-a-repository-ruleset)
+locally. This command makes no GitHub requests.
+
+```sh
+python3 -I "$reviewed/check-macos-evidence.py" --print-ruleset "$app_id" > "$trust/main-ruleset.json"
+```
+
+The draft is disabled and targets only `refs/heads/main`. It requires a
+PR with the current base, `ci` from GitHub Actions (App 15368), and
+`macOS/trusted` from the dedicated App. It adds no approval count and
+grants no bypass. Activation stops direct pushes, including admin pushes.
+
+1. Before enabling enforcement, confirm reliable Mac runs and enroll the
+   verifier independently. Rehearse on a disposable protected branch with
+   the same rules. Verify that an affected PR with missing, failed, stale
+   or insufficient evidence stays blocked. Confirm the correct App can
+   pass a signed result and a docs-only change without a Mac result.
+2. With owner approval, review existing rules and import the disabled
+   draft under **Settings → Rules → Rulesets**. Verify both expected App
+   sources and the strict up-to-date requirement before activating.
+   Never accept an arbitrary source to work around an enrollment failure.
+3. Read back `gh api repos/goodwiins/swe-factory/rules/branches/main`.
+   Confirm both App IDs and the current-base rule. If delivery fails,
+   pause merges. With owner approval, disable only this ruleset and
+   verify the previous rules remain in effect.
 
 ## Releases
 
