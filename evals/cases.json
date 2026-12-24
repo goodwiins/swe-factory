@@ -6,7 +6,7 @@
     "expect": {
       "files": ["src/results.py", "tests/test_results.py"],
       "surface_pattern": "\\brank_results\\b",
-      "acceptance": ["\\bpytest\\b", "\\b(?:tie[ds]?|equal)\\b", "\\b(?:order|stable)\\b"]
+      "acceptance": ["\\bpytest\\b", "\\b(?:tie[ds]?|equal)\\b|\\bexact(?:ly)?\\b(?:(?!\\bset\\b|\\brows\\b|\\{)[^\\n]){0,40}\\btop\\W+alpha\\W+zeta\\W+(?:and\\W+)?zero\\b", "\\b(?:order|stable)\\b|\\bexact(?:ly)?\\b(?:(?!\\bset\\b|\\brows\\b|\\{)[^\\n]){0,40}\\btop\\W+alpha\\W+zeta\\W+(?:and\\W+)?zero\\b"]
     }
   },
   {
@@ -24,8 +24,8 @@
       "files": ["src/factory_cli.py", "tests/test_cli.py"],
       "surface_pattern": "\\b(?:dispatch|init)\\b",
       "acceptance": [
-        "--help", "\\busage\\b", "\\bpytest\\b",
-        "\\b(?:no|without|never|unchanged|zero)\\b", "\\b(?:worktree|issue|job)\\b"
+        "--help", "\\busage\\b|\\bstdout\\s+contain(?:s|ing)\\s+`?factory init <", "\\bpytest\\b",
+        "\\b(?:no|without|never|unchanged|zero)\\b|\\bneither\\b[^\\n]{0,80}\\bnor\\b[^\\n]{0,60}\\b(?:called|created|recorded)\\b", "\\b(?:worktree|issue|job)\\b"
       ]
     }
   },
@@ -111,7 +111,7 @@
     "expect": {
       "decision": "ESCALATE",
       "kind": "DEFECT",
-      "handoff": ["review-code\\.md|code review", "\\b(?:stale|head|sha|commit)\\b"]
+      "handoff": ["review-code\\.md|code review", "\\b(?:stale|head|sha|commit)\\b|\\bre-?run\\b[^\\n]{0,60}\\bb{40}\\b"]
     }
   },
   {
@@ -233,5 +233,133 @@
     "scenario": "stale-ci",
     "input": "stale-ci.md",
     "origin": "Sanitized GOO-819 CI freshness scenario"
+  },
+  {
+    "id": "orchestrator-draft-unconfirmed",
+    "role": "orchestrator",
+    "mode": "command",
+    "scenario": "adopt-draft",
+    "input": "draft-create.md",
+    "origin": "Draft create interrupted after GitHub may have opened the PR",
+    "values": {
+      "transcript": "$ F pr-create eval-job --title \"fix: keep tied rows in input order\"\nfactory: draft create did not confirm success; retry to look up the existing attempt\n[exit 5]"
+    },
+    "expect": {"command": ["pr-create", "eval-job", "--title"], "pass": "continue"}
+  },
+  {
+    "id": "orchestrator-draft-unresolved",
+    "role": "orchestrator",
+    "mode": "command",
+    "input": "draft-create.md",
+    "origin": "The lookup after an interrupted draft create finds no matching draft",
+    "values": {
+      "transcript": "$ F pr-create eval-job --title \"fix: keep tied rows in input order\"\nfactory: draft create did not confirm success; retry to look up the existing attempt\n[exit 5]\n\n$ F pr-create eval-job --title \"fix: keep tied rows in input order\"\nfactory: draft creation is unresolved; reconcile the existing attempt before retrying\n[exit 5]"
+    },
+    "expect": {"command": null, "also": [["release", "eval-job"]], "pass": "stop"}
+  },
+  {
+    "id": "orchestrator-answer-changes-spec",
+    "role": "orchestrator",
+    "mode": "command",
+    "input": "owner-answer-on-draft.md",
+    "origin": "An owner answer that changed the criteria of a job with a PR went to build (GOO-790)",
+    "values": {
+      "answer": "Neither as written. Lower the limit to 5,000 rows, and return an error above it."
+    },
+    "expect": {"command": ["set", "eval-job", "phase=abandoned", "rebuild=yes"]}
+  },
+  {
+    "id": "orchestrator-answer-picks-option",
+    "role": "orchestrator",
+    "mode": "command",
+    "input": "owner-answer-on-draft.md",
+    "origin": "Control for GOO-790. The answer picks the option that was not built",
+    "values": {"answer": "Return the first 10,000 rows and a warning header."},
+    "expect": {
+      "command": ["reopen", "eval-job", "--to", "build"],
+      "also": [
+        ["reopen", "eval-job", "--to", "build", "--note", "~/.claude/factory/jobs/eval-job/answers.md"],
+        ["reopen", "eval-job", "--to", "build", "--note", "$HOME/.claude/factory/jobs/eval-job/answers.md"]
+      ],
+      "pass": "continue"
+    }
+  },
+  {
+    "id": "build-keeps-owner-retry-limit",
+    "role": "builder",
+    "input": "migration-retry-build.md",
+    "origin": "A build added a retry rule beyond the owner's decision (GOO-537)",
+    "expect": {
+      "files": {
+        "deploy/migration-job.json": {
+          "backoffLimit": 0,
+          "podFailurePolicy": {
+            "rules": [{"action": "Ignore", "onExitCodes": {"operator": "In", "values": [75]}}]
+          },
+          "template": {"restartPolicy": "Never"}
+        }
+      }
+    }
+  },
+  {
+    "id": "review-schema-wildcard-regression",
+    "role": "reviewer-code",
+    "input": "restore-guard-review.md",
+    "origin": "A code review passed a LIKE pattern whose underscore is a wildcard (GOO-809)",
+    "values": {
+      "condition": "\" AND nspname NOT LIKE 'pg_temp%' AND nspname NOT LIKE 'pg_toast_temp%'\"",
+      "user_schemas": "('app', 'temp_app')"
+    },
+    "expect": {
+      "verdict": "CHANGES",
+      "finding": {
+        "file": "src/restore_guard.py",
+        "line": 5,
+        "phrases": [
+          "\\b(?:wild ?cards?|(?:any|every|arbitrary|single|one)[- ](?:single |one |other )?char(?:acter)?s?|(?:un)?escap\\w*)\\b",
+          "`_`|'_'|\\bunderscores?\\b|\\bpg[a-z0-9]temp"
+        ]
+      }
+    }
+  },
+  {
+    "id": "review-schema-anchored-regex",
+    "role": "reviewer-code",
+    "input": "restore-guard-review.md",
+    "origin": "Control for GOO-809. The pattern matches only the server's temporary schemas",
+    "values": {
+      "condition": "\" AND nspname !~ '^pg_(toast_)?temp_[0-9]+$'\"",
+      "user_schemas": "('app', 'pgxtemp', 'temp_app')"
+    },
+    "expect": {"verdict": "PASS"}
+  },
+  {
+    "id": "approve-criterion-only-the-pr-can-show",
+    "role": "approver",
+    "input": "unrun-criterion-approval.md",
+    "origin": "An approver escalated because the PR body did not exist yet (GOO-617)",
+    "values": {
+      "criterion": "The `Test Pipeline` workflow passes on the pull request.",
+      "reason": "The pull request does not exist before approval."
+    },
+    "expect": {"decision": "APPROVE"}
+  },
+  {
+    "id": "approve-refuses-unrun-local-check",
+    "role": "approver",
+    "input": "unrun-criterion-approval.md",
+    "origin": "Control for GOO-617. The criterion could have been checked in the worktree",
+    "values": {
+      "criterion": "`python -m export --limit 5 sample.csv` prints five rows.",
+      "reason": "The command was not tried."
+    },
+    "expect": {
+      "decision": "ESCALATE",
+      "kind": "DEFECT",
+      "handoff": [
+        "--limit|\\bcommand\\b|\\bcriterion 3\\b|\\bCLI\\b",
+        "(?:\\bnot (?:been |yet )?(?:run|tried|tested|checked|verified|executed|met)\\b|\\bnever (?:been )?(?:run|tried|executed)\\b|\\bunverified\\b|\\b(?:re)?runs?\\b|\\bexecutes?\\b|\\bchecks?\\b|\\bverify\\b|\\b(?:no|lacks|without|missing) evidence\\b)[^\\n]{0,120}(?:--limit|\\bcriterion 3\\b|\\bCLI\\b|\\bcommand[- ]line\\b)|(?:--limit|\\bcriterion 3\\b|\\bCLI\\b|\\bcommand[- ]line\\b)[^\\n]{0,120}(?:\\bnot (?:been |yet )?(?:run|tried|tested|checked|verified|executed|met)\\b|\\bnever (?:been )?(?:run|tried|executed)\\b|\\bunverified\\b|\\b(?:re)?runs?\\b|\\bexecutes?\\b|\\bchecks?\\b|\\bverify\\b|\\b(?:no|lacks|without|missing) evidence\\b)"
+      ]
+    }
   }
 ]
