@@ -22,10 +22,13 @@ def test_release_workflow_is_installed_only_with_the_baseline():
     assert active.exists() == (REPO / "tools/release-base").exists()
     assert TEMPLATE.is_file()
     workflow = TEMPLATE.read_text()
-    assert "github.event.check_run.app.id == 67" in workflow
-    assert "github.event.check_run.name == 'Travis CI - Branch'" in workflow
-    assert "github.event.check_run.head_sha == github.sha" in workflow
-    assert "github.event.check_run.conclusion == 'success'" in workflow
+    assert "workflow_run:" in workflow and "workflows: [plugin]" in workflow
+    assert "github.event.workflow_run.event == 'push'" in workflow
+    assert "github.event.workflow_run.path == '.github/workflows/plugin.yml'" in workflow
+    assert "github.event.workflow_run.head_branch == 'main'" in workflow
+    assert "github.event.workflow_run.head_sha == github.sha" in workflow
+    assert "github.event.workflow_run.conclusion == 'success'" in workflow
+    assert "actions: read" in workflow and "checks: read" in workflow
     if active.exists():
         assert active.read_bytes() == TEMPLATE.read_bytes()
 
@@ -153,19 +156,25 @@ def publish(release, tmp_path, monkeypatch):
     shutil.copyfile(TEMPLATE, WORKFLOW)
     git("add", "tools/release-base", WORKFLOW)
     api = runpy.run_path(str(REPO / "tools/release.py"))
-    runs = {"total_count": 1, "check_runs": [
-        {"id": 44, "status": "completed", "conclusion": "success", "name": "Travis CI - Branch",
-         "app": {"id": 67}, "check_suite": {"id": 55}, "external_id": "1234",
-         "details_url": "https://app.travis-ci.com/github/goodwiins/swe-factory/builds/1234"}]}
-    suite = {"id": 55, "head_branch": "main", "app": {"id": 67}, "status": "completed",
-             "conclusion": "success", "repository": {"full_name": "goodwiins/swe-factory"}}
+    slug = "goodwiins/swe-factory"
+    run = dict(id=23, status="completed", conclusion="success", name="ci",
+               app=dict(id=15368), check_suite=dict(id=55), completed_at="2026-01-02T00:00:00Z",
+               details_url=f"https://github.com/{slug}/actions/runs/44/job/23")
+    suite = dict(id=55, head_branch="main", app=dict(id=15368), status="completed",
+                 conclusion="success", repository=dict(full_name=slug))
+    workflow = dict(id=44, path=".github/workflows/plugin.yml", event="push", head_branch="main",
+                    check_suite_id=55, status="completed", conclusion="success", run_attempt=1, run_number=9,
+                    repository=dict(full_name=slug), head_repository=dict(full_name=slug))
 
     def github(path):
-        if path == "check-suites/55":
-            return suite
-        assert path == (f"commits/{git('rev-parse', 'HEAD^')}/check-runs?"
-                        "check_name=Travis%20CI%20-%20Branch&app_id=67&filter=latest")
-        return runs
+        source = git("rev-parse", "HEAD^")
+        return {
+            f"commits/{source}/check-runs?check_name=ci&app_id=15368&filter=latest":
+                dict(total_count=1, check_runs=[run]),
+            "check-suites/55": suite,
+            f"actions/workflows/plugin.yml/runs?event=push&head_sha={source}&per_page=1":
+                dict(workflow_runs=[workflow]),
+        }[path]
 
     monkeypatch.setitem(api["publish"].__globals__, "github", github)
 
@@ -175,15 +184,15 @@ def publish(release, tmp_path, monkeypatch):
         git("commit", "-qam", "source change")
         git("push", "-q", "origin", "HEAD:refs/heads/main")
         source = git("rev-parse", "HEAD")
-        suite["head_sha"] = runs["check_runs"][0]["head_sha"] = source
+        workflow["head_sha"] = suite["head_sha"] = run["head_sha"] = source
         api["prepare"]()
         return source, git("rev-parse", "HEAD")
 
-    return build, api, runs["check_runs"][0], suite
+    return build, api, run, suite, workflow
 
 
 def test_two_releases_keep_history_and_move_only_release_and_tag(publish):
-    build, api, _, _ = publish
+    build, api, _, _, _ = publish
     source, first = build("first")
     assert WORKFLOW.read_bytes() == TEMPLATE.read_bytes()
     assert git("rev-parse", "HEAD^") == source
@@ -215,20 +224,35 @@ def test_two_releases_keep_history_and_move_only_release_and_tag(publish):
 
 @pytest.mark.parametrize("case", [
     "red", "newer", "app", "branch", "stale", "tag", "different", "pr", "run-head",
-    "suite-head", "suite-app", "repository", "pending", "build", "unknown", "superseded",
+    "suite-head", "suite-app", "repository", "pending", "job", "unknown", "superseded",
+    "workflow", "dispatch", "workflow-head", "foreign-source", "suite-id", "workflow-failed", "name",
 ])
 def test_publish_fails_closed(publish, case):
-    build, api, run, suite = publish
+    build, api, run, suite, workflow = publish
     source, candidate = build("first")
     previous = git("rev-parse", "origin/release")
     if case == "red":
         run["conclusion"] = "failure"
     if case == "newer":
-        run["id"] += 1
+        workflow["id"] += 1
     if case == "app":
         run["app"]["id"] += 1
     if case == "pr":
-        run["name"] = "Travis CI - Pull Request"
+        workflow["event"] = "pull_request"
+    if case == "dispatch":
+        workflow["event"] = "workflow_dispatch"
+    if case == "workflow":
+        workflow["path"] = ".github/workflows/other.yml"
+    if case == "workflow-head":
+        workflow["head_sha"] = previous
+    if case == "foreign-source":
+        workflow["head_repository"]["full_name"] = "other/swe-factory"
+    if case == "suite-id":
+        workflow["check_suite_id"] += 1
+    if case == "workflow-failed":
+        workflow["conclusion"] = "cancelled"
+    if case == "name":
+        run["name"] = "packaging"
     if case == "run-head":
         run["head_sha"] = previous
     if case == "suite-head":
@@ -239,10 +263,10 @@ def test_publish_fails_closed(publish, case):
         suite["repository"]["full_name"] = "other/swe-factory"
     if case == "pending":
         suite["status"] = "in_progress"
-    if case == "build":
-        run["external_id"] = "4567"
+    if case == "job":
+        run["id"] += 1
     if case == "unknown":
-        run["external_id"] = None
+        run["details_url"] = None
     if case == "superseded":
         suite["conclusion"] = "failure"
     if case == "branch":
@@ -265,7 +289,7 @@ def test_publish_fails_closed(publish, case):
 
 @pytest.mark.parametrize("case", ["manifest", "lock", "missing"])
 def test_source_only_preview_requires_the_frozen_release_metadata(publish, case):
-    build, _, _, _ = publish
+    build, _, _, _, _ = publish
     if case == "manifest":
         Path(MANIFESTS[1]).write_text('{"version": "1.0.5"}\n')
     if case == "lock":

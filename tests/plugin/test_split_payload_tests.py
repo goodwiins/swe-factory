@@ -310,13 +310,12 @@ def test_an_empty_shard_fails(tests_dir, tmp_path, text, seconds):
 
 
 def test_the_github_jobs_cover_every_payload_file(tmp_path):
-    """The workflow's Linux shards leave out the files Travis leaves out, its
+    """Only the Linux shards exclude the macOS verifiers, the
     macOS shards leave out none, and each matrix lists every shard."""
     workflow = (ROOT / ".github" / "workflows" / "plugin.yml").read_text(encoding="utf-8")
     linux, macos = re.search(r"\n  payload-linux:\n(.*?)\n  payload-macos:\n(.*?)\n  ci:\n", workflow, re.S).groups()
-    travis = (ROOT / ".travis" / "linux.sh").read_text(encoding="utf-8")
     pattern = r"--ignore=(test_\w+\.py)"
-    assert sorted(re.findall(pattern, linux)) == sorted(re.findall(pattern, travis))
+    assert len(re.findall(pattern, linux)) == 7
     assert not re.findall(pattern, macos)
     seconds = json.loads((ROOT / ".circleci" / "payload-test-seconds.json").read_text(encoding="utf-8"))
     for job in (linux, macos):
@@ -350,9 +349,10 @@ def test_the_whole_dashboard_suite_runs_on_a_mac():
 
 def test_the_lister_matches_pytest_on_the_payload_tests(fake_circleci, tmp_path):
     """The files the split lists are the files pytest's own collection
-    finds in payload/factory/tests, with the exclusions used by Travis."""
-    travis = (ROOT / ".travis" / "linux.sh").read_text(encoding="utf-8")
-    ignore = re.findall(r"--ignore=(test_\w+\.py)", travis)
+    finds in payload/factory/tests, with the exclusions used by the Linux shards."""
+    workflow = (ROOT / ".github/workflows/plugin.yml").read_text(encoding="utf-8")
+    linux = workflow.split("\n  payload-linux:\n")[1].split("\n  payload-macos:\n")[0]
+    ignore = re.findall(r"--ignore=(test_\w+\.py)", linux)
     assert sorted(ignore) == [
         "test_verify_min.py", "test_verify_r31.py", "test_verify_s2.py",
         "test_verify_s3.py", "test_verify_s4.py", "test_verify_s5.py", "test_verify_vfix.py",
