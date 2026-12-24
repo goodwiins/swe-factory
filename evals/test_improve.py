@@ -3,6 +3,8 @@ import contextlib
 import hashlib
 import io
 import json
+import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -79,6 +81,43 @@ class ImproveTest(unittest.TestCase):
         for secret in PRIVATE:
             self.assertNotIn(secret, out.getvalue() + err.getvalue())
         return status, out.getvalue(), err.getvalue()
+
+    def git(self, *args):
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        for key in list(env):  # a caller's GIT_DIR would redirect the temporary repository
+            if key.startswith("GIT_") and not key.startswith("GIT_CONFIG_"):
+                del env[key]
+        identity = ["-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.invalid",
+                    "-c", "commit.gpgsign=false"]
+        return subprocess.run(["git", "-C", str(self.repo), *identity, *args], check=True, capture_output=True,
+                              text=True, env=env).stdout.strip()
+
+    def base(self, **files):
+        """Commit these hosts' baselines in a temporary repository and return the commit ID.
+
+        A value may be baseline data, raw text or bytes. A host left out has no file."""
+        if not hasattr(self, "repo"):
+            self.repo = self.folder / "repo"
+            self.repo.mkdir()
+            self.git("init", "--quiet")
+            target = patch.object(improve, "ROOT", self.repo)
+            target.start()
+            self.addCleanup(target.stop)
+        folder = self.repo / "evals/baselines"
+        folder.mkdir(parents=True, exist_ok=True)
+        for host in improve.HOSTS:
+            path = folder / f"{host}.json"
+            data = files.get(host)
+            if data is None:
+                if path.exists():
+                    path.unlink()
+            elif isinstance(data, bytes):
+                path.write_bytes(data)
+            else:
+                path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+        self.git("add", "--all")
+        self.git("commit", "--quiet", "--allow-empty", "-m", "synthetic base")
+        return self.git("rev-parse", "HEAD")
 
     def check(self, *args):
         status, out, _ = self.invoke("--json", *args)
@@ -284,9 +323,120 @@ class ImproveTest(unittest.TestCase):
 
     def test_record_excludes_check_options(self):
         path = self.save_report(report("claude", pick_a=GOOD))
-        for extra in (["--check"], ["--strict"], ["--report", path], ["--json"]):
+        for extra in (["--check"], ["--strict"], ["--report", path], ["--json"], ["--against", self.base()]):
             with self.subTest(extra):
                 self.assert_rejected("--record", path, *extra)
+
+    def test_against_keeps_the_comparison_when_every_base_row_remains(self):
+        rows = {"pick_a": (True, "current"), "pick_b": (False, "current")}
+        rev = self.base(claude=baseline("claude", **rows), codex=baseline("codex", **rows))
+        # Changed fingerprints and an added row are not a removal.
+        self.save_baseline(baseline("claude", pick_a=(True, "old"), pick_b=(False, "old"), pick_c=(True, "current")))
+        self.save_baseline(baseline("codex", pick_a=(True, "old"), pick_b=(True, "current")))
+        status, hosts = self.check("--check", "--against", rev)
+        self.assertEqual(status, 1)
+        self.assertEqual((hosts["claude"]["stale"], hosts["claude"]["failed"]), (["pick-a", "pick-b"], ["pick-b"]))
+        self.assertEqual((hosts["codex"]["stale"], hosts["codex"]["failed"]), (["pick-a"], []))
+        self.assertEqual(hosts, self.check()[1])
+
+        self.save_baseline(baseline("claude", pick_a=(True, "old"), pick_b=(True, "current")))
+        self.assertEqual(self.check("--against", rev)[0], 0)
+        self.assertEqual(self.check("--against", rev, "--strict")[0], 1)
+        self.assertEqual(self.invoke("--against", rev)[0], 0)
+
+    def test_against_rejects_a_row_removed_from_one_host(self):
+        rows = {"pick_a": (True, "current"), "pick_b": (False, "current")}
+        rev = self.base(claude=baseline("claude", **rows), codex=baseline("codex", **rows))
+        self.save_baseline(baseline("claude", **rows))
+        for kept in ({"pick_a": (True, "current")}, {"pick_b": (False, "current")}, {}):
+            with self.subTest(kept=sorted(kept)):
+                self.save_baseline(baseline("codex", **kept))
+                self.assertIn(self.invoke()[0], (0, 1))
+                self.assert_rejected("--against", rev)
+                self.assert_rejected("--against", rev, "--json", "--strict")
+
+    def test_against_rejects_a_row_removed_from_both_hosts_and_the_catalog(self):
+        rev = self.base(**{host: baseline(host, pick_a=(True, "current"), pick_c=(False, "current"))
+                           for host in improve.HOSTS})
+        for host in improve.HOSTS:
+            self.save_baseline(baseline(host, pick_a=(True, "current")))
+        with patch.object(improve, "load_cases", return_value=CATALOG[:2]):
+            self.assertEqual(self.invoke()[0], 0)
+            self.assert_rejected("--against", rev)
+
+    def test_against_rejects_a_renamed_row(self):
+        rev = self.base(**{host: baseline(host, pick_a=(True, "current")) for host in improve.HOSTS})
+        for host in improve.HOSTS:
+            self.save_baseline(baseline(host, pick_b=(True, "current")))
+        self.assertEqual(self.invoke()[0], 0)
+        self.assert_rejected("--against", rev)
+
+    def test_against_permits_a_base_that_predates_both_baselines(self):
+        rev = self.base()
+        self.save_baseline(baseline("claude", pick_a=(True, "current")))
+        status, hosts = self.check("--against", rev)
+        self.assertEqual((status, hosts["claude"]["passed"]), (0, 1))
+        self.assertEqual(hosts, self.check()[1])
+
+    def test_against_requires_a_full_commit_id_in_this_checkout(self):
+        rev = self.base()
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        self.git("tag", "PRIVATE-VALUE")
+        bad = {"absent commit": "0" * 40, "other absent commit": "f" * 40, "short": rev[:12], "name": "HEAD",
+               "tag": "PRIVATE-VALUE", "uppercase": rev.upper(), "tree": tree, "padded": rev + "\n",
+               "expression": rev[:38] + "~1", "empty": ""}
+        for name, value in bad.items():
+            with self.subTest(name):
+                self.assert_rejected("--against", value)
+
+    def test_against_rejects_incomplete_or_malformed_base_evidence(self):
+        good = baseline("codex", pick_a=(True, "current"))
+        extra = baseline("claude", pick_a=(True, "current"))
+        extra["cases"]["pick-a"]["artifact"] = "PRIVATE-ARTIFACT-TEXT"
+        text = json.dumps(baseline("claude"))
+        bad = {
+            "only codex": None,
+            "not JSON": "PRIVATE-VALUE",
+            "empty file": "",
+            "not UTF-8": b"\xff\xfe",
+            "not an object": ["private-case"],
+            "other host": baseline("codex"),
+            "old version": dict(baseline("claude"), version=0),
+            "extra key": dict(baseline("claude"), note="PRIVATE-VALUE"),
+            "extra row key": extra,
+            "list of cases": dict(baseline("claude"), cases=[]),
+            "duplicate key": text[:-1] + ', "host": "claude"}',
+        }
+        for name, data in bad.items():
+            with self.subTest(name):
+                self.assert_rejected("--against", self.base(claude=data, codex=good))
+        self.assert_rejected("--against", self.base(claude=baseline("claude")))
+
+    def test_against_reads_a_base_row_for_a_case_outside_the_catalog(self):
+        gone = {"version": 1, "host": "claude", "cases": {"private-case": {"evidence_id": "a" * 64, "passed": True}}}
+        rev = self.base(claude=gone, codex=baseline("codex"))
+        self.assertEqual(self.invoke()[0], 0)
+        self.assert_rejected("--against", rev)
+
+    def test_git_hook_environment_cannot_redirect_base_lookup(self):
+        rev = self.base(**{host: baseline(host) for host in improve.HOSTS})
+        with patch.dict(os.environ, GIT_DIR=str(self.folder / "foreign.git"), GIT_WORK_TREE=str(self.folder)):
+            self.assertEqual(self.invoke("--against", rev)[0], 0)
+
+    def test_against_fails_closed_when_git_cannot_answer(self):
+        rev = self.base(**{host: baseline(host) for host in improve.HOSTS})
+        self.assertEqual(self.invoke("--against", rev)[0], 0)
+        failed = subprocess.CompletedProcess([], 128, b"", b"PRIVATE-ERROR")
+        for name, outcome in {"missing": OSError("PRIVATE-ERROR"), "failed": failed,
+                              "slow": subprocess.TimeoutExpired("PRIVATE-VALUE", 1)}.items():
+            with self.subTest(name), patch.object(improve.subprocess, "run", side_effect=[outcome]):
+                self.assert_rejected("--against", rev)
+        real = subprocess.run
+        for failing in ("ls-tree", "blob"):
+            def run(command, failing=failing, **options):
+                return failed if failing in command else real(command, **options)
+            with self.subTest(failing), patch.object(improve.subprocess, "run", side_effect=run):
+                self.assert_rejected("--against", rev)
 
 
 class CheckedInBaselineTest(unittest.TestCase):

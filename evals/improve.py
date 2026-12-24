@@ -1,11 +1,14 @@
 """Compare saved agent eval reports with the reviewed baselines. Never calls a model or writes a file."""
 import argparse
 import json
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
 EVALS = Path(__file__).resolve().parent
+ROOT = EVALS.parent
 if str(EVALS) not in sys.path:  # python3 -I leaves the script folder off the path
     sys.path.insert(0, str(EVALS))
 
@@ -16,6 +19,7 @@ VERSION = 1
 HOSTS = ("claude", "codex")
 BASELINES = EVALS / "baselines"
 DIGEST = re.compile(r"[0-9a-f]{64}")
+COMMIT_ID = re.compile(r"[0-9a-f]{40}")
 # Evidence that no longer matches the prompt or was never collected. It
 # blocks only with --strict, so a prompt edit can merge before its rerun.
 ADVISORY = ("stale", "unmeasured")
@@ -28,9 +32,15 @@ class EvidenceError(ValueError):
 
 def read_json(path, kind):
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=run.unique_json_object)
+        raw = Path(path).read_bytes()
     except OSError as exc:
         raise EvidenceError(f"a {kind} could not be read") from exc
+    return parse_json(raw, kind)
+
+
+def parse_json(raw, kind):
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=run.unique_json_object)
     except ValueError as exc:
         raise EvidenceError(f"a {kind} is not JSON with unique keys") from exc
     if not isinstance(data, dict):
@@ -70,17 +80,65 @@ def current_evidence(cases, host):
 
 
 def load_baseline(folder, host, known):
-    data = read_json(Path(folder) / f"{host}.json", "baseline")
+    return baseline_rows(read_json(Path(folder) / f"{host}.json", "baseline"), host, known)
+
+
+def baseline_rows(data, host, known=None):
+    """Validate one host's baseline. A base revision may name cases the catalog has since dropped."""
     if set(data) != {"version", "host", "cases"} or type(data["version"]) is not int or data["version"] != VERSION:
         raise EvidenceError("a baseline has unexpected fields or an unsupported version")
     rows = data["cases"]
-    if data["host"] != host or not isinstance(rows, dict) or rows.keys() - known:
+    if data["host"] != host or not isinstance(rows, dict) or (known is not None and rows.keys() - known):
         raise EvidenceError("a baseline names another host or a case outside the catalog")
     for row in rows.values():
         if (not isinstance(row, dict) or set(row) != {"evidence_id", "passed"} or type(row["passed"]) is not bool
                 or not isinstance(row["evidence_id"], str) or not DIGEST.fullmatch(row["evidence_id"])):
             raise EvidenceError("a baseline row must hold only an evidence ID and a verdict")
     return rows
+
+
+def git_output(*args):
+    """Read from this checkout's history. Return None when git refuses, without its message."""
+    # A calling Git hook can otherwise redirect -C to a different worktree.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    try:
+        done = subprocess.run(["git", "-C", str(ROOT), *args], env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise EvidenceError("git could not read the base revision") from exc
+    return done.stdout if done.returncode == 0 else None
+
+
+def base_rows(revision):
+    """The reviewed rows of each host at a base commit. A base with neither file predates the baselines."""
+    if not isinstance(revision, str) or not COMMIT_ID.fullmatch(revision):
+        raise EvidenceError("the base revision is not a full commit ID")
+    if git_output("cat-file", "-e", revision + "^{commit}") is None:
+        raise EvidenceError("the base revision is not a commit in this checkout")
+    paths = {host: f"evals/baselines/{host}.json" for host in HOSTS}
+    listed = git_output("ls-tree", "-z", "--name-only", "--full-tree", revision, "--", *paths.values())
+    if listed is None:
+        raise EvidenceError("the baselines in the base revision could not be listed")
+    present = set(listed.decode("utf-8", "replace").split("\0")) & set(paths.values())
+    if not present:
+        return {host: {} for host in HOSTS}
+    if len(present) != len(HOSTS):
+        raise EvidenceError("the base revision holds a baseline for only one host")
+    rows = {}
+    for host, path in paths.items():
+        blob = git_output("cat-file", "blob", f"{revision}:{path}")
+        if blob is None:
+            raise EvidenceError("a base baseline could not be read")
+        rows[host] = baseline_rows(parse_json(blob, "base baseline"), host)
+    return rows
+
+
+def require_base_rows(folder, revision, cases):
+    """Refuse a change that drops or renames a reviewed row. Verdicts and fingerprints may still change."""
+    known = {case["id"] for case in cases}
+    for host, before in base_rows(revision).items():
+        if before.keys() - load_baseline(folder, host, known).keys():
+            raise EvidenceError("a baseline row reviewed in the base revision is missing")
 
 
 def load_report(path, evidence):
@@ -205,19 +263,23 @@ def main(argv=None):
                         help="a live `run.py --json` report to rescore and compare (repeatable, may be partial)")
     parser.add_argument("--strict", action="store_true", help="also fail on stale or unmeasured cases")
     parser.add_argument("--json", action="store_true", help="print case names by group instead of the summary")
+    parser.add_argument("--against", metavar="REV",
+                        help="full ID of a local base commit. Stop if a baseline row it holds is no longer present")
     parser.add_argument("--record", type=Path, metavar="REPORT_PATH",
                         help="print a replacement baseline for the report's host. Save it to a temporary file, "
                              "review it, then replace the baseline. Redirecting onto the baseline would empty it "
                              "before it is read")
     parser.add_argument("--baseline-dir", type=Path, default=BASELINES, help="folder holding claude.json and codex.json")
     args = parser.parse_args(argv)
-    if args.record and (args.check or args.report or args.strict or args.json):
-        parser.error("--record cannot be combined with --check, --report, --strict or --json")
+    if args.record and (args.check or args.report or args.strict or args.json or args.against is not None):
+        parser.error("--record cannot be combined with --check, --report, --strict, --json or --against")
     try:
         cases = load_cases()
         if args.record:
             print(json.dumps(record(args.baseline_dir, args.record, cases), indent=2, sort_keys=True))
             return 0
+        if args.against is not None:
+            require_base_rows(args.baseline_dir, args.against, cases)
         hosts = check(args.baseline_dir, args.report, cases)
     except EvidenceError as exc:
         print(f"Incomplete evidence: {exc}. Nothing was compared or recorded.", file=sys.stderr)

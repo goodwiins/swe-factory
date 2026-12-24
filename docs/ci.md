@@ -8,6 +8,8 @@ public repositories, so its jobs run side by side.
 
 - `checkout-base` runs first. A PR head that does not contain `main`, or a
   shipped change without a new version, fails here before the test jobs start.
+  In this full checkout, `evals/improve.py --check --against "$base"`
+  also rejects removal of a previously reviewed eval row from either host.
 - `packaging` (Python 3.9 and 3.12), `dashboard` and four `payload-linux`
   shards run in parallel. Packaging checks generated files, Python 3.9
   compatibility and the plugin tests. The dashboard jobs on Linux and

@@ -803,6 +803,11 @@ Follow the [continuous improvement plan](docs/plans/2026-12-23-continuous-improv
 to reproduce an incident, compare a change and review a verdict-only
 baseline. Keep the original reports private.
 
+Use `python3 -IB evals/cycle.py --expand` for an offline preview of the next
+paired test. A [live pass](docs/plans/2026-12-23-continuous-improvement.md#one-autonomous-pass)
+can confirm a failure, test a prompt correction with both hosts and ask
+Codex for an independent review. Proposed changes stay outside the checkout.
+
 ### Claude performance trace
 
 Run `python3 -I evals/claude_trace.py ~/.claude/projects --include-subagents`

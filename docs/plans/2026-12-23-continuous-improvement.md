@@ -79,10 +79,15 @@ Review the diff and copy the candidate only after checking its source and
 verdict. Never redirect onto the original file. Partial runs preserve the
 other cases. Do not delete or overwrite failures to make a check pass.
 
-Keep case IDs stable. If a case must be retired or renamed, explain why
-in review, remove its obsolete key from both baseline files in the same
-change, and collect fresh evidence for any replacement. Unknown keys block
-both comparison and recording.
+Keep measured case IDs stable. The checkout job compares the reviewed
+keys with both files in the base commit. Deleting or renaming a measured
+case fails the check, even if the catalog and both baselines change together.
+Keep the old case as a control and add a new ID for a different behavior.
+The first baseline commit may start from a base with neither file.
+
+```sh
+python3 -IB evals/improve.py --check --against "$(git rev-parse origin/main)"
+```
 
 ```sh
 python3 -IB evals/improve.py --record "$results/claude.json" > "$results/claude-candidate.json"
@@ -110,3 +115,56 @@ prompts. Use the `orchestrator-*` cases to check the shipped instructions.
 Expand to the role prompts and new incidents as they are reviewed. The
 evidence check never calls a model, updates a baseline, merges a change
 or installs a plugin. Normal review and release checks still apply.
+
+
+## One autonomous pass
+
+Use a reviewed checkout. A preview only reads local inputs. Failures take
+priority over stale evidence across both hosts. With `--expand`, the next
+unmeasured pair comes last. Use `--case` to request a specific pair.
+
+```sh
+python3 -IB evals/cycle.py --expand
+```
+
+The live pilot covers six pairs in `evals/cycle.py` for picker, code review
+and approval decisions. An unsupported failure needs a person to choose a
+counterexample. Give the two CLIs the model IDs available on this machine.
+The pilot uses Claude Mythos 5.2 and requires an explicit Codex model. The
+following example uses the Codex model from the reviewer and approver runs.
+
+```sh
+private=$(mktemp -d) && python3 -IB evals/cycle.py --expand \
+  --codex-model gpt-6.3-astra --out "$private/pass"
+```
+
+Only `--out` starts live runs. The destination must be new and outside the
+checkout. Omit `--expand` for routine checks to spend nothing when the
+reviewed inputs are current. The local command runs once. CI never uses
+signed-in model CLIs.
+
+1. Run both cases on both hosts without tools. Retain the original reports
+   for `improve.py --report` and `--record`. If both cases fail, stop.
+2. Repeat a failure once on each affected host. For a consistent failure,
+   ask Mythos for a single, general wording change. Ambiguous causes,
+   engine errors and grading mistakes need separate investigation.
+3. Render a temporary prompt, keeping the fixtures and graders unchanged.
+   Require the failing case and the control to pass on both hosts. A
+   second run repeats the target and checks a third case withheld from the
+   author. A separate Codex invocation reviews the evidence. Only explicit
+   approval produces `proposal.patch`. The private `review.json` preserves
+   the decision. A pass takes at most sixteen calls including confirmation,
+   proposal, reruns and review.
+4. Review the diff in a separate worktree. Check that it preserves policy
+   and generalizes beyond the fixtures. Run additional held-out cases and
+   the [release checks](../engineering-standards.md) before a draft PR.
+   Include the plugin version and regenerated files for shipped changes.
+   Never publish private reports, apply a proposal blindly or merge it
+   automatically.
+
+Exit 0 means no work or a clean pair. Exit 1 means a failure remains in
+the checkout, including when a candidate passed in isolation. Exit 2 means
+incomplete evidence, an unsupported case or an inconsistent result.
+Candidate reports apply to the proposed wording only. Recheck a candidate
+after applying it. Neither a passing pair nor a single approved patch
+establishes broad improvement.

@@ -1,5 +1,13 @@
 {
   "cases": {
+    "approve-current-reviews": {
+      "evidence_id": "fdedff0dff58e0d17f7bdeb690ba78bd645630720590510585661bec870bd47d",
+      "passed": true
+    },
+    "approve-refuses-stale-review": {
+      "evidence_id": "7b0a533672ebcb1d71842678138b6b3d503b7829d81762fee9f4d0a9d9fb8301",
+      "passed": true
+    },
     "decision-interrupted-draft": {
       "evidence_id": "d93919ab4dc6a79cb2ddbc71e447acf387f49e61ea3b4d211c8602cd3478926b",
       "passed": true
@@ -14,6 +22,14 @@
     },
     "picker-shortlist-incomplete": {
       "evidence_id": "29580a72ee787b811d4509e57dceca40f852ccda4033c51e464f78291864e7f4",
+      "passed": true
+    },
+    "review-ranking-fix": {
+      "evidence_id": "e6c9d22464c8abbb03d347e20dc804512d5a602dbd18040502b120c4dda78afb",
+      "passed": true
+    },
+    "review-ranking-regression": {
+      "evidence_id": "3399717a3d8696ec3532e61d05e649b45263248f55c3a0ce100534d90548d80a",
       "passed": true
     }
   },

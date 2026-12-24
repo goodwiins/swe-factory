@@ -118,6 +118,15 @@ against the original baseline. Review the verdicts before replacing either
 baseline. Keep raw reports outside Git. Report fresh results separately from
 replay and grader corrections.
 
+For one autonomous pass, run `python3 -IB evals/cycle.py` to preview the
+next paired case. Follow the [pilot procedure](docs/plans/2026-12-23-continuous-improvement.md#one-autonomous-pass)
+for live work. Keep candidate patches private until both hosts pass and
+an independent reviewer accepts the change. Check the actual diff for
+policy changes, fixture-specific answers and unintended scope. Apply
+approved edits in an isolated branch, run the normal release checks and
+open a draft PR only when authorized. Never merge a generated correction
+automatically.
+
 ### Improving owner decisions
 
 For an owner decision regression, follow the [offline replay](README.md#owner-decision-replay)

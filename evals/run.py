@@ -177,7 +177,7 @@ def orchestrator_rules(host):
     return "\n\n".join(path.read_text(encoding="utf-8") for path in files)
 
 
-def render_prompt(case, host="claude"):
+def render_prompt(case, host="claude", *, prompt_file=None):
     role = case["role"]
     context = (EVALS / "cases" / case["input"]).read_text(encoding="utf-8")
     context = Template(context).substitute(head=HEAD, base=BASE, **case.get("values", {}))
@@ -197,7 +197,7 @@ def render_prompt(case, host="claude"):
             context,
         )
     if role == "picker":
-        skill_file = PAYLOAD / "skills/swe-factory/loop.md"
+        skill_file = prompt_file or PAYLOAD / "skills/swe-factory/loop.md"
         rules = FACTORY.section(skill_file.read_text(encoding="utf-8"), "Autonomous mode: `/swe-factory next`")
         if not rules:
             raise RuntimeError("missing autonomous picker instructions")
@@ -206,7 +206,7 @@ def render_prompt(case, host="claude"):
             + rules + "\n\nBegin with the requested issue ID or NONE on its own line.",
             context,
         )
-    agent_file = PAYLOAD / "agents" / f"factory-{role}.md"
+    agent_file = prompt_file or PAYLOAD / "agents" / f"factory-{role}.md"
     _, _, role_prompt = agent_file.read_text(encoding="utf-8").partition("\n---\n")
     if not role_prompt.strip():
         raise RuntimeError(f"missing role prompt in {agent_file.name}")
@@ -249,10 +249,15 @@ def evidence_id(case, host, rendered=None):
 
 
 def run_claude(claude, model, case, scratch):
-    system_prompt, context = render_prompt(case)
+    rendered = render_prompt(case)
+    budget = COMMAND_BUDGET_USD if case.get("mode") == "command" else CASE_BUDGET_USD
+    return {**ask_claude(claude, model, scratch, *rendered, budget),
+            "evidence_id": evidence_id(case, "claude", rendered)}
+
+
+def ask_claude(claude, model, scratch, system_prompt, context, budget=CASE_BUDGET_USD):
     system_file = scratch / "role.md"
     system_file.write_text(system_prompt, encoding="utf-8")
-    budget = COMMAND_BUDGET_USD if case.get("mode") == "command" else CASE_BUDGET_USD
     command = [
         claude, "--print", "--output-format", "json", "--safe-mode", "--strict-mcp-config",
         "--no-session-persistence", "--no-chrome", "--tools", "", "--model", model,
@@ -278,7 +283,6 @@ def run_claude(claude, model, case, scratch):
         raise RuntimeError("Claude returned an empty artifact")
     return {
         "artifact": artifact,
-        "evidence_id": evidence_id(case, "claude", (system_prompt, context)),
         "models": sorted(result.get("modelUsage") or {}),
         "cost_usd": result.get("total_cost_usd"),
         "duration_ms": result.get("duration_ms"),
@@ -311,7 +315,12 @@ def codex_artifact(events):
 
 
 def run_codex(codex, model, case, scratch):
-    system_prompt, context = render_prompt(case, "codex")
+    rendered = render_prompt(case, "codex")
+    return {**ask_codex(codex, model, scratch, *rendered),
+            "evidence_id": evidence_id(case, "codex", rendered)}
+
+
+def ask_codex(codex, model, scratch, system_prompt, context):
     command = [
         codex, "exec", "--json", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
         "--sandbox", "read-only", "--disable", "plugins", "--disable", "hooks", "--disable", "shell_tool",
@@ -332,7 +341,6 @@ def run_codex(codex, model, case, scratch):
     if process.returncode:
         raise RuntimeError(f"Codex did not complete (exit {process.returncode})")
     return {"models": [model] if model else [], "duration_ms": round((time.monotonic() - started) * 1000),
-            "evidence_id": evidence_id(case, "codex", (system_prompt, context)),
             **codex_artifact(process.stdout)}
 
 
