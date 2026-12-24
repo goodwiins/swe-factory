@@ -307,29 +307,35 @@ def test_refused_reopen_restores_question_for_a_fresh_grant(prepare, signer, esc
     assert F.save is save
 
 
-@pytest.mark.parametrize("interrupted", [False, True])
-def test_lost_reopen_receipt_stops_without_replaying_or_advancing(prepare, signer, esc, interrupted):
+@pytest.mark.parametrize("error", [
+    ValueError("wrong shared update receipt"),
+    KeyboardInterrupt("update interrupted"),
+    OSError("connection lost after update"),
+    SystemExit(5),
+])
+def test_lost_reopen_receipt_stops_without_replaying_or_advancing(prepare, signer, esc, jobs, error):
     consumer = prepare()
     grant = issue(consumer, signer)
     update = consumer.update
+    decision = jobs / "j/decision.md"
+    original = decision.read_bytes()
 
     def lost_reply(previous, payload):
         receipt = update(previous, payload)
         if json.loads(payload)["phase"] != "approve":
             return receipt
-        if interrupted:
-            raise KeyboardInterrupt("update interrupted")
-        return None
+        if isinstance(error, ValueError):
+            return None
+        raise error
 
     consumer.update = lost_reply
-    error = (KeyboardInterrupt("update interrupted") if interrupted
-             else ValueError("wrong shared update receipt"))
     with pytest.raises(type(error), match=str(error)):
         consumer.apply(grant)
     assert esc.events == ["waive", "comment", "answers", "reopen"]
     assert esc.get("j")["rev"] == consumer.checkpoint.revision + 1
     assert consumer.checkpoint.revision == consumer.plan.target.revision + 2
     assert not signer.pending(grant["nonce"], grant["issued"]).exists()
+    assert not decision.exists() and (jobs / "j/decision-1.md").read_bytes() == original
     with pytest.raises(ValueError, match="pending shared update requires independent reconciliation"):
         consumer.checkpoints.load()
 

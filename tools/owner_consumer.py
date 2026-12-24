@@ -195,6 +195,7 @@ class _SignedStore:
         self.current = expected["state_sha256"]
         self.signature = confirmed["shadow_signature"]
         self.cache = consumer.engine.write_local
+        self.update_attempted = False
 
     def __getattr__(self, name):
         return getattr(self.store, name)
@@ -246,6 +247,7 @@ class _SignedStore:
         self._before_publish(candidate)
         new_digest = digest(payload)
         with self.journal.updating(target, self.current, successor, new_digest):
+            self.update_attempted = True
             self._publish(target, successor, payload)
         self.current = new_digest
         self.signature = signature
@@ -394,21 +396,32 @@ class ResolveConsumer:
             spent = True
             return True
 
-        # cmd_reopen restores its archived decision only on OSError or
-        # SystemExit. Let adapter refusals and interrupts take that rollback path,
-        # then propagate the original error without retrying the mutation.
+        # cmd_reopen restores its archive on OSError or SystemExit. Use that
+        # rollback before a provider update. After an attempt, keep the archive
+        # until the pending checkpoint and shared state are reconciled.
         class ReopenSaveError(OSError):
+            pass
+
+        class ReopenUpdateError(Exception):
             pass
 
         save = runtime.save
 
         def save_with_rollback(data, **kwargs):
+            if not spent or data.get("phase") != "approve":
+                return save(data, **kwargs)
+            writer = runtime.STORE
+            writer.update_attempted = False
             try:
                 return save(data, **kwargs)
-            except (Exception, KeyboardInterrupt) as exc:
-                if not spent or data.get("phase") != "approve" or isinstance(exc, OSError):
-                    raise
-                raise ReopenSaveError() from exc
+            except (Exception, KeyboardInterrupt, SystemExit) as exc:
+                rolls_back = isinstance(exc, (OSError, SystemExit))
+                if writer.update_attempted:
+                    if rolls_back:
+                        raise ReopenUpdateError() from exc
+                elif not rolls_back:
+                    raise ReopenSaveError() from exc
+                raise
 
         # The dispatcher uses module globals. This private instance must be
         # dedicated to one command. Never install this in a shared runtime.
@@ -417,7 +430,7 @@ class ResolveConsumer:
             runtime.dispatch(runtime.repo_flag(expected["argv"]))
             if not spent:
                 raise ValueError("resolve did not check the grant")
-        except ReopenSaveError as failure:
+        except (ReopenSaveError, ReopenUpdateError) as failure:
             raise failure.__cause__
         finally:
             runtime.save = save
