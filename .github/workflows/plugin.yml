@@ -55,7 +55,8 @@ jobs:
             --job-number "$GITHUB_RUN_NUMBER" --output evidence/checkout-evidence.json
           cat evidence/checkout-evidence.json
           echo "base=$base" >> "$GITHUB_OUTPUT"
-          macos=$(jq .macos_required evidence/checkout-evidence.json)
+          macos=$(python3 -I -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["macos_required"]))' \
+            < evidence/checkout-evidence.json)
           # The first parent can hide earlier commits, so a manual run needs the Mac.
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             macos=true

@@ -336,8 +336,16 @@ def test_the_github_jobs_cover_every_payload_file(tmp_path):
 def test_the_whole_dashboard_suite_runs_on_a_mac():
     workflow = (ROOT / ".github" / "workflows" / "plugin.yml").read_text(encoding="utf-8")
     job = re.search(r"\n  dashboard:\n(.*?)\n  payload-linux:\n", workflow, re.S).group(1)
-    assert "runs-on: ${{ matrix.os }}" in job and "os: [ubuntu-latest, macos-latest]" in job
-    assert re.search(r"-m pytest ui/tests -q", job) and " if: " not in job
+    assert "\n    runs-on: ${{ matrix.os }}\n" in job
+    # The whole block, so that an exclude or include cannot drop the Mac.
+    assert re.search(r"\n    strategy:\n(.*?)\n    \w", job, re.S).group(1).split("\n") == [
+        "      fail-fast: false",
+        "      matrix:",
+        "        os: [ubuntu-latest, macos-latest]",
+    ]
+    assert "-m pytest ui/tests -q" in job
+    # No condition on the job or a step, wherever its expression is written.
+    assert not re.search(r"""^ *(?:- +)?["']?if["']? *:""", job, re.M)
 
 
 def test_the_lister_matches_pytest_on_the_payload_tests(fake_circleci, tmp_path):
