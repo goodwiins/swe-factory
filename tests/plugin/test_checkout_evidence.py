@@ -335,9 +335,9 @@ def test_unsigned_optional_change_still_requires_current_pr_pins(checkout, signe
 
 
 @pytest.fixture
-def live_check(checkout, signer, tmp_path, monkeypatch):
+def live_check(checkout, signer, tmp_path, monkeypatch, request):
     repo, git, _ = checkout
-    linux, mac = artifacts(checkout, tmp_path)
+    linux, mac = artifacts(checkout, tmp_path, getattr(request, "param", "payload/factory/bin/factory"))
     allowed, sign = signer
     sign(mac)
     args = trusted_args(git, allowed) + ["--github-pr", "7"]
@@ -367,11 +367,29 @@ def live_check(checkout, signer, tmp_path, monkeypatch):
     gh.write_text(f"""#!{sys.executable} -I
 import json, sys
 from pathlib import Path
-assert sys.argv[1:-1] == ["api", "--hostname", "github.com", "--method", "GET"]
+assert sys.argv[1:5] == ["api", "--hostname", "github.com", "--method"]
 root = Path(__file__).parent
 assert Path.cwd() != root / "repo"
 assert sys.argv[-1].startswith("repos/{slug}/")
 route = sys.argv[-1].split("/", 3)[3]
+method = sys.argv[5]
+if method != "GET":
+    assert sys.argv[6:-1] == ["--input", "-"]
+    body = json.load(sys.stdin)
+    with (root / "writes").open("a") as log:
+        print(json.dumps([method, route, body]), file=log)
+    reply = dict(id=99, app=dict(id=1234), name="macOS/trusted", head_sha="{head}",
+                 external_id="pr:7:base:{base}:actions:42:attempt:1")
+    reply.update(body)
+    override = root / method
+    if override.exists():
+        replacement = json.loads(override.read_text())
+        if replacement is None:
+            sys.exit(1)
+        reply.update(replacement)
+    print(json.dumps(reply))
+    sys.exit(0)
+assert len(sys.argv) == 7
 calls = root / "calls"
 prior = calls.read_text().splitlines() if calls.exists() else []
 with calls.open("a") as log:
@@ -382,12 +400,131 @@ print(json.dumps(reply))
     gh.chmod(0o700)
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
 
-    def check(after=None):
+    def check(after=None, *, publish=None, omit_mac=False, full=False):
         (tmp_path / "calls").unlink(missing_ok=True)
+        (tmp_path / "writes").unlink(missing_ok=True)
         (tmp_path / "responses").write_text(json.dumps([routes, routes if after is None else after]))
-        return verify(repo, linux, mac, *args)
+        options = args.copy()
+        if publish is not None:
+            options.extend(["--publish-check", publish])
+        if full:
+            options.append("--full")
+        return verify(repo, linux, *([] if omit_mac else [mac]), *options)
 
     return check, routes, linux
+
+
+def writes(tmp_path):
+    path = tmp_path / "writes"
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+@pytest.mark.parametrize("live_check,optional", [
+    ("payload/factory/bin/factory", False), ("docs/ci.md", True),
+], indirect=["live_check"])
+def test_publish_only_verified_result_for_pinned_head(live_check, tmp_path, optional):
+    check, routes, _ = live_check
+    result = check(publish="1234", omit_mac=optional)
+    assert result.returncode == 0, result.stderr
+    start, finish = writes(tmp_path)
+    pr = routes["pulls/7"]
+    assert start == ["POST", "check-runs", {
+        "head_sha": pr["head"]["sha"], "name": "macOS/trusted", "status": "in_progress",
+        "external_id": f"pr:7:base:{pr['base']['sha']}:actions:42:attempt:1",
+    }]
+    assert finish[:2] == ["PATCH", "check-runs/99"]
+    assert finish[2]["conclusion"] == "success" and finish[2]["status"] == "completed"
+    assert (tmp_path / "calls").read_text().splitlines() == list(routes) * 2
+    assert "macOS/trusted" in result.stdout
+
+
+@pytest.mark.parametrize("problem", ["missing", "unsigned", "insufficient", "failed", "stale", "replaced"])
+def test_bad_evidence_completes_check_as_failure(live_check, signer, tmp_path, problem):
+    check, routes, _ = live_check
+    mac = tmp_path / "macos-result.json"
+    after = json.loads(json.dumps(routes))
+    if problem == "unsigned":
+        mac.with_suffix(".json.sig").unlink()
+    if problem == "failed":
+        mac.write_text(json.dumps(dict(json.loads(mac.read_text()), result="failed")))
+        signer[1](mac)
+    if problem == "stale":
+        after["git/ref/heads/main"]["object"]["sha"] = "a" * 40
+    if problem == "replaced":
+        next(v for v in after.values() if "workflow_runs" in v)["workflow_runs"][0]["run_attempt"] += 1
+    result = check(after, publish="1234", omit_mac=problem == "missing", full=problem == "insufficient")
+    assert result.returncode == 1 and not result.stdout
+    start, finish = writes(tmp_path)
+    assert start[2]["status"] == "in_progress"
+    assert finish[:2] == ["PATCH", "check-runs/99"]
+    assert finish[2]["conclusion"] == "failure"
+    assert str(tmp_path) not in json.dumps(finish)
+
+
+@pytest.mark.parametrize("override", [
+    {"app": {"id": 67}}, {"head_sha": "a" * 40}, {"id": True}, {"external_id": "wrong"},
+    {"name": "other"}, {"status": "completed"},
+])
+def test_no_success_write_to_unexpected_check(live_check, tmp_path, override):
+    check, _, _ = live_check
+    (tmp_path / "POST").write_text(json.dumps(override))
+    result = check(publish="1234")
+    assert result.returncode == 1 and not result.stdout
+    assert [method for method, _, _ in writes(tmp_path)] == ["POST"]
+
+
+def test_publish_needs_live_pins_and_dedicated_app(live_check, tmp_path):
+    check, routes, linux = live_check
+    assert verify(tmp_path / "repo", linux, "--publish-check", "1234").returncode != 0
+    for app in ("0", "-1", "67", "15368", "invalid"):
+        assert check(publish=app).returncode != 0
+        assert not writes(tmp_path)
+    routes["pulls/7"]["state"] = "closed"
+    assert check(publish="1234").returncode != 0
+    assert not writes(tmp_path)
+
+
+def test_unfinished_actions_run_cannot_publish(live_check, tmp_path):
+    check, routes, _ = live_check
+    run = next(v for v in routes.values() if "check_runs" in v)["check_runs"][0]
+    run.update(status="in_progress", conclusion=None)
+    result = check(publish="1234")
+    assert result.returncode == 1 and "Expected a successful Actions job" in result.stderr
+    assert not writes(tmp_path)
+
+
+@pytest.mark.parametrize("method,override", [
+    ("POST", None), ("PATCH", None), ("PATCH", {"id": 100}), ("PATCH", {"conclusion": "failure"}),
+])
+def test_publish_requires_delivery_confirmation(live_check, tmp_path, method, override):
+    check, _, _ = live_check
+    (tmp_path / method).write_text(json.dumps(override))
+    result = check(publish="1234")
+    assert result.returncode == 1 and not result.stdout and "Traceback" not in result.stderr
+    assert len(writes(tmp_path)) == (1 if method == "POST" else 2)
+
+
+def test_staged_ruleset_binds_both_apps_to_current_main(checkout, tmp_path):
+    repo, _, _ = checkout
+    result = verify(repo, "--print-ruleset", "1234")
+    assert result.returncode == 0, result.stderr
+    policy = json.loads(result.stdout)
+    assert policy["enforcement"] == "disabled" and policy["target"] == "branch"
+    assert policy["conditions"] == {"ref_name": {"include": ["refs/heads/main"], "exclude": []}}
+    assert not policy["bypass_actors"]
+    pull, required = policy["rules"]
+    assert pull["type"] == "pull_request"
+    assert required["type"] == "required_status_checks"
+    params = required["parameters"]
+    assert params["strict_required_status_checks_policy"] is True
+    assert params["required_status_checks"] == [
+        {"context": "ci", "integration_id": 15368},
+        {"context": "macOS/trusted", "integration_id": 1234},
+    ]
+    for bad in ("-1", "0", "67", "15368"):
+        assert verify(repo, "--print-ruleset", bad).returncode != 0
+    assert verify(repo, "--print-ruleset", "1234", "evidence.json").returncode != 0
+    assert not writes(tmp_path)
 
 
 def test_live_pr_check_reads_twice_around_the_signed_evidence(live_check, tmp_path):
@@ -395,6 +532,7 @@ def test_live_pr_check_reads_twice_around_the_signed_evidence(live_check, tmp_pa
     result = check()
     assert result.returncode == 0 and "signature verified" in result.stdout, result.stderr
     assert (tmp_path / "calls").read_text().splitlines() == list(routes) * 2
+    assert not writes(tmp_path)
     record = json.loads(linux.read_text())
     linux.write_text(json.dumps(dict(record, job_number="99")))
     assert check().returncode == 1
