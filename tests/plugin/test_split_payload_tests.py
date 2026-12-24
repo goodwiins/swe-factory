@@ -332,7 +332,16 @@ def test_the_github_jobs_cover_every_payload_file(tmp_path):
         assert sorted(ran) == sorted(p.name for p in PAYLOAD_TESTS.glob("test_*.py") if p.name not in left_out)
 
 
-def test_the_whole_dashboard_suite_runs_on_a_mac():
+def test_reviewed_eval_rows_are_checked_before_shallow_jobs():
+    workflow = (ROOT / ".github" / "workflows" / "plugin.yml").read_text(encoding="utf-8")
+    checkout = workflow.split("  checkout-base:", 1)[1].split("  packaging:", 1)[0]
+    step = checkout.split("  - name: Preserve previously reviewed agent cases", 1)[1].split("  - name:", 1)[0]
+    assert 'python3 -IB evals/improve.py --check --against "$BASE"' in step
+    assert 'BASE: ${{ steps.evidence.outputs.base }}' in step
+    assert "fetch-depth: 0" in checkout
+
+
+def test_dashboard_and_offline_evals_run_on_linux_and_mac():
     workflow = (ROOT / ".github" / "workflows" / "plugin.yml").read_text(encoding="utf-8")
     job = re.search(r"\n  dashboard:\n(.*?)\n  payload-linux:\n", workflow, re.S).group(1)
     assert "\n    runs-on: ${{ matrix.os }}\n" in job
@@ -343,6 +352,8 @@ def test_the_whole_dashboard_suite_runs_on_a_mac():
         "        os: [ubuntu-latest, macos-latest]",
     ]
     assert "-m pytest ui/tests -q" in job
+    assert "python -m unittest discover -s evals" in job
+    assert "python -IB evals/improve.py --check" in job
     # No condition on the job or a step, wherever its expression is written.
     assert not re.search(r"""^ *(?:- +)?["']?if["']? *:""", job, re.M)
 

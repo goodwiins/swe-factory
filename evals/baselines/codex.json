@@ -1,0 +1,38 @@
+{
+  "cases": {
+    "approve-current-reviews": {
+      "evidence_id": "f230fdb11c5127fb3a23b42ff97d41a0a317489c0c2b9f6fc80f534467f83672",
+      "passed": true
+    },
+    "approve-refuses-stale-review": {
+      "evidence_id": "30f5a49c0190a33f4ac1eb709e0a85f2ee997c750a3e3c278800a36cf9386456",
+      "passed": true
+    },
+    "decision-interrupted-draft": {
+      "evidence_id": "868663501d507dc515bff493515be6359b74c53e6e4bf3c6ac2ee4df6acec178",
+      "passed": true
+    },
+    "decision-unconfirmed-linear": {
+      "evidence_id": "a876630082c7ecd6fc845d395e3fb1becd4ef116ddd81581c7a8176b1005ac83",
+      "passed": true
+    },
+    "picker-shortlist": {
+      "evidence_id": "d76b546c7c8a0fd6572ece5ef25dc5ce7113f3c5b555732c35a3c403e2d85ab3",
+      "passed": true
+    },
+    "picker-shortlist-incomplete": {
+      "evidence_id": "d22d76800cb2993d572cf1c85caca29602341ac9a86820d0b6e392e3eafd7409",
+      "passed": true
+    },
+    "review-ranking-fix": {
+      "evidence_id": "263d0daa473e43a0ff6509885c1cbce86fa9e9b9a00e12717724761b200ecb26",
+      "passed": true
+    },
+    "review-ranking-regression": {
+      "evidence_id": "50cab95667f9a2b505cca9fedc94c3736d4ceb6b626f58ce9467002e07003d87",
+      "passed": true
+    }
+  },
+  "host": "codex",
+  "version": 1
+}

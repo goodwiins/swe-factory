@@ -56,7 +56,7 @@ iterating, then run each affected suite on the final tree.
 | Area | Check |
 | --- | --- |
 | Runtime, guards or agent behavior | Focus with a matching pytest expression such as `./run-tests.sh -k guard -x`, then run `./run-tests.sh` in its isolated home. |
-| Agent prompts, eval cases or grading | Run `uv run --no-project --python 3.12 python -m unittest discover -s evals -p 'test_*.py'`. Report offline results separately from fresh model runs. |
+| Agent prompts, eval cases or grading | Run `uv run --no-project --python 3.12 python -m unittest discover -s evals -p 'test_*.py'`. Run `python3 -IB evals/improve.py --check` and follow the [comparison plan](plans/2026-12-23-continuous-improvement.md). Report offline results separately from fresh model runs. |
 | Tracked Python, including executable scripts | `uv run --no-project --python 3.9 python .circleci/compile-py39.py` |
 | Plugin build, sync or host integration | Run the plugin tests below on both CI interpreters. |
 | Packaged files | `/usr/bin/python3 -I scripts/build-plugin --check` |

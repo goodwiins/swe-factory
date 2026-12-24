@@ -1,8 +1,10 @@
 """Run and score synthetic jobs against the SWE Factory role prompts."""
 
 import argparse
+import hashlib
 import importlib.machinery
 import importlib.util
+import inspect
 import json
 import re
 import shutil
@@ -174,7 +176,7 @@ def orchestrator_rules(host):
     return "\n\n".join(path.read_text(encoding="utf-8") for path in files)
 
 
-def render_prompt(case, host="claude"):
+def render_prompt(case, host="claude", *, prompt_file=None):
     role = case["role"]
     context = (EVALS / "cases" / case["input"]).read_text(encoding="utf-8")
     context = Template(context).substitute(head=HEAD, base=BASE, **case.get("values", {}))
@@ -194,7 +196,7 @@ def render_prompt(case, host="claude"):
             context,
         )
     if role == "picker":
-        skill_file = PAYLOAD / "skills/swe-factory/loop.md"
+        skill_file = prompt_file or PAYLOAD / "skills/swe-factory/loop.md"
         rules = FACTORY.section(skill_file.read_text(encoding="utf-8"), "Autonomous mode: `/swe-factory next`")
         if not rules:
             raise RuntimeError("missing autonomous picker instructions")
@@ -203,7 +205,7 @@ def render_prompt(case, host="claude"):
             + rules + "\n\nBegin with the requested issue ID or NONE on its own line.",
             context,
         )
-    agent_file = PAYLOAD / "agents" / f"factory-{role}.md"
+    agent_file = prompt_file or PAYLOAD / "agents" / f"factory-{role}.md"
     _, _, role_prompt = agent_file.read_text(encoding="utf-8").partition("\n---\n")
     if not role_prompt.strip():
         raise RuntimeError(f"missing role prompt in {agent_file.name}")
@@ -218,11 +220,41 @@ def render_prompt(case, host="claude"):
     return system_prompt, context
 
 
+def engine_digests():
+    # The engine executes these helpers in the same namespace, in order.
+    folder = PAYLOAD / "factory/bin"
+    paths = [folder / "factory", *(folder / "helper" / f"{p}.py" for p in FACTORY.HELPER_PARTS)]
+    return tuple(hashlib.sha256(path.read_bytes()).hexdigest() for path in paths)
+
+
+def evidence_id(case, host, rendered=None):
+    """Bind a live verdict to the exact prompt sent, the case and its grading inputs."""
+    role = case["role"]
+    if rendered is None:
+        rendered = render_prompt(case, host)
+    inputs = [host, case, rendered, GRADERS[evaluate]]
+    if role == "orchestrator":
+        inputs.extend([DECISIONS, GRADERS[unique_json_object]])
+    else:
+        inputs.append(GRADERS[SCORERS[role]])
+        if role != "picker":
+            inputs.extend([GRADERS[matches_all], GRADERS[unique_json_object]])
+    if role != "picker":
+        inputs.extend(ENGINE)
+    encoded = json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def run_claude(claude, model, case, scratch):
-    system_prompt, context = render_prompt(case)
+    rendered = render_prompt(case)
+    budget = COMMAND_BUDGET_USD if case.get("mode") == "command" else CASE_BUDGET_USD
+    return {**ask_claude(claude, model, scratch, *rendered, budget),
+            "evidence_id": evidence_id(case, "claude", rendered)}
+
+
+def ask_claude(claude, model, scratch, system_prompt, context, budget=CASE_BUDGET_USD):
     system_file = scratch / "role.md"
     system_file.write_text(system_prompt, encoding="utf-8")
-    budget = COMMAND_BUDGET_USD if case.get("mode") == "command" else CASE_BUDGET_USD
     command = [
         claude, "--print", "--output-format", "json", "--safe-mode", "--strict-mcp-config",
         "--no-session-persistence", "--no-chrome", "--tools", "", "--model", model,
@@ -280,7 +312,12 @@ def codex_artifact(events):
 
 
 def run_codex(codex, model, case, scratch):
-    system_prompt, context = render_prompt(case, "codex")
+    rendered = render_prompt(case, "codex")
+    return {**ask_codex(codex, model, scratch, *rendered),
+            "evidence_id": evidence_id(case, "codex", rendered)}
+
+
+def ask_codex(codex, model, scratch, system_prompt, context):
     command = [
         codex, "exec", "--json", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
         "--sandbox", "read-only", "--disable", "plugins", "--disable", "hooks", "--disable", "shell_tool",
@@ -360,6 +397,13 @@ def evaluate(cases, executable, model, replay, *, host="claude", cli_version=Non
                 row.update(status="error", error=f"decision fixture exited {exc.code}")
             results.append(row)
     return results
+
+
+# Capture the grading code on import. A model call can outlive an edit to
+# the source files, while this process keeps using the already loaded code.
+GRADERS = {fn: inspect.getsource(fn) for fn in (evaluate, unique_json_object, matches_all, *SCORERS.values())}
+DECISIONS = hashlib.sha256((EVALS / "decision_fixtures.py").read_bytes()).hexdigest()
+ENGINE = engine_digests()
 
 
 def main():

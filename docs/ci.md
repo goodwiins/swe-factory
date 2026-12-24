@@ -8,10 +8,14 @@ public repositories, so its jobs run side by side.
 
 - `checkout-base` runs first. A PR head that does not contain `main`, or a
   shipped change without a new version, fails here before the test jobs start.
+  In this full checkout, `evals/improve.py --check --against "$base"`
+  also rejects removal of a previously reviewed eval row from either host.
 - `packaging` (Python 3.9 and 3.12), `dashboard` and four `payload-linux`
   shards run in parallel. Packaging checks generated files, Python 3.9
-  compatibility and the plugin tests. The dashboard and offline eval grader
-  run on Linux and macOS with Node 24.
+  compatibility and the plugin tests. The dashboard jobs on Linux and
+  macOS run the offline eval tests, check the [reviewed agent results](../README.md#continuous-improvement)
+  and run the dashboard tests with Node 24. Recorded failures and invalid
+  evidence fail the job. Stale and unmeasured cases are advisory.
 - Four `payload-macos` shards run the whole payload suite on a Mac,
   including the seven verifier files. They are skipped when
   `checkout-evidence.py` reports `macos_required: false`. A push to `main` is

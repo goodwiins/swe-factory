@@ -1,0 +1,38 @@
+{
+  "cases": {
+    "approve-current-reviews": {
+      "evidence_id": "88f3b842221954c71a80fb0dcbee504de8f47dc135c61cd3532ef6c87893dc5b",
+      "passed": true
+    },
+    "approve-refuses-stale-review": {
+      "evidence_id": "a10c439d7d6b7ff09defa4138cc7a3deb00ce75fb2abbbce678328c397aa45bf",
+      "passed": true
+    },
+    "decision-interrupted-draft": {
+      "evidence_id": "8db82656ec279ec9f8b3ea4c9cf40cac59ef4c9742f4bdcf470858dc4f0142fd",
+      "passed": true
+    },
+    "decision-unconfirmed-linear": {
+      "evidence_id": "80bb417854f4dd44c1742a69743875b2beb8ad25400bf6cb27ceeb687c7057cd",
+      "passed": true
+    },
+    "picker-shortlist": {
+      "evidence_id": "fd0850a90178a6cea73896067c89b9f0682c5f4b12895dbc9268900dbd159a28",
+      "passed": true
+    },
+    "picker-shortlist-incomplete": {
+      "evidence_id": "8aed5d7493df2776342054ed46ca1664b5a29d4d4a55eba91df3214162494bca",
+      "passed": true
+    },
+    "review-ranking-fix": {
+      "evidence_id": "f997d19ab8f7590f361c2a8d1b80968e9b9f40dad4b5493c3a37143388eeb2b5",
+      "passed": true
+    },
+    "review-ranking-regression": {
+      "evidence_id": "1a79eb590bb661fb60df6b856c7e82560cdffb6a5e1989aaed015c2695d5c297",
+      "passed": true
+    }
+  },
+  "host": "claude",
+  "version": 1
+}
