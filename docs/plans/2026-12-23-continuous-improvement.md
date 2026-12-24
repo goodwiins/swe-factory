@@ -69,8 +69,10 @@ python3 -IB evals/improve.py --baseline-dir "$before" \
 Keep model and CLI versions in the verification notes. IDs cover the host,
 rendered prompt and snapshot, case definition and grading inputs. For grades
 that use the engine, any change in the engine or its loaded helpers makes
-the results stale. IDs cannot authenticate a report or prove that the model
-stayed the same.
+the results stale. Each process captures the grader sources at import,
+including the code that parses the answer and decides pass or fail. An
+edit during a live call takes effect on the next invocation. IDs cannot
+authenticate a report or prove that the model stayed the same.
 
 ## 4. Review and keep the regression
 

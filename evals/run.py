@@ -12,7 +12,6 @@ import subprocess
 import sys
 import tempfile
 import time
-from functools import lru_cache
 from pathlib import Path
 from string import Template
 
@@ -221,9 +220,11 @@ def render_prompt(case, host="claude", *, prompt_file=None):
     return system_prompt, context
 
 
-@lru_cache(maxsize=None)
-def source_digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def engine_digests():
+    # The engine executes these helpers in the same namespace, in order.
+    folder = PAYLOAD / "factory/bin"
+    paths = [folder / "factory", *(folder / "helper" / f"{p}.py" for p in FACTORY.HELPER_PARTS)]
+    return tuple(hashlib.sha256(path.read_bytes()).hexdigest() for path in paths)
 
 
 def evidence_id(case, host, rendered=None):
@@ -231,19 +232,15 @@ def evidence_id(case, host, rendered=None):
     role = case["role"]
     if rendered is None:
         rendered = render_prompt(case, host)
-    inputs = [host, case, rendered]
+    inputs = [host, case, rendered, GRADERS[evaluate]]
     if role == "orchestrator":
-        inputs.extend([source_digest(EVALS / "decision_fixtures.py"), inspect.getsource(unique_json_object)])
+        inputs.extend([DECISIONS, GRADERS[unique_json_object]])
     else:
-        inputs.append(inspect.getsource(SCORERS[role]))
+        inputs.append(GRADERS[SCORERS[role]])
         if role != "picker":
-            inputs.extend([inspect.getsource(matches_all), inspect.getsource(unique_json_object)])
-    # Only the picker is graded without calling the engine.
+            inputs.extend([GRADERS[matches_all], GRADERS[unique_json_object]])
     if role != "picker":
-        # The engine executes the helper files in its own module namespace.
-        folder = PAYLOAD / "factory/bin"
-        inputs.append(source_digest(folder / "factory"))
-        inputs.extend(source_digest(folder / "helper" / f"{part}.py") for part in FACTORY.HELPER_PARTS)
+        inputs.extend(ENGINE)
     encoded = json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
@@ -400,6 +397,13 @@ def evaluate(cases, executable, model, replay, *, host="claude", cli_version=Non
                 row.update(status="error", error=f"decision fixture exited {exc.code}")
             results.append(row)
     return results
+
+
+# Capture the grading code on import. A model call can outlive an edit to
+# the source files, while this process keeps using the already loaded code.
+GRADERS = {fn: inspect.getsource(fn) for fn in (evaluate, unique_json_object, matches_all, *SCORERS.values())}
+DECISIONS = hashlib.sha256((EVALS / "decision_fixtures.py").read_bytes()).hexdigest()
+ENGINE = engine_digests()
 
 
 def main():

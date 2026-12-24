@@ -1,11 +1,15 @@
 """Check live evidence at the CLI boundary without invoking either agent."""
 
 import contextlib
+import importlib.util
 import io
 import json
 import re
+import shutil
 import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import run
@@ -63,18 +67,59 @@ class EvidenceTests(unittest.TestCase):
         self.assertNotEqual(before[0], after[0])
         self.assertEqual(before[1], after[1])
 
-    def test_engine_helper_change_invalidates_decision_grades_but_not_picker(self):
+    def isolated_runner(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        folder = root / "evals"
+        folder.mkdir()
+        for name in ("run.py", "decision_fixtures.py"):
+            shutil.copyfile(run.EVALS / name, folder / name)
+        shutil.copytree(run.PAYLOAD / "factory/bin", root / "payload/factory/bin")
+        return folder / "run.py"
+
+    @staticmethod
+    def load_runner(path):
+        spec = importlib.util.spec_from_file_location("synthetic_runner", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_live_call_keeps_the_loaded_grader_when_sources_change_in_flight(self):
+        path = self.isolated_runner()
+        original = self.load_runner(path)
+        case = CASES["picker-shortlist-incomplete"]
+        rendered = ("instructions", "fixture")
+        expected = run.evidence_id(case, "claude", rendered)
+
+        def edit_during_turn(*args):
+            path.write_text(path.read_text().replace('issue == case["expect"]', 'issue != case["expect"]'))
+            return {"artifact": "NONE\nRETRY"}
+
+        with patch.object(original, "ask_claude", side_effect=edit_during_turn), \
+                patch.object(original, "render_prompt", return_value=rendered):
+            live = original.run_claude("claude", "test", case, None)
+        self.assertEqual(live["evidence_id"], expected)
+        self.assertNotEqual(self.load_runner(path).evidence_id(case, "claude", rendered), expected)
+
+    def test_engine_and_dispatcher_changes_apply_to_the_next_loaded_runner(self):
+        path = self.isolated_runner()
+        original = self.load_runner(path)
         cases = [CASES["decision-interrupted-draft"], CASES["picker-shortlist"]]
-        before = [run.evidence_id(case, "claude") for case in cases]
-        digest = run.source_digest
 
-        def changed(path):
-            return "0" * 64 if path.name == "publish.py" else digest(path)
+        def ids(module):
+            return [module.evidence_id(case, "claude", ("prompt", "fixture")) for case in cases]
 
-        with patch.object(run, "source_digest", changed):
-            after = [run.evidence_id(case, "claude") for case in cases]
-        self.assertNotEqual(before[0], after[0])
-        self.assertEqual(before[1], after[1])
+        helper = path.parent.parent / "payload/factory/bin/helper/publish.py"
+        helper.write_text(helper.read_text() + "\n# changed grading dependency\n")
+        self.assertEqual(ids(original), ids(run))
+        changed = self.load_runner(path)
+        self.assertNotEqual(ids(changed)[0], ids(run)[0])
+        self.assertEqual(ids(changed)[1], ids(run)[1])
+        path.write_text(path.read_text().replace('all(row["checks"].values())', 'any(row["checks"].values())'))
+        fresh = self.load_runner(path)
+        for prior, current in zip(ids(changed), ids(fresh)):
+            self.assertNotEqual(prior, current)
 
     def test_synthetic_inputs_exclude_common_private_identifiers(self):
         identifiers = re.compile(
