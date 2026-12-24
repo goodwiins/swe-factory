@@ -1,6 +1,8 @@
 name: Release tested plugin
 on:
-  check_run:
+  workflow_run:
+    workflows: [plugin]
+    branches: [main]
     types: [completed]
 
 permissions: {}
@@ -9,8 +11,10 @@ jobs:
   test:
     if: >-
       github.repository == 'goodwiins/swe-factory' && github.ref == 'refs/heads/main' &&
-      github.event.check_run.app.id == 67 && github.event.check_run.name == 'Travis CI - Branch' &&
-      github.event.check_run.conclusion == 'success' && github.event.check_run.head_sha == github.sha
+      github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/plugin.yml' &&
+      github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_sha == github.sha
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -41,6 +45,7 @@ jobs:
     permissions:
       contents: write
       checks: read
+      actions: read
     concurrency:
       group: plugin-release
       cancel-in-progress: false
@@ -51,11 +56,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: python3 -I tools/release.py prepare
-      - name: Verify the Travis branch build and the tested commit before advancing release and tag
+      - name: Verify the main workflow and the tested commit before advancing release and tag
         env:
           GH_TOKEN: ${{ github.token }}
-          CHECK_ID: ${{ github.event.check_run.id }}
+          PLUGIN_RUN_ID: ${{ github.event.workflow_run.id }}
           CANDIDATE: ${{ needs.test.outputs.sha }}
         run: |
           gh auth setup-git
-          python3 -I tools/release.py publish "$GITHUB_SHA" "$CANDIDATE" "$CHECK_ID"
+          python3 -I tools/release.py publish "$GITHUB_SHA" "$CANDIDATE" "$PLUGIN_RUN_ID"

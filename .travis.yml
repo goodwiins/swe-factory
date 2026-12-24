@@ -1,21 +1,2 @@
-# One job per PR or merged change on the single student worker.
-if: branch = main AND type IN (push, pull_request) AND tag IS blank
-os: linux
-dist: jammy
-language: node_js
-node_js: "24"
-
-git:
-  depth: false
-
-addons:
-  apt:
-    packages:
-      - python3-pip
-
-before_install: bash .travis/checkout.sh
-install: /usr/bin/python3 -m pip install --user uv==0.13.5
-script: bash .travis/linux.sh
-
-notifications:
-  email: false
+# GitHub Actions runs CI. Reject requests even if the Travis app is installed.
+if: "false"

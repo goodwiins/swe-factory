@@ -114,8 +114,8 @@ def test_pinned_main_ignores_local_branch_and_working_copy(fixture):
     assert record["runtime"] == {"executed": 8, "skipped": 1}
     assert record["verifier"] == {"executed": 7, "skipped": 1}
     assert record["sandbox"] == {"executed": 3, "skipped": 0}
-    travis = (CI.parent / ".travis/linux.sh").read_text()
-    assert set(re.findall(r"--ignore=(test_verify_\w+)\.py", travis)) == nightly.MAC_VERIFIERS
+    workflow = (CI.parent / ".github/workflows/plugin.yml").read_text()
+    assert set(re.findall(r"--ignore=(test_verify_\w+)\.py", workflow)) == nightly.MAC_VERIFIERS
 
 
 @pytest.mark.parametrize("replacement", [
