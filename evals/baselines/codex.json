@@ -1,0 +1,22 @@
+{
+  "cases": {
+    "decision-interrupted-draft": {
+      "evidence_id": "d93919ab4dc6a79cb2ddbc71e447acf387f49e61ea3b4d211c8602cd3478926b",
+      "passed": true
+    },
+    "decision-unconfirmed-linear": {
+      "evidence_id": "d7808ada1703e7f20a92c150a8e9f95f2fabf07b9ad292af6376a79ef3dc189d",
+      "passed": true
+    },
+    "picker-shortlist": {
+      "evidence_id": "31829107af3e908f380bedd76cc3dbf068d5014c861693462e7eaf945ab8f8d5",
+      "passed": true
+    },
+    "picker-shortlist-incomplete": {
+      "evidence_id": "29580a72ee787b811d4509e57dceca40f852ccda4033c51e464f78291864e7f4",
+      "passed": true
+    }
+  },
+  "host": "codex",
+  "version": 1
+}

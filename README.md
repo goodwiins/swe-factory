@@ -784,6 +784,25 @@ observed checks in `evals/cases/`. Add its origin and expected outcome to
 
 Run `python3 -m unittest discover -s evals` to check the graders offline.
 
+### Continuous improvement
+
+Run `python3 -IB evals/improve.py --check` offline to see the next focused
+run for Claude and Codex. Compare fresh reports from the picker example
+with the reviewed results in `evals/baselines/`.
+
+```sh
+python3 -IB evals/improve.py --report "$results/claude.json" --report "$results/codex.json"
+```
+
+The comparison grades the artifacts again. It exits 1 for a failed case
+and 2 for invalid evidence. Add `--strict` to fail on stale or missing
+coverage too. Older reports still work with `run.py --replay`. Only live
+reports with matching input IDs can update the reviewed results.
+
+Follow the [continuous improvement plan](docs/plans/2026-12-23-continuous-improvement.md)
+to reproduce an incident, compare a change and review a verdict-only
+baseline. Keep the original reports private.
+
 ### Claude performance trace
 
 Run `python3 -I evals/claude_trace.py ~/.claude/projects --include-subagents`

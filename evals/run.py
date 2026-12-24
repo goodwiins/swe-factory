@@ -1,8 +1,10 @@
 """Run and score synthetic jobs against the SWE Factory role prompts."""
 
 import argparse
+import hashlib
 import importlib.machinery
 import importlib.util
+import inspect
 import json
 import re
 import shutil
@@ -10,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from functools import lru_cache
 from pathlib import Path
 from string import Template
 
@@ -218,6 +221,33 @@ def render_prompt(case, host="claude"):
     return system_prompt, context
 
 
+@lru_cache(maxsize=None)
+def source_digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def evidence_id(case, host, rendered=None):
+    """Bind a live verdict to the exact prompt sent, the case and its grading inputs."""
+    role = case["role"]
+    if rendered is None:
+        rendered = render_prompt(case, host)
+    inputs = [host, case, rendered]
+    if role == "orchestrator":
+        inputs.extend([source_digest(EVALS / "decision_fixtures.py"), inspect.getsource(unique_json_object)])
+    else:
+        inputs.append(inspect.getsource(SCORERS[role]))
+        if role != "picker":
+            inputs.extend([inspect.getsource(matches_all), inspect.getsource(unique_json_object)])
+    # Only the picker is graded without calling the engine.
+    if role != "picker":
+        # The engine executes the helper files in its own module namespace.
+        folder = PAYLOAD / "factory/bin"
+        inputs.append(source_digest(folder / "factory"))
+        inputs.extend(source_digest(folder / "helper" / f"{part}.py") for part in FACTORY.HELPER_PARTS)
+    encoded = json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def run_claude(claude, model, case, scratch):
     system_prompt, context = render_prompt(case)
     system_file = scratch / "role.md"
@@ -248,6 +278,7 @@ def run_claude(claude, model, case, scratch):
         raise RuntimeError("Claude returned an empty artifact")
     return {
         "artifact": artifact,
+        "evidence_id": evidence_id(case, "claude", (system_prompt, context)),
         "models": sorted(result.get("modelUsage") or {}),
         "cost_usd": result.get("total_cost_usd"),
         "duration_ms": result.get("duration_ms"),
@@ -301,6 +332,7 @@ def run_codex(codex, model, case, scratch):
     if process.returncode:
         raise RuntimeError(f"Codex did not complete (exit {process.returncode})")
     return {"models": [model] if model else [], "duration_ms": round((time.monotonic() - started) * 1000),
+            "evidence_id": evidence_id(case, "codex", (system_prompt, context)),
             **codex_artifact(process.stdout)}
 
 

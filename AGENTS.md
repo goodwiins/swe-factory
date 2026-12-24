@@ -108,6 +108,16 @@ To let Claude Code or Codex choose one open issue, paste this prompt as written.
    the blocked issue open. After merge, track the blocker in a separate
    Backlog issue as described above.
 
+### Improving agent decisions
+
+Follow the [continuous improvement plan](docs/plans/2026-12-23-continuous-improvement.md).
+Run `python3 -IB evals/improve.py --check` to choose a failure or stale
+case. Reproduce it with a sanitized fixture and a nearby counterexample.
+Change one cause, rerun the affected cases on Claude and Codex, and compare
+against the original baseline. Review the verdicts before replacing either
+baseline. Keep raw reports outside Git. Report fresh results separately from
+replay and grader corrections.
+
 ### Improving owner decisions
 
 For an owner decision regression, follow the [offline replay](README.md#owner-decision-replay)

@@ -140,6 +140,8 @@ jobs:
           node-version: 24
       - name: Offline eval grader
         run: uv run --no-project python -m unittest discover -s evals -p 'test_*.py'
+      - name: Check reviewed Claude and Codex results
+        run: uv run --no-project python -IB evals/improve.py --check
       - name: Dashboard tests
         run: >-
           uv run --no-project --with-requirements .circleci/test-requirements.txt

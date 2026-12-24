@@ -1,0 +1,22 @@
+{
+  "cases": {
+    "decision-interrupted-draft": {
+      "evidence_id": "4868dc5d881e9fddee680307f91b77cb6162882c68204a6a21409b4e2d77e1dc",
+      "passed": true
+    },
+    "decision-unconfirmed-linear": {
+      "evidence_id": "2a176c2c969a1430d088c75585ed21267df321217de02709b2ed6e30958aa40f",
+      "passed": true
+    },
+    "picker-shortlist": {
+      "evidence_id": "c68c54fb6c89a0402ea4088b6577e9c63a32191f0761a01bf67bdd848d0eac30",
+      "passed": true
+    },
+    "picker-shortlist-incomplete": {
+      "evidence_id": "539374e82d51d968c10a3989f4e45d19f51a48594edccd5f074bf9838d69306a",
+      "passed": true
+    }
+  },
+  "host": "claude",
+  "version": 1
+}
