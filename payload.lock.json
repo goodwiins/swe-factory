@@ -154,7 +154,7 @@
     {
       "src": "payload/factory/bin/gh-guard",
       "dst": ".claude/factory/bin/gh-guard",
-      "sha256": "41360aa4bcec202ecb983b9b6a8029850697d39d1ccbc8bf857472ca45dc8406",
+      "sha256": "64ee5026c1f1b6c27a07cc32d37543bb1d9c1ef22d3821f48530fadc0931d990",
       "mode": 493
     },
     {
@@ -238,7 +238,7 @@
     {
       "src": "payload/factory/bin/linear-guard",
       "dst": ".claude/factory/bin/linear-guard",
-      "sha256": "87374d7933367f386840f69b547ca8ae15f9f7ecd0331a3e434942ce25844e5a",
+      "sha256": "91c5f56582fccf7eb5473892f059990ba2c81a137cb77c946e4af79cee6a8609",
       "mode": 493
     },
     {
@@ -262,7 +262,7 @@
     {
       "src": "payload/factory/lib/gate_integrity.py",
       "dst": ".claude/factory/lib/gate_integrity.py",
-      "sha256": "a44ea2886f08b47e318b4ec594dbf95b2dbab65543d4a248e6a018f029c87fb8",
+      "sha256": "4abd4d12744bc4f93cfc98897cc096743f0dd66206a3053d1583183bb9dbdbba",
       "mode": 420
     },
     {
@@ -1004,6 +1004,7 @@
       "820447bc58d4017042bac7631dd97b03b827e6599c2e4b6027410d946d22beb0",
       "87c67e40ae0983dd7668b52c1a0e03397c5965f682f2615551896d71dbbae20d",
       "89dac226ae6520a454b482ecccd49a0cb70e87f999b054d7fc739afc97cad9f5",
+      "8a9a4cea282ddf0ab1ddf9c151924a6496a8e385b567820044f3ca54cb741539",
       "8cb9937c0c263e4829a48c6a28e5bd04b396a637a71a43ef00b57e928485572b",
       "8f08e50f0479719344bf9f8e3c1f8850607428ed8bfc9735007b11fcd5f4e356",
       "8f5eb3bb16e8b610cbfb5b5cac2163ffb4c4f9fd458dc36e342811d313f6902b",
@@ -1343,6 +1344,7 @@
       "743d06915ca7467857fa054f659627e9b30f2255d0d281610341b761e7d585f0",
       "83f2e2ec408b152fb86973f0085dd9e231a98f6e8207af9212f5e3cbf8997db7",
       "87374d7933367f386840f69b547ca8ae15f9f7ecd0331a3e434942ce25844e5a",
+      "91c5f56582fccf7eb5473892f059990ba2c81a137cb77c946e4af79cee6a8609",
       "aebc44b671655d601b8768aed6225f09e3c6bd41c3b78d83e04334639f13c85c",
       "b44cf6ba6d3aeee6dd59e3f2214d41048abb7e33be67ab369978612fb6e982bf",
       "c2a5c9b188d9230d5352c8210a4e4b4d1bfc5b020d24d638dd32d84c5ef9539a"
@@ -1366,6 +1368,7 @@
       "1271790f90fe9b20327b97cb9ef3eac8ea1d791849069ceb819ee05a8ce79ddd",
       "1a9f3f5b1dcfe63de46441cbbfcfd75d709aad4b8c64936c5976091c85ec3225",
       "3b71855b9fce4d324b12e7d9cc9a27f92d8e81235506b7491bedd8c014863e54",
+      "4abd4d12744bc4f93cfc98897cc096743f0dd66206a3053d1583183bb9dbdbba",
       "4e1efba8a15690e0e9b9586821ad2efff00ab7a803e37f3ac873ab2b3df3b9b1",
       "5a6a36caeec26f7490615312b7541f050252eaf76a056b87d90d01cde9758861",
       "8b017ee6402cd92a5cbcf64702ffa3da4ee97953c3321933c446772a3c16bc2e",
