@@ -134,6 +134,7 @@ SUMMARY_CACHE_FAMILY = re.compile(r"model_[a-z]+")
 SUMMARY_NEVER = (
     "init_id",  # internal token linking a job to its issue reservation
     "write_token",  # a credential-like token: who may write the document
+    "commit_email",  # the identity F preflight holds the job's commits to
     "docs",  # the Linear document links of the owner's workspace
     "answered",  # private reply receipt, never a current decision by itself
     "answer_cleanup",  # local label retry marker

@@ -197,6 +197,10 @@ def test_nous_is_spelled_as_github_returns_it_and_its_jobs_keep_their_key(fx):
     # GOO-868 (15): fields the helper and the agents read were never checked.
     {"path": "~/../../etc"}, {"path": "~/dev/../x"}, {"path": "dev/x"},
     {"gh_owner": "bad owner"}, {"gh_owner": 5}, {"gh_owner": "-x"},
+    # GOO-825 (G6): only GitHub's own no-reply form of an account's address.
+    {"commit_email": "jane@corp.com"}, {"commit_email": "goodwiins@users.noreply.github.com"},
+    {"commit_email": "1+a@users.noreply.github.com.evil.com"}, {"commit_email": ""}, {"commit_email": 5},
+    {"commit_email": "1+a@users.noreply.github.com\n"},
     {"lenses": ["code", "nope"]}, {"lenses": "code"}, {"lenses": []},
     {"public": "yes"}, {"related_tests": "x"}, {"lint": []}, {"build_prompt": 5},
     # GOO-879 and GOO-885: the autonomous flag, the sync Mac, the project id.
@@ -353,6 +357,7 @@ def test_init_without_repo_is_todays_nous_job(fx, monkeypatch, capsys):
     assert call(F.cmd_init, ["fix", "it", "--linear", "GOO-5"]) == 0
     d = json.loads(capsys.readouterr().out)
     assert "repo" not in d and "repo" not in F.STORE.docs[d["id"]]   # NOUS: today's document
+    assert F.STORE.docs[d["id"]]["commit_email"] == F.COMMIT_EMAIL != ""   # GOO-825 (G6)
     assert d["base"] == "origin/develop" and d["worktree"].startswith(str(fx / "wts"))
     assert (("fetch", "origin", "develop", "--quiet"), F.REPO) in calls
     assert any(a[:2] == ("worktree", "add") and a[-1] == d["base_sha"] for a, _ in calls)
@@ -368,6 +373,7 @@ def test_init_with_repo_builds_on_that_repo(fx, monkeypatch, capsys, argv):
     d = json.loads(capsys.readouterr().out)
     swe = fx / "home" / "development" / "swe-factory"
     assert d["repo"] == "swe-factory" and F.STORE.docs[d["id"]]["repo"] == "swe-factory"
+    assert d["commit_email"] == F.read_profile("swe-factory")["commit_email"]
     assert d["base"] == "origin/main" and d["branch"] == f"factory/{d['id']}"
     assert d["worktree"] == str(swe / ".claude" / "worktrees" / f"factory-{d['id']}")
     assert (("fetch", "origin", "main", "--quiet"), swe) in calls

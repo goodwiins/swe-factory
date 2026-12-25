@@ -876,6 +876,7 @@ def cmd_preflight(job: str, content_only: bool = False, *, approved_head: str | 
                             *rng, cwd=wt), me)
     fails += scan_paths("\0".join(set(git("--no-replace-objects", "diff", *name_flags, f"{since}...{current}",
                                            cwd=wt).split("\0")) - dev_names), me)
+    fails += identity_problems(d, rng, wt)
     messages = git("--no-replace-objects", "log", "--format=%B", *rng, cwd=wt)
     fails += scan(messages, "commit messages", me=me)
     if messages:
@@ -1071,6 +1072,40 @@ def checkpoint_current(d: dict) -> bool:
     return status.returncode == 0 and not status.stdout
 
 
+def git_commit(d: dict, *args: str, cwd: Path) -> None:
+    """`git commit` by the identity pinned on job `d`, else the profile's
+    COMMIT_EMAIL (GOO-825, G6), so a public repo never gets the personal
+    address of this Mac's git config. The variables also win over the
+    caller's own GIT_AUTHOR_* and GIT_COMMITTER_*, and are put back: the
+    job's tests never see them. Without either, git's own identity."""
+    email = d.get("commit_email") or CTX.COMMIT_EMAIL
+    m = PROFILE_COMMIT_EMAIL.fullmatch(email)
+    names = {f"GIT_{who}_{key}": value for who in ("AUTHOR", "COMMITTER")
+             for key, value in (("NAME", m["login"]), ("EMAIL", email))} if m else {}
+    saved = {name: os.environ.get(name) for name in names}
+    os.environ.update(names)
+    try:
+        git("commit", "--quiet", *args, cwd=cwd)
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+def identity_problems(d: dict, rng: list[str], wt: Path) -> list[str]:
+    """The commits of `rng` that are not by the identity init pinned on the
+    job. A job from before the pin has none and is not checked: its commits
+    cannot change without losing their reviews. Never prints the address."""
+    want = d.get("commit_email")
+    if not want:
+        return []
+    rows = git("--no-replace-objects", "log", "--format=%H %ae %ce", *rng, cwd=wt).splitlines()
+    return [f"commit {row[:12]} is not by the factory's commit identity: only `F commit` commits on a job branch"
+            for row in rows if row.split(" ", 1)[1] != f"{want} {want}"]
+
+
 @publication_scope
 def cmd_commit(job: str, argv: list[str]) -> None:
     """The builder never commits. The orchestrator commits through here."""
@@ -1214,7 +1249,7 @@ def cmd_commit(job: str, argv: list[str]) -> None:
         sys.exit(1)
     spec_sha = rework_spec(job)[0] if draft_recovery_enabled(d) else None
     tested_tree, report = check_commit_tests(job, wt)
-    git("commit", "--quiet", "-m", msg, cwd=wt)
+    git_commit(d, "-m", msg, cwd=wt)
     if git("status", "--porcelain", cwd=wt):
         die("worktree not clean after commit")
     committed = head(d)
