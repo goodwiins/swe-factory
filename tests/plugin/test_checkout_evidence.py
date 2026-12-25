@@ -195,6 +195,22 @@ def test_missing_or_invalid_evidence(checkout, tmp_path):
     assert verify(repo, "--github-run", "42", linux).returncode == 1
 
 
+def test_actions_compares_a_pr_with_its_own_base_branch(checkout, tmp_path):
+    repo, git, commit = checkout
+    main = git("rev-parse", "main")
+    git("update-ref", "refs/remotes/origin/main", main)
+    git("switch", "-c", REHEARSAL)
+    base = commit("rehearsal-setup")
+    git("update-ref", f"refs/remotes/origin/{REHEARSAL}", base)
+    git("switch", "-c", "topic")
+    commit("docs/ci.md")
+    workflow = (CHECK.parents[1] / ".github/workflows/plugin.yml").read_text()
+    run = run_checkout_step(repo, tmp_path, workflow, "pull_request", "topic", "", base_ref=REHEARSAL)
+    assert run.returncode == 0, run.stderr
+    record = json.loads((repo / "evidence/checkout-evidence.json").read_text())
+    assert (record["base_ref"], record["base_sha"]) == (REHEARSAL, base)
+
+
 @pytest.mark.parametrize("stale", [False, True])
 def test_actions_checks_source_instead_of_synthetic_merge(checkout, tmp_path, stale):
     repo, git, commit = checkout
@@ -693,14 +709,14 @@ def test_a_run_on_main_does_not_hide_earlier_commits(checkout, tmp_path, event, 
     assert output.read_text().splitlines() == [f"base={expected}", f"macos={macos}"]
 
 
-def run_checkout_step(repo, tmp_path, workflow, event, branch, before):
+def run_checkout_step(repo, tmp_path, workflow, event, branch, before, base_ref="main"):
     step = re.search(r"- name: Record the checkout and its base\n.*? run: \|\n(.*?)\n      - ", workflow, re.S).group(1)
     (repo / ".circleci").mkdir(exist_ok=True)
     shutil.copy(CHECK, repo / ".circleci")
     output = tmp_path / "output"
     ref = "refs/heads/main" if branch == "main" else "refs/pull/7/merge"
     env = {**os.environ, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref,
-           "BRANCH": branch,
+           "BRANCH": branch, "GITHUB_BASE_REF": base_ref if event == "pull_request" else "",
            "BEFORE": before if event == "push" else "", "GITHUB_REPOSITORY": "goodwiins/swe-factory",
            "GITHUB_RUN_ID": "42", "GITHUB_RUN_NUMBER": "12", "GITHUB_OUTPUT": str(output)}
     return subprocess.run(["bash", "-e", "-c", textwrap.dedent(step)], cwd=repo, env=env,

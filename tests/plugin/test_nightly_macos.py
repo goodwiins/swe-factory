@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 import plistlib
 import re
 import shutil
@@ -116,6 +117,35 @@ def test_pinned_main_ignores_local_branch_and_working_copy(fixture):
     assert record["sandbox"] == {"executed": 3, "skipped": 0}
     workflow = (CI.parent / ".github/workflows/plugin.yml").read_text()
     assert set(re.findall(r"--ignore=(test_verify_\w+)\.py", workflow)) == nightly.MAC_VERIFIERS
+
+
+@pytest.mark.parametrize("base_ref", [None, "ci-rehearsal/fixture"])
+def test_mac_runner_compares_with_the_named_base_branch(fixture, tmp_path, base_ref):
+    _, home, source, git = fixture
+    main = git("rev-parse", "main")
+    git("switch", "-c", "ci-rehearsal/fixture")
+    git("commit", "--allow-empty", "-m", "rehearsal setup")
+    rehearsal = git("rev-parse", "HEAD")
+    git("switch", "-c", "topic")
+    git("commit", "--allow-empty", "-m", "topic")
+    checkout, results = tmp_path / "checkout", tmp_path / "results"
+    subprocess.run(["git", "clone", "-q", "--branch", "topic", str(source), str(checkout)], check=True)
+    subprocess.run(["git", "checkout", "-q", "--detach"], cwd=checkout, check=True)
+    isolated = tmp_path / "isolated"
+    isolated.mkdir()
+    env = {"HOME": str(isolated), "PATH": f"{home}/.local/bin:{os.environ['PATH']}", "TMPDIR": str(tmp_path),
+           "UV_OFFLINE": "1", "UV_CACHE_DIR": "cache", "UV_PYTHON_INSTALL_DIR": "python",
+           **({"MACOS_BASE_REF": base_ref} if base_ref else {})}
+
+    def run(base):
+        return subprocess.run(["/bin/bash", ".circleci/run-macos-tests.sh", base, "full", str(results)],
+                              cwd=checkout, env=env, capture_output=True, text=True)
+    expected, other = (rehearsal, main) if base_ref else (main, rehearsal)
+    assert run(other).returncode == 1
+    done = run(expected)
+    assert done.returncode == 0, done.stdout + done.stderr
+    record = json.loads((results / "macos-result.json").read_text())
+    assert (record["base_ref"], record["base_sha"]) == (base_ref or "main", expected)
 
 
 @pytest.mark.parametrize("replacement", [

@@ -274,15 +274,13 @@ python3 -I "$reviewed/check-macos-evidence.py" --print-ruleset "$app_id" \
     --base-ref "$rehearsal" > "$trust/rehearsal-ruleset.json"
 ```
 
-The plugin workflow and `run-macos-tests.sh` use `main` as their base. Commit
-these changes to the disposable branch before opening its PRs, and never
-merge them into `main`:
+The plugin workflow compares a PR with the branch it targets, but runs only
+for PRs to `main`. Before opening the rehearsal PRs, commit one change to the
+disposable branch: add its name to the `pull_request` filter in
+`.github/workflows/plugin.yml`. Never merge that change into `main`.
 
-- In `.github/workflows/plugin.yml`, add the branch to the `pull_request`
-  filter, compare with `origin/$rehearsal` and pass `--base-ref` to
-  `checkout-evidence.py`.
-- In `.circleci/run-macos-tests.sh`, fetch and compare with the rehearsal
-  branch and pass the same `--base-ref`.
+For the Mac evidence, run `run-macos-tests.sh` with `MACOS_BASE_REF` set to
+the rehearsal branch and pass that branch's current SHA as the base.
 
 ## Releases
 
