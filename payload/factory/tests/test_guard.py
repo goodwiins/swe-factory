@@ -4908,6 +4908,13 @@ def test_ref_moves_through_aliases_and_code(real_git):
     "ruby -e 'require \"git\"; Git.open(\".\").push(\"origin\", \"factory/j\")'",
     "ruby -rrugged -e 'Rugged::Repository.new(\".\").push(\"origin\", [\"a:b\"])'",
     "perl -MGit -e 'Git->repository->command(\"push\", \"origin\", \"factory/j\")'",
+    "perl -MGit -e 'Git->repository->command([qw(push origin factory/j)])'",
+    "python3 -c \"import git; git.Repo('.').git.execute(['git', '-C', '/wt', 'push'])\"",
+    "python3 -c \"import git; git.Repo('.').git.execute('git push origin x:y', shell=True)\"",
+    "python3 -c \"import git; c = ['git', 'push']; git.Repo('.').git.execute(c)\"",
+    "python3 -c \"import git; getattr(git.Repo('.').git, 'push')('origin', 'factory/j')\"",
+    "perl -MGit -e 'my $o = \"-q\"; Git->repository->command($o, \"push\", \"origin\")'",
+    "perl -MGit -e 'Git->repository->command(\"-C\", $ENV{D}, \"push\", \"origin\")'",
 ])
 def test_goo1223_push_through_a_git_library_denied(g, cmd):
     """Code that starts no process returned before the push check, so a push
@@ -4921,6 +4928,9 @@ def test_goo1223_push_through_a_git_library_denied(g, cmd):
     "python3 -c \"import git; print([c.summary for c in git.Repo('.').iter_commits()])\"",
     "python3 -c \"import git  # then push\nprint('git push, then reset')\"",
     "python3 -c \"print('import git; push(1)')\"",
+    # a whole string that is data, not the command
+    "python3 -c \"import git; print(git.Repo('.').git.log('--grep', 'push'))\"",
+    "perl -MGit -e 'print Git->repository->command(\"log\", \"--grep\", \"push\")'",
     "python3 -c \"from collections import deque; q = deque(); q.push = 1\"",
     "python3 -c \"import github_stats; github_stats.push()\"",
     "ruby -e 'a = []; a.push(1)'",
@@ -4951,8 +4961,11 @@ def test_goo1223_ref_move_through_a_git_library_then_push(real_git):
         assert G.verdict(cmd, cwd) is None, (cmd, G.verdict(cmd, cwd))  # alone it may run
     why = G.verdict("python3 -c \"import git; git.Repo('.').remote().fetch()\"" + push, cwd)
     assert why is not None and "a fetch through a git library" in why, why
-    read = "python3 -c \"import git; print(git.Repo('.').head.commit == 1)\""
-    assert G.verdict(read + push, cwd) is None, G.verdict(read + push, cwd)
+    for read in ("print(git.Repo('.').head.commit == 1)",
+                 "print(git.Repo('.').git.log('--grep', 'reset'))",
+                 "print(git.Repo('.').git.log('--grep', 'fetch'))"):
+        cmd = f"python3 -c \"import git; {read}\"" + push
+        assert G.verdict(cmd, cwd) is None, (cmd, G.verdict(cmd, cwd))
 
 
 @pytest.mark.skipif(not shutil.which("git"), reason="no git")

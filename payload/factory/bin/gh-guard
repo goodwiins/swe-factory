@@ -4563,18 +4563,49 @@ GIT_LIB_WORDS = re.compile(r"update-ref|symbolic-ref|reset|checkout|switch|branc
                            r"cherry-pick|revert|tag|remote|config|worktree|am|replace|stash|"
                            r"bisect|filter-branch")
 
+# Where a string is a git command: the arguments of a call that runs one
+# (GitPython's execute, Git.pm's command*), a list that starts with 'git', or
+# a method named by a string. Literals are as code_strings leaves them.
+_LIB_LITS = r"((?:\x01\d+\x02[\s,]*)+)"
+GIT_LIB_RUN = re.compile(r"\b(?:execute|command\w*)\s*\((?!\s*\))\s*(?:[\[(]\s*)?(?:%s)?" % _LIB_LITS)
+GIT_LIB_LIST = re.compile(r"[\[(]\s*" + _LIB_LITS)
+GIT_LIB_NAMED = re.compile(r"\b(?:getattr\s*\([^,\n]{0,200},|(?:public_|__)?send(?:__)?\s*\()\s*"
+                           r"\x01(\d+)\x02")
+
+
+def git_library_commands(text: str, lits: list) -> set[str]:
+    """The git commands that strings in library code name. When a call that
+    runs one takes words the guard cannot read, every whole string counts."""
+    def words(run: str) -> list[str]:
+        return " ".join(lits[int(n)][0] for n in re.findall(r"\x01(\d+)\x02", run)).split()
+
+    def command(ws: list[str]) -> str:
+        i = 1 if ws[:1] == ["git"] else 0
+        while i < len(ws) and ws[i].startswith("-"):
+            i += 2 if ws[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") else 1
+        return ws[i] if i < len(ws) else ""
+    found = {lits[int(m.group(1))][0] for m in GIT_LIB_NAMED.finditer(text)}
+    for m in GIT_LIB_LIST.finditer(text):
+        ws = words(m.group(1))
+        if ws[:1] == ["git"]:
+            found.add(command(ws))
+    for m in GIT_LIB_RUN.finditer(text):
+        found.add(command(words(m.group(1) or "")))
+    return {v for v, _, _ in lits} if "" in found else found
+
 
 def git_library_verdict(code: str, interp: str) -> Reason | None:
     """GOO-1223: inline code that uses git through a library, with no process
     for the checks of code_verdict to see: a push is denied, and a ref move
     or a fetch is recorded for a later push in the call. A word counts as a
-    call's name or as a whole string (command("push", ...)); one inside a
-    longer string or a comment does not."""
+    call's name or where a string is a git command (command("push", ...));
+    other strings (log("--grep", "push")) and comments do not."""
     lang = code_lang(interp)
     if lang not in GIT_LIB or not GIT_LIB[lang].search(code):
         return None
     scanned = code_strings(code, lang)
-    text, words = (scanned[0], {v for v, _, _ in scanned[1]}) if scanned else (code, set())
+    text = scanned[0] if scanned else code
+    words = git_library_commands(*scanned) if scanned else set()
     if not GIT_LIB[lang].search(text):
         return None
     if GIT_LIB_PUSH.search(text) or words & {"push", "send-pack"}:
