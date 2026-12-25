@@ -433,6 +433,15 @@ def scan_paths(names: str, me: str = "") -> list[str]:
     return bad
 
 
+def adopted_line_problems(d: dict, text: str) -> list[str]:
+    """GOO-826: a job from `init --adopt` names the PR it replaces. GitHub
+    closes nothing on "Supersedes", so that PR stays open."""
+    if not d.get("adopts"):
+        return []
+    line = f"Supersedes #{d['adopts']['pr']}."
+    return [] if line in (x.strip() for x in text.splitlines()) else [f"pr-body.md lacks the line: {line}"]
+
+
 def scan_pr_body(job: str, d: dict | None = None) -> list[str]:
     return checked_pr_body(job, d)[1]
 
@@ -450,6 +459,7 @@ def checked_pr_body(job: str, d: dict | None) -> tuple[str, list[str]]:
         return "", ["pr-body.md must be readable UTF-8"]
     return text, (scan(text, "pr-body.md", provenance_ok=True) + secrets(text, "pr-body.md")
                   + (verify_pr_line_problems(d, text) if d is not None else [])
+                  + (adopted_line_problems(d, text) if d is not None else [])
                   + (waived_section_problems(d, text, "pr-body.md", list(lens_waivers(d)))
                      if d is not None else [])
                   + ci_skip_problems(text, "pr-body.md"))

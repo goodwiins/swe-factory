@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -379,6 +380,142 @@ def test_init_with_repo_builds_on_that_repo(fx, monkeypatch, capsys, argv):
     assert (("fetch", "origin", "main", "--quiet"), swe) in calls
     assert not any(x in ("develop", "origin/develop") for a, _ in calls for x in a)
     assert any(a[:2] == ("worktree", "add") and a[-1] == d["base_sha"] for a, _ in calls)
+
+
+@pytest.fixture
+def outside_pr(fx, monkeypatch):
+    """A real repo whose base moved on after PR 7 (two commits, by someone
+    else) was opened. `view` is what GitHub answers for the PR."""
+    origin, seed = fx / "origin", fx / "seed"
+    sh("git", "init", "-q", "--bare", "-b", "develop", origin)
+    sh("git", "clone", "-q", origin, seed)
+    sh("git", "config", "user.email", "stranger@corp.example", cwd=seed)
+    sh("git", "config", "user.name", "s", cwd=seed)
+
+    def commit(name, text):
+        (seed / name).write_text(text)
+        sh("git", "add", name, cwd=seed)
+        sh("git", "commit", "-qm", f"edit {name}", cwd=seed)
+    sh("git", "checkout", "-q", "-b", "develop", cwd=seed)
+    commit("a.txt", "one\n")
+    sh("git", "push", "-q", "origin", "develop", cwd=seed)
+    sh("git", "checkout", "-q", "-b", "outside", cwd=seed)
+    commit("b.txt", "draft\n")
+    commit("b.txt", "done\n")
+    head = sh("git", "rev-parse", "HEAD", cwd=seed)
+    sh("git", "push", "-q", "origin", "HEAD:refs/pull/7/head", cwd=seed)
+    sh("git", "checkout", "-q", "develop", cwd=seed)
+    commit("c.txt", "newer base\n")
+    sh("git", "push", "-q", "origin", "develop", cwd=seed)
+    repo = fx / "repo"
+    sh("git", "clone", "-q", origin, repo)
+    F.use_repo("nous")
+    monkeypatch.setattr(F, "REPO", repo)
+    monkeypatch.setattr(F, "WORKTREES", fx / "wts")
+    box = SimpleNamespace(head=head, repo=repo, commit=commit, seed=seed, asked=[], view={
+        "number": 7, "state": "OPEN", "baseRefName": "develop", "headRefName": "outside",
+        "headRefOid": head, "isCrossRepository": False})
+
+    def gh(*a, **k):
+        box.asked.append(a)
+        return subprocess.CompletedProcess(a, 0, json.dumps(box.view), "")
+    monkeypatch.setattr(F, "gh", gh)
+    return box
+
+
+ADOPT = ["finish", "it", "--linear", "GOO-5", "--adopt", "7"]
+
+
+def test_init_adopt_starts_from_the_prs_change_on_the_current_base(outside_pr, monkeypatch, capsys):
+    """GOO-826 (G3): the PR's whole change is staged, not committed, so
+    F commit puts it under the job's identity and every review sees it."""
+    assert call(F.cmd_init, ADOPT) == 0
+    d = json.loads(capsys.readouterr().out)
+    wt = Path(d["worktree"])
+    assert d["adopts"] == {"pr": 7, "head": outside_pr.head} == F.STORE.docs[d["id"]]["adopts"]
+    assert sh("git", "rev-parse", "HEAD", cwd=wt) == d["base_sha"]
+    assert sh("git", "status", "--porcelain", cwd=wt) == "A  b.txt"
+    assert (wt / "b.txt").read_text() == "done\n" and (wt / "c.txt").exists()
+    assert d["phase"] == "spec" and "pull request #7" in d["request"]
+    # GitHub is only read: the original PR is never closed or commented on.
+    assert [a[:2] for a in outside_pr.asked] == [("pr", "view")]
+    monkeypatch.setattr(F, "check_commit_tests", lambda job, wt: (None, b""))   # as test_factory's jobs
+    assert call(F.cmd_commit, d["id"], ["-m", "fix: finish the outside change"]) == 0
+    log = sh("git", "log", "--format=%ae %ce %s", f"{d['base_sha']}..HEAD", cwd=wt)
+    assert log == f"{F.COMMIT_EMAIL} {F.COMMIT_EMAIL} fix: finish the outside change"
+    assert sh("git", "diff", "--name-only", d["base_sha"], "HEAD", cwd=wt) == "b.txt"
+
+
+def test_init_adopt_needs_no_git_identity_of_this_mac(outside_pr, tmp_path, monkeypatch, capsys):
+    """`git merge --squash` asks for a committer when the base moved on, though it commits nothing."""
+    for who in ("AUTHOR", "COMMITTER"):
+        for key in ("NAME", "EMAIL"):
+            monkeypatch.delenv(f"GIT_{who}_{key}", raising=False)
+    monkeypatch.delenv("EMAIL", raising=False)
+    config = tmp_path / "no-identity"
+    config.write_text("[user]\n\tuseConfigOnly = true\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    assert call(F.cmd_init, ADOPT) == 0, capsys.readouterr().err
+    wt = Path(json.loads(capsys.readouterr().out)["worktree"])
+    assert sh("git", "status", "--porcelain", cwd=wt) == "A  b.txt"
+
+
+def test_init_adopt_says_why_git_could_not_stage_the_pr(outside_pr, monkeypatch, capsys):
+    """Only a real conflict is called one."""
+    real = F._git_run
+    monkeypatch.setattr(F, "_git_run", lambda args, *a, **k: subprocess.CompletedProcess(
+        args, 128, "", "fatal: disk full\n") if "--squash" in args else real(args, *a, **k))
+    assert call(F.cmd_init, ADOPT) == 1
+    err = capsys.readouterr().err
+    assert "disk full" in err and "conflicts" not in err
+    assert F.STORE.docs == {} and not list(F.WORKTREES.glob("*"))
+
+
+@pytest.mark.parametrize("change, why", [
+    ({"state": "MERGED"}, "is MERGED"),
+    ({"baseRefName": "release"}, "targets release"),
+    ({"isCrossRepository": True}, "fork"),
+    ({"isCrossRepository": None}, "fork"),
+    ({"headRefName": "factory/2026-01-01-x"}, "factory branch"),
+    ({"headRefOid": "f" * 40}, "moved"),
+    ({"headRefOid": "--upload-pack=x"}, "no usable head"),
+])
+def test_init_adopt_refuses_and_leaves_nothing(outside_pr, capsys, change, why):
+    outside_pr.view.update(change)
+    assert call(F.cmd_init, ADOPT) == 1
+    assert why in capsys.readouterr().err
+    assert F.STORE.docs == {} and not list(F.JOBS.iterdir())
+    assert "factory/" not in sh("git", "branch", "-a", cwd=outside_pr.repo)
+
+
+def test_init_adopt_of_a_conflicting_or_empty_pr_rolls_back(outside_pr, capsys):
+    for text, why in (("other\n", "conflicts"), ("done\n", "adds nothing")):
+        outside_pr.commit("b.txt", text)
+        sh("git", "push", "-q", "origin", "develop", cwd=outside_pr.seed)
+        assert call(F.cmd_init, ADOPT) == 1
+        assert why in capsys.readouterr().err
+        assert F.STORE.docs == {} and not list(F.WORKTREES.glob("*"))
+        assert "factory/" not in sh("git", "branch", "-a", cwd=outside_pr.repo)
+
+
+@pytest.mark.parametrize("argv", [
+    ["x", "--linear", "GOO-5", "--adopt", "seven"], ["x", "--linear", "GOO-5", "--adopt", "0"],
+    ["x", "--adopt", "7"], ["x", "--linear", "GOO-5", "--adopt", "7", "--autonomous"],
+])
+def test_init_adopt_needs_a_number_an_issue_and_a_person(outside_pr, argv):
+    assert call(F.cmd_init, argv) == 2
+    assert outside_pr.asked == [] and F.STORE.docs == {}
+
+
+def test_an_adopting_jobs_pr_body_names_the_pr_it_supersedes(fx):
+    folder = F.JOBS / "j"
+    folder.mkdir()
+    d = {"id": "j", "adopts": {"pr": 7, "head": "a" * 40}}
+    for text, ok in (("Work.\n", False), ("Supersedes #70.\n", False), ("Work.\n\nSupersedes #7.\n", True)):
+        (folder / "pr-body.md").write_text(text)
+        assert ("pr-body.md lacks the line: Supersedes #7." not in F.scan_pr_body("j", d)) is ok, text
+    (folder / "pr-body.md").write_text("Work.\n")
+    assert not any("Supersedes" in x for x in F.scan_pr_body("j", {"id": "j"}))
 
 
 def test_init_creates_the_issue_in_the_profiles_linear_project(fx, monkeypatch, capsys):

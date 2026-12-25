@@ -254,6 +254,13 @@ While parallel mode is `on`, `--parallel` has no effect: `init` admits the job
 or prints `INIT: REFUSED <reason>` (exit 1). In a manual run, report that
 line to the user.
 
+To finish an open PR that the factory did not make, add `--adopt <PR#>` with
+`--linear GOO-n`, only when the user asked for that PR. The job starts with the
+PR's whole change staged on the current base and gets every step and review.
+`init` refuses a fork's PR, one that conflicts with the base and one that adds
+nothing (exit 1, nothing kept). The original PR stays open: never close it or
+comment on it. `pr-body.md` needs the line `Supersedes #<PR>.`
+
 `init`'s `next`: `continue` in the printed `job.json` (a manual run goes on to step 2, in job.md; the loop dispatches, A7);
 `stop_tick` on a refusal (an unfinished job, `INIT: REFUSED`), exit 4 or
 exit 5 (start nothing; in a manual run, report or ask as above); `hold`
