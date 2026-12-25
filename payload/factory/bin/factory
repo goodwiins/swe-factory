@@ -319,12 +319,12 @@ Commands:
                                   possible resumes to their job ids
   budget                          may a new job start, given the account's
                                   Claude usage limits? FACTORY_BUDGET_LIMITS
-                                  (e.g. "five_hour=90,seven_day=97") is an
-                                  owner pacing knob for one session: it moves
-                                  those windows' limits (1..100) for that
-                                  session only; the factory loops and skills
-                                  never set it. A bad value keeps every default
-                                  and says why in `limits_error`
+                                  (e.g. "five_hour=40,seven_day=50") lowers
+                                  those windows' limits for one session; it
+                                  never raises one. The factory loops and
+                                  skills never set it. A bad or higher value
+                                  keeps every default and says why in
+                                  `limits_error`
   constants                       the helper constants other tools read instead
                                   of copying them (the factory UI), as one JSON
                                   object: budget_limits (budget's default

@@ -232,6 +232,7 @@ import signal
 import stat as _st
 import subprocess
 import sys
+import threading
 import unicodedata
 import urllib.parse
 from pathlib import Path
@@ -4542,6 +4543,84 @@ CODE_GH_FILE = re.compile(r"""\b(?:which|find_executable|resolve)\s*\(\s*['"]gh[
                           r"""|['"`](?:[^'"`\s]*/)?gh/?['"`]|Cellar/gh(?![\w.-])|/bin/gh(?![\w.-])""")
 
 
+# GOO-1223: libraries that run or are git, by what loads or names them, and
+# their calls that push, take commits from elsewhere, or move a ref. JavaScript
+# is not here: loading a module already sends it to the checks below.
+GIT_LIB = {
+    "py": re.compile(r"\b(?:import|from)\b[^\n;]{0,300}?(?<![\w.])(?:git|pygit2|dulwich)\b"),
+    "rb": re.compile(r"\b(?:Git|Rugged)\s*(?:\.|::)"),
+    "pl": re.compile(r"\bGit\s*(?:->|::)"),
+}
+_LIB_CALL = r"(?:(?:\.|->|::)\s*|(?<![\w$@%%])(?=\w+\s*\())(?:%s)\b"
+GIT_LIB_PUSH = re.compile(_LIB_CALL % r"push|push_url|send_pack")
+GIT_LIB_TAKES = re.compile(_LIB_CALL % r"(fetch|pull|clone|clone_from|clone_repository)")
+GIT_LIB_MOVE = re.compile(_LIB_CALL % (
+    r"reset|reset_hard|reset_index|checkout|checkout_\w+|switch|merge|rebase|revert|am|"
+    r"cherry_?pick|update_ref|symbolic_ref|set_\w+|create_\w+|delete_\w+|rename|commit_tree|"
+    r"branch_\w+|tag_\w+|update_\w+|filter_branch|stash")
+    + r"|\.\s*git\s*\.\s*(?:branch|tag|remote|config|worktree|bisect|replace)\b"
+    r"|\.\s*(?:commit|reference|object)\s*=(?!=)")
+GIT_LIB_WORDS = re.compile(r"update-ref|symbolic-ref|reset|checkout|switch|branch|merge|rebase|"
+                           r"cherry-pick|revert|tag|remote|config|worktree|am|replace|stash|"
+                           r"bisect|filter-branch")
+
+# Where a string is a git command: the arguments of a call that runs one
+# (GitPython's execute, Git.pm's command*), a list that starts with 'git', or
+# a method named by a string. Literals are as code_strings leaves them.
+_LIB_LITS = r"((?:\x01\d+\x02[\s,]*)+)"
+GIT_LIB_RUN = re.compile(r"\b(?:execute|command\w*)\s*\((?!\s*\))\s*(?:[\[(]\s*)?(?:%s)?" % _LIB_LITS)
+GIT_LIB_LIST = re.compile(r"[\[(]\s*" + _LIB_LITS)
+GIT_LIB_NAMED = re.compile(r"\b(?:getattr\s*\([^,\n]{0,200},|(?:public_|__)?send(?:__)?\s*\()\s*"
+                           r"\x01(\d+)\x02")
+
+
+def git_library_commands(text: str, lits: list) -> set[str]:
+    """The git commands that strings in library code name. When a call that
+    runs one takes words the guard cannot read, every whole string counts."""
+    def words(run: str) -> list[str]:
+        return " ".join(lits[int(n)][0] for n in re.findall(r"\x01(\d+)\x02", run)).split()
+
+    def command(ws: list[str]) -> str:
+        i = 1 if ws[:1] == ["git"] else 0
+        while i < len(ws) and ws[i].startswith("-"):
+            i += 2 if ws[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") else 1
+        return ws[i] if i < len(ws) else ""
+    found = {lits[int(m.group(1))][0] for m in GIT_LIB_NAMED.finditer(text)}
+    for m in GIT_LIB_LIST.finditer(text):
+        ws = words(m.group(1))
+        if ws[:1] == ["git"]:
+            found.add(command(ws))
+    for m in GIT_LIB_RUN.finditer(text):
+        found.add(command(words(m.group(1) or "")))
+    return {v for v, _, _ in lits} if "" in found else found
+
+
+def git_library_verdict(code: str, interp: str) -> Reason | None:
+    """GOO-1223: inline code that uses git through a library, with no process
+    for the checks of code_verdict to see: a push is denied, and a ref move
+    or a fetch is recorded for a later push in the call. A word counts as a
+    call's name or where a string is a git command (command("push", ...));
+    other strings (log("--grep", "push")) and comments do not."""
+    lang = code_lang(interp)
+    if lang not in GIT_LIB or not GIT_LIB[lang].search(code):
+        return None
+    scanned = code_strings(code, lang)
+    text = scanned[0] if scanned else code
+    words = git_library_commands(*scanned) if scanned else set()
+    if not GIT_LIB[lang].search(text):
+        return None
+    if GIT_LIB_PUSH.search(text) or words & {"push", "send-pack"}:
+        return deny(f"{interp} code that pushes through a git library, which the guard cannot "
+                    "read; push from the shell with literal words", PUSH_HINT)
+    took = GIT_LIB_TAKES.search(text)
+    takes = took.group(1) if took else next(iter(sorted(words & {"fetch", "pull"})), None)
+    if takes:
+        CALL_STATE.setdefault("takes", f"a {takes} through a git library in {interp} code")
+    if takes or GIT_LIB_MOVE.search(text) or any(GIT_LIB_WORDS.fullmatch(w) for w in words):
+        CALL_STATE.update(moved=True, refs=True, refs_hard=True, heads_hard=True)
+    return None
+
+
 def code_verdict(code: str, interp: str, cwd: str | None = None,
                  depth: int = 3, src_dir: str | None = None,
                  git_reads: list[str] | None = None) -> Reason | None:
@@ -4558,6 +4637,9 @@ def code_verdict(code: str, interp: str, cwd: str | None = None,
     if CODE_COPY.search(code) and CODE_GH_FILE.search(code):  # review round 3
         return deny(f"{interp} code that copies, links or renames the gh binary: gh under "
                     "another name runs where the guard cannot see it", RENAME_HINT)
+    why = git_library_verdict(code, interp)  # GOO-1223
+    if why:
+        return why
     lang = ("js" if re.match(r"(?:node|nodejs|deno|bun)$", interp)
             else "py" if interp.startswith(("python", "pypy")) else None)
     if src_dir and lang and not CODE_RUNS[lang].search(code):
@@ -12609,8 +12691,50 @@ class Deadline(BaseException):
     Exception` inside a check can swallow it."""
 
 
+class Watch:
+    """GOO-1221: a second way to raise SIGALRM at the deadline. macOS 27.2.1
+    can let a timer expire and never deliver its signal. A thread waits as
+    long and signals the thread that armed it. gh-guard, linear-guard and
+    lib/gate_integrity.py hold the same class: each must run on its own."""
+
+    def __init__(self, seconds: float) -> None:
+        self.live, self.over, self.sending = True, threading.Event(), threading.Lock()
+        self.seconds = seconds
+
+    def start(self) -> None:
+        """Apart from __init__: the signal may come before this returns, and
+        _WATCH must hold this object by then."""
+        try:
+            threading.Thread(target=self._wait, args=(threading.get_ident(), self.seconds), daemon=True).start()
+        except RuntimeError:  # no thread to be had: the timer alone
+            pass
+
+    def _wait(self, armed_by: int, seconds: float) -> None:
+        if not self.over.wait(seconds):
+            with self.sending:
+                if self.live:
+                    signal.pthread_kill(armed_by, signal.SIGALRM)
+
+    def spend(self) -> bool:
+        """True for the first caller only: the timer and the thread may both
+        fire, and a late signal must not raise again."""
+        live, self.live = self.live, False
+        return live
+
+    def stop(self) -> None:
+        """After this no signal of the thread is on its way."""
+        self.live = False
+        self.over.set()
+        with self.sending:
+            pass
+
+
+_WATCH: list = [None]  # the armed deadline's Watch
+
+
 def _alarm(signum, frame):
-    raise Deadline(f"no verdict after {DEADLINE} s")
+    if _WATCH[0] is None or _WATCH[0].spend():
+        raise Deadline(f"no verdict after {DEADLINE} s")
 
 
 def arm_deadline():
@@ -12620,12 +12744,19 @@ def arm_deadline():
         old = signal.signal(signal.SIGALRM, _alarm)
     except (ValueError, AttributeError):
         return None
-    signal.setitimer(signal.ITIMER_REAL, max(time_left(), 0.001))
+    _WATCH[0] = Watch(max(time_left(), 0.001))
+    try:
+        _WATCH[0].start()
+        signal.setitimer(signal.ITIMER_REAL, max(time_left(), 0.001))
+    except BaseException:  # the deadline came already: the caller has no `old`
+        disarm_deadline(old)
+        raise
     return old
 
 
 def disarm_deadline(old) -> None:
     if old is not None:
+        _WATCH[0].stop()
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, old)
 
