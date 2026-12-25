@@ -536,12 +536,14 @@ def run_one(m: dict, stage: Path, out: Path) -> dict:
     # As run-tests.sh: a home of its own, never the caller's ~/.claude, with an
     # empty repo in place of the real checkout.
     home = root / "factorytester"
-    subprocess.run(["git", "init", "-q", str(home / "development" / "RAG_system")], check=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(HOME=str(home), GIT_CONFIG_NOSYSTEM="1", PYTHONDONTWRITEBYTECODE="1")
     for who in ("AUTHOR", "COMMITTER"):
         env.update({f"GIT_{who}_NAME": "Factory Test Author",
                     f"GIT_{who}_EMAIL": "factory-tests@example.invalid"})
+    # with env: the caller's GIT_DIR would send this to their own repository
+    subprocess.run(["git", "init", "-q", str(home / "development" / "RAG_system")],
+                   env=env, check=True)
     p = subprocess.run([sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider",
                         *m["tests"]], cwd=root / "factory" / "tests", env=env,
                        capture_output=True, text=True, timeout=1800)
