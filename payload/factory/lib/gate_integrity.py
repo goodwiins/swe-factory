@@ -67,6 +67,7 @@ import re
 import signal
 import stat
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -943,8 +944,45 @@ class _Late(BaseException):
     """Raised by the alarm at DEADLINE: no `except Exception` swallows it."""
 
 
+class Watch:
+    """GOO-1221: a second way to raise SIGALRM at the deadline. macOS 27.2.1
+    can let a timer expire and never deliver its signal. A thread waits as
+    long and signals the thread that armed it. gh-guard, linear-guard and
+    lib/gate_integrity.py hold the same class: each must run on its own."""
+
+    def __init__(self, seconds: float) -> None:
+        self.live, self.over, self.sending = True, threading.Event(), threading.Lock()
+        try:
+            threading.Thread(target=self._wait, args=(threading.get_ident(), seconds), daemon=True).start()
+        except RuntimeError:  # no thread to be had: the timer alone
+            pass
+
+    def _wait(self, armed_by: int, seconds: float) -> None:
+        if not self.over.wait(seconds):
+            with self.sending:
+                if self.live:
+                    signal.pthread_kill(armed_by, signal.SIGALRM)
+
+    def spend(self) -> bool:
+        """True for the first caller only: the timer and the thread may both
+        fire, and a late signal must not raise again."""
+        live, self.live = self.live, False
+        return live
+
+    def stop(self) -> None:
+        """After this no signal of the thread is on its way."""
+        self.live = False
+        self.over.set()
+        with self.sending:
+            pass
+
+
+_WATCH: list = [None]  # the armed deadline's Watch
+
+
 def _alarm(signum, frame):
-    raise _Late(f"no verdict after {DEADLINE} s")
+    if _WATCH[0] is None or _WATCH[0].spend():
+        raise _Late(f"no verdict after {DEADLINE} s")
 
 
 def _arm(seconds: float = DEADLINE):
@@ -952,6 +990,7 @@ def _arm(seconds: float = DEADLINE):
         old = signal.signal(signal.SIGALRM, _alarm)
     except (ValueError, AttributeError, OSError):
         return None
+    _WATCH[0] = Watch(max(seconds, 0.001))
     signal.setitimer(signal.ITIMER_REAL, max(seconds, 0.001))
     return old
 
@@ -959,6 +998,7 @@ def _arm(seconds: float = DEADLINE):
 def _disarm(old) -> None:
     if old is None:
         return
+    _WATCH[0].stop()
     try:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, old)
