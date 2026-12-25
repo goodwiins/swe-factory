@@ -918,15 +918,34 @@
     if (!v) return null;
     const lead = "Round " + round + " verify (" + (v.field === "verify_shadow" ? "shadow" : v.field ? "gate" : "file only") + "): ";
     const none = noRun(v);
-    if (none) return h("p", null, lead, h("span", { class: "badge v-muted" }, none));
+    if (none) return h("p", { class: "agent-text" }, lead, h("span", { class: "badge v-muted" }, none));
     return h(
       "p",
-      null,
+      { class: "agent-text" },
       lead,
       badge(v.verdict),
       " why: " + dash(v.why) + ", mode: " + dash(v.mode) + ", diff-finding: " + (v.diff_finding ? "yes " : "no"),
       v.diff_finding ? h("span", { class: "badge v-warn" }, "diff-finding") : null,
     );
+  }
+
+  // GOO-1028: agents write artifacts, and one could hold an owner command for
+  // the owner to paste. No pattern finds every form, so nothing is matched or
+  // hidden: text under .agent-text copies with "| " before each line, which
+  // sh, bash and zsh refuse to run. A carriage return is Enter to a terminal
+  // and an escape can end a bracketed paste, so control characters go too.
+  function quoteAgentText(e) {
+    const sel = root.getSelection && root.getSelection();
+    const text = sel && sel.rangeCount ? sel.toString() : "";
+    const to = e.type === "dragstart" ? e.dataTransfer : e.clipboardData;
+    if (!text || !to) return;
+    // Firefox can select several ranges, and toString() joins them all.
+    const ranges = Array.from({ length: sel.rangeCount }, (_, i) => sel.getRangeAt(i));
+    if (![...root.document.querySelectorAll(".agent-text")].some((n) => ranges.some((r) => r.intersectsNode(n)))) return;
+    const lines = text.split(/\r\n|\r|\n/).map((x) => "| " + x.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, ""));
+    if (e.type === "dragstart") to.clearData();
+    else e.preventDefault();
+    to.setData("text/plain", lines.join("\n"));
   }
 
   function artifactBlock(a, data, label) {
@@ -947,7 +966,15 @@
     let body = null;
     if (open) {
       body = loaded
-        ? [h("div", { class: "controls" }, toggle), raw ? root.FactoryRender.raw(loaded.text) : root.FactoryRender.markdown(loaded.text)]
+        ? [
+            h(
+              "div",
+              { class: "controls" },
+              toggle,
+              h("span", { class: "note" }, " Written by an agent, not by the owner. Copied text is quoted so that it does not run as a command."),
+            ),
+            h("div", { class: "agent-text" }, raw ? root.FactoryRender.raw(loaded.text) : root.FactoryRender.markdown(loaded.text)),
+          ]
         : h("p", { class: "note" }, "loading");
     }
     const details = h("details", { class: "artifact", open: open }, h("summary", null, label), body);
@@ -975,7 +1002,7 @@
       if (i) out.push(h("span", { class: "sep", "aria-hidden": "true" }, "·"));
       out.push(h("span", null, x));
     });
-    return [h("p", { class: "facts" }, out), r.hold ? h("p", { class: "hold" }, "hold: " + r.hold) : null];
+    return [h("p", { class: "facts" }, out), r.hold ? h("p", { class: "hold agent-text" }, "hold: " + r.hold) : null];
   }
 
   // One row per lens, one column per round. A cell shows what job.json
@@ -1719,6 +1746,8 @@
 
   function start() {
     root.addEventListener("hashchange", onHash);
+    root.document.addEventListener("copy", quoteAgentText);
+    root.document.addEventListener("dragstart", quoteAgentText);
     // "/" jumps to the job search, as in most list tools.
     root.document.addEventListener("keydown", (e) => {
       if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -1737,7 +1766,7 @@
     }, FILE_REFRESH_MS);
   }
 
-  root.FactoryUI = { views, fmtAge, parseRoute, noteVersion, titleFor, agentBrief, _state: state, _drawJob: drawJob, _load: load };
+  root.FactoryUI = { views, fmtAge, parseRoute, noteVersion, titleFor, agentBrief, _state: state, _drawJob: drawJob, _load: load, _quoteAgentText: quoteAgentText };
   if (root.location && root.document.readyState) {
     if (root.document.readyState === "loading") {
       root.document.addEventListener("DOMContentLoaded", start);
