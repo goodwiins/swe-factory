@@ -763,6 +763,9 @@ def test_mode_off_is_todays_behaviour(tmp_path, monkeypatch, capsys, mode):
         return real_popen(*args, **kw)
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(subprocess, "Popen", popen)
+    # The old helper commits as git's config says and stores no commit_email:
+    # so does the new one here (GOO-825 has its own tests).
+    monkeypatch.setattr(F, "COMMIT_EMAIL", "")
     old = scenario(F0, tmp_path / "old", monkeypatch, capsys, git_log, mode, owner_sets=True)
     n_old = len(git_log)
     new = scenario(F, tmp_path / "new", monkeypatch, capsys, git_log, mode, owner_sets=True)
@@ -2751,6 +2754,9 @@ def test_commit_output_is_unchanged_in_shadow(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("FACTORY_HOST", "mini")
     for k in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"):
         monkeypatch.setenv(k, ENV_DATE)
+    # The old helper commits as git's config says: so does the new one here, or
+    # the commit ids would differ (GOO-825 has its own tests).
+    monkeypatch.setattr(F, "COMMIT_EMAIL", "")
     old = scenario(F0, tmp_path / "old", monkeypatch, capsys, [], None)
     new = scenario(F, tmp_path / "new", monkeypatch, capsys, [], "shadow")
     assert [r["code"] for r in old] == [r["code"] for r in new]

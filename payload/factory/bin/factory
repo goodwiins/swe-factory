@@ -514,6 +514,7 @@ CTX = RepoContext()
 CTX.REPO = HOME / "development" / "RAG_system"
 CTX.GH_REPO = "goodwiins/NOUS-Research-Assistant"  # GOO-876: as GitHub returns it
 CTX.GH_OWNER = "goodwiins"  # the repository owner's login today (Goodwiinz redirects to it)
+CTX.COMMIT_EMAIL = "7139354+goodwiins@users.noreply.github.com"  # GOO-825 (G6): who factory commits are by
 # GOO-876: NOUS under the owner's old login. It stays the key of NOUS's jobs in
 # Linear (JOB_URL): every NOUS job's attachment url starts with it, and helpers
 # on other Macs look jobs up by it. Helpers before GOO-876 also recorded it in

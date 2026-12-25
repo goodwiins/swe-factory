@@ -1328,7 +1328,7 @@ def cmd_canary(job: str, force: bool) -> None:
     lines[c["line"] - 1] = c["after"]
     target.write_text("\n".join(lines))
     # Amend the job's last commit, so the reviewer sees the same commit log.
-    git("commit", "--quiet", "--amend", "--no-edit", "--", c["file"], cwd=path)
+    git_commit(d, "--amend", "--no-edit", "--", c["file"], cwd=path)
     # Reuse the job's installed dependencies instead of a fresh 2 GB install.
     for nm in [*wt.glob("node_modules"), *wt.glob("*/node_modules"), *wt.glob("*/*/node_modules")]:
         link = path / nm.relative_to(wt)

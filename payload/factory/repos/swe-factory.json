@@ -4,6 +4,7 @@
   "path": "~/development/swe-factory",
   "gh_repo": "goodwiins/swe-factory",
   "gh_owner": "goodwiins",
+  "commit_email": "7139354+goodwiins@users.noreply.github.com",
   "base": "main",
   "linear": {
     "team": "GOO",

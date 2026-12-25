@@ -28,6 +28,8 @@ reads it when a pass needs it (it says when). `job.md` holds steps 2 to 6,
   push and rework run.
 - **Repo profiles.** The factory serves several repos. A profile is
   `~/.claude/factory/repos/<name>.json`: `path`, `gh_repo`, `base`,
+  `commit_email` (the GitHub no-reply address `F commit` commits as; absent:
+  git's own config),
   `linear.team` and `linear.project` (and `linear.project_id`, the project's
   Linear ID), `ci_workflow`, `ui_path` (null: no UI or
   UX lens), `features.verify` and `features.ci_stale` (NOUS-only machinery),

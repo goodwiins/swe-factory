@@ -56,11 +56,15 @@ PROFILE_GH_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,10
 PROFILE_TEAM = re.compile(r"[A-Z][A-Z0-9]{0,9}")
 PROFILE_OWNER = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")  # a GitHub login
 PROFILE_LENSES = (*ALWAYS_LENSES, *UI_LENSES, "xmodel", VERIFY_LENS)  # every lens the factory runs
+# GitHub's no-reply address of an account: <id>+<login>. Its login is the
+# commit's name too, so a profile cannot name a personal address or person.
+PROFILE_COMMIT_EMAIL = re.compile(r"[1-9][0-9]*\+(?P<login>[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)"
+                                  r"@users\.noreply\.github\.com")
 PROFILE_HOST = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")  # a Mac, as `F host` prints its name
 PROFILE_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")  # a Linear id
 # The constants a profile sets (CTX's); repo_ctx saves and restores exactly these.
 REPO_KEYS = ("REPO_NAME", "REPO", "GH_REPO", "GH_OWNER", "WORKTREES", "BASE", "BASE_BRANCH",
-             "JOB_URL", "LINEAR_TEAM", "LINEAR_PROJECT", "CI_WORKFLOW", "UI_PATH")
+             "JOB_URL", "LINEAR_TEAM", "LINEAR_PROJECT", "CI_WORKFLOW", "UI_PATH", "COMMIT_EMAIL")
 _BUILTIN = {k: getattr(CTX, k) for k in REPO_KEYS}
 _BUILTIN_PATH = "~/" + CTX.REPO.relative_to(HOME).as_posix()   # at import: tests move HOME
 # What a profile may turn off that NOUS has on: the verify lens and its
@@ -104,6 +108,10 @@ def read_profile(name: str) -> dict:
         if not isinstance(owner, str) or not PROFILE_OWNER.fullmatch(owner):
             raise ProfileError(f"repo profile {name!r}: bad `gh_owner` (a GitHub login)")
         prof["gh_owner"] = owner.lower()  # GOO-868: compared with GitHub's logins in any case
+    # GOO-825 (G6): who F commit's commits are by; absent, git's own config.
+    email = prof.get("commit_email")
+    if email is not None and (not isinstance(email, str) or not PROFILE_COMMIT_EMAIL.fullmatch(email)):
+        raise ProfileError(f"repo profile {name!r}: bad `commit_email` (<id>+<login>@users.noreply.github.com)")
     # `lenses` and `public` are for the agents (`F profile`); the helper
     # decides the lenses by its own rules (`F lenses`) and reads neither.
     # GOO-868: both are checked here, so a profile cannot carry nonsense.
@@ -201,6 +209,7 @@ def builtin_profile() -> dict:
     b = _BUILTIN
     return {"name": DEFAULT_REPO, "path": _BUILTIN_PATH,
             "gh_repo": b["GH_REPO"], "gh_owner": b["GH_OWNER"], "base": b["BASE_BRANCH"],
+            "commit_email": b["COMMIT_EMAIL"],
             "linear": {"team": b["LINEAR_TEAM"], "project": b["LINEAR_PROJECT"]},
             "ci_workflow": b["CI_WORKFLOW"], "ui_path": b["UI_PATH"].pattern,
             "features": dict(NOUS_FEATURES), "autonomous": True, "sync_host": "mini"}
@@ -416,7 +425,7 @@ def profile_values(name: str) -> dict:
         BASE=f"origin/{prof['base']}", BASE_BRANCH=prof["base"],
         JOB_URL=f"https://github.com/{prof['gh_repo']}/tree/factory/",
         LINEAR_TEAM=prof["linear"]["team"], LINEAR_PROJECT=prof["linear"]["project"],
-        CI_WORKFLOW=prof.get("ci_workflow") or "",
+        CI_WORKFLOW=prof.get("ci_workflow") or "", COMMIT_EMAIL=prof.get("commit_email") or "",
         UI_PATH=re.compile(prof["ui_path"]) if prof.get("ui_path") else None)
 
 

@@ -240,6 +240,8 @@ def _init_job(request: str, slug: str | None, linear: str | None, parallel: bool
         }
         if CTX.REPO_NAME != DEFAULT_REPO:
             data["repo"] = CTX.REPO_NAME   # NOUS jobs keep today's document: no `repo` is NOUS
+        if CTX.COMMIT_EMAIL:
+            data["commit_email"] = CTX.COMMIT_EMAIL   # preflight holds this job's commits to it
         take_lease(data, acquire=True)
         if init_id:
             publish_issue(linear, init_id)
@@ -380,6 +382,8 @@ HELPER_KEYS = ("init_id", "rev", "schema", "write_token", "updated_by", "updated
                # The question each ask put to the owner (its hash), and a
                # [needs decision] question a rework left unanswered.
                "asked_q", "asked_local", "open_question", "reply_cutoff",
+               # GOO-825 (G6): the identity init pinned for the job's commits.
+               "commit_email",
                # GOO-906: set through `writers_pin=off`.
                "writers_off",
                # GOO-827: the owner's lens waivers (set through

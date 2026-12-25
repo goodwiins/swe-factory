@@ -1419,6 +1419,8 @@ def test_canary_end_to_end_keeps_shared_dependencies(jobs, tmp_path, monkeypatch
     cw = Path(made["worktree"])
     assert (cw / "src" / "a.py").read_text().splitlines()[1] == "    if count >= limit:"
     assert sh("git", "log", "--format=%s", f"{base}..HEAD", cwd=cw) == "feat: limit"
+    # GOO-825: the same committer as F commit's, or it would mark the canary.
+    assert sh("git", "log", "-1", "--format=%ce", cwd=cw) == F.COMMIT_EMAIL
     assert (cw / "node_modules").is_symlink()
 
     folder = Path(made["folder"])
@@ -2791,6 +2793,94 @@ def test_commit_handles_git_mv_and_git_rm(jobs, tmp_path):
     assert call(F.cmd_commit, "j", ["-m", "refactor: move a to c"]) == 0
     assert sh("git", "status", "--porcelain", cwd=repo) == ""
     assert set(sh("git", "ls-files", cwd=repo).split()) == {"c.py", "d.py"}
+
+
+NOREPLY = "7139354+goodwiins@users.noreply.github.com"
+
+
+def identities(wt, *rng):
+    return sh("git", "log", "--format=%an <%ae> %cn <%ce>", *rng, cwd=wt).splitlines()
+
+
+@pytest.mark.parametrize("env_email", [None, "jane@corp.com"])
+def test_commit_uses_the_profiles_noreply_identity(jobs, tmp_path, monkeypatch, env_email):
+    """GOO-825 (G6): factory commits on a public repo carried the personal
+    address of the repo's git config, or of the caller's environment."""
+    wt = git_repo(tmp_path)
+    for who in ("AUTHOR", "COMMITTER"):
+        monkeypatch.delenv(f"GIT_{who}_EMAIL", raising=False)
+        if env_email:
+            monkeypatch.setenv(f"GIT_{who}_EMAIL", env_email)
+    before = dict(os.environ)
+    (wt / "a.py").write_text("x = 1\n")
+    make_job(jobs, "j", worktree=str(wt), branch="factory/j")
+    assert call(F.cmd_commit, "j", ["-m", "feat: a"]) == 0
+    assert identities(wt, "develop..HEAD") == [f"goodwiins <{NOREPLY}> goodwiins <{NOREPLY}>"]
+    # Only the commit runs with it: the caller's environment comes back.
+    assert dict(os.environ) == before
+
+
+def test_commit_keeps_the_jobs_pinned_identity_after_a_profile_change(jobs, tmp_path, monkeypatch, capsys):
+    """Preflight holds the job to its pin, so F commit follows the pin too."""
+    wt = git_repo(tmp_path)
+    (wt / "a.py").write_text("x = 1\n")
+    old = "1+oldlogin@users.noreply.github.com"
+    make_job(jobs, "j", worktree=str(wt), branch="factory/j", commit_email=old)
+    assert call(F.cmd_commit, "j", ["-m", "feat: a"]) == 0
+    assert identities(wt, "develop..HEAD") == [f"oldlogin <{old}> oldlogin <{old}>"]
+
+
+def test_commit_keeps_the_repos_identity_without_a_profile_one(jobs, tmp_path, monkeypatch):
+    wt = git_repo(tmp_path)
+    monkeypatch.setattr(F, "COMMIT_EMAIL", "")
+    for name in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.delenv(name, raising=False)
+    (wt / "a.py").write_text("x = 1\n")
+    make_job(jobs, "j", worktree=str(wt), branch="factory/j")
+    assert call(F.cmd_commit, "j", ["-m", "feat: a"]) == 0
+    assert identities(wt, "develop..HEAD") == ["t <t@example.com> t <t@example.com>"]
+
+
+@pytest.mark.parametrize("pinned,author,committer,passes", [
+    (True, NOREPLY, NOREPLY, True),
+    (True, "jane@corp.com", NOREPLY, False),
+    (True, NOREPLY, "jane@corp.com", False),
+    # A job started before the identity existed is not stranded by its commits.
+    (False, "jane@corp.com", "jane@corp.com", True),
+])
+def test_preflight_refuses_another_identity_on_a_pinned_job(jobs, tmp_path, monkeypatch, capsys,
+                                                            pinned, author, committer, passes):
+    wt = git_repo(tmp_path)
+    (wt / "a.py").write_text("x = 1\n")
+    sh("git", "add", "a.py", cwd=wt)
+    sh("env", f"GIT_AUTHOR_EMAIL={author}", f"GIT_COMMITTER_EMAIL={committer}",
+       "git", "commit", "-qm", "feat: a", cwd=wt)
+    monkeypatch.setattr(F, "REPO", wt)
+    gitleaks_ok(monkeypatch)
+    make_job(jobs, "j", worktree=str(wt), branch="factory/j",
+             base_sha=sh("git", "rev-parse", "develop", cwd=wt),
+             **({"commit_email": NOREPLY} if pinned else {}))
+    (jobs / "j" / "pr-body.md").write_text("## Summary\nok\n")
+    assert call(F.cmd_preflight, "j") == (0 if passes else 1)
+    out = capsys.readouterr().out
+    assert ("commit identity" in out) is not passes
+    assert "jane@corp.com" not in out  # the refusal never repeats the address
+
+
+def test_preflight_ignores_the_identity_of_commits_already_on_the_pr_branch(jobs, tmp_path, monkeypatch, capsys):
+    wt = git_repo(tmp_path)
+    commit_file(wt, "a.py", "x = 1\n", "feat: a")  # as t@example.com
+    sh("git", "push", "-q", "origin", "factory/j", cwd=wt)
+    monkeypatch.setattr(F, "REPO", wt)
+    gitleaks_ok(monkeypatch)
+    make_job(jobs, "j", worktree=str(wt), branch="factory/j", commit_email=NOREPLY,
+             pushed_head=sh("git", "rev-parse", "HEAD", cwd=wt),
+             base_sha=sh("git", "rev-parse", "develop", cwd=wt))
+    (jobs / "j" / "pr-body.md").write_text("## Summary\nok\n")
+    (wt / "b.py").write_text("y = 1\n")
+    assert call(F.cmd_commit, "j", ["-m", "feat: b"]) == 0
+    capsys.readouterr()
+    assert call(F.cmd_preflight, "j") == 0, capsys.readouterr().out
 
 
 @pytest.mark.parametrize("name", ["notes-jane.doe@gmail.com.txt", "logs/-Users-jane-dev-/run.txt"])
