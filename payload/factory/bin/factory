@@ -282,6 +282,12 @@ Commands:
   stats                           review verdicts and canary catches per lens,
                                   and the verifier's counts (gate, shadow,
                                   backtests)
+  flow [--days N]                 JSON per repository for the last N days
+                                  (default 30): jobs merged per day, time
+                                  from created to the merge F gc recorded,
+                                  review rounds, rework, and the jobs in
+                                  flight, parked and escalated now. Reads
+                                  job documents only
   gc [--apply]                    sync PR states; remove venvs and worktrees of
                                   finished jobs, and the verifier's leftovers,
                                   and lease store entries no job needs
@@ -430,7 +436,7 @@ Commands:
   --read-only <cmd> ...           run a read command without writing anything (no
                                   job.json cache, factory-targets.json, Linear,
                                   git ref, lock, log or temp file): list, show,
-                                  stats, verdicts, doctor, budget, evidence,
+                                  stats, flow, verdicts, doctor, budget, evidence,
                                   ci-report, gc without --apply, shortlist, claimable (git
                                   ls-remote in place of a fetch), chat-pending, chat-ready,
                                   ask-marker, profile, findings, growth, who,
@@ -1703,6 +1709,7 @@ def dispatch(a: list) -> None:
     elif c == "canary" and rest: cmd_canary(rest[0], "--force" in rest)
     elif c == "canary-score" and rest: cmd_canary_score(rest[0])
     elif c == "stats": cmd_stats()
+    elif c == "flow": cmd_flow(rest)
     elif c == "gc": cmd_gc("--apply" in rest)
     elif c == "budget": cmd_budget()
     elif c == "constants" and not rest: cmd_constants()

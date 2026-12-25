@@ -60,6 +60,8 @@ RO_NEW += [["list", "--json"], ["constants"], ["shortlist"], ["shortlist", "--wi
            ["waiting", "--answers"]]
 RO_NEW += [["waiting", "--since", "-"]]
 RO_NEW += [["review-target", "GOO-1", "41"], ["review-context", "41", "a"*40, "b"*40]]
+# The flow report: job documents only (the pre-ro copy lacks it too).
+RO_NEW += [["flow"], ["flow", "--days", "7"]]
 REFUSED = [
     ["review-blocked", "41", "a"*40, "b"*40, "hook"],
     ["active"], ["claim", J1], ["release", J1], ["init", "x"], ["set", J1, "phase=build"],
