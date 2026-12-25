@@ -1,5 +1,5 @@
 {
-  "version": "0.2.203",
+  "version": "0.2.204",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -112,7 +112,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "b20ebe3fd6eb5a35ea5300ce8da41af8553c0f16f4832b5f125dfed7c86099fb",
+      "sha256": "651f8c0c3b111633f95462f058a22eeb3852044fc7b0ee73e10ba8156ab22bc4",
       "mode": 493
     },
     {
@@ -178,7 +178,7 @@
     {
       "src": "payload/factory/bin/helper/jobs.py",
       "dst": ".claude/factory/bin/helper/jobs.py",
-      "sha256": "e35410a7d168315357b365ebe73cf345befb79344576f1d49b746b338c087723",
+      "sha256": "bc65bcdf48ee89e7a99f2b6f391e5876611e53866274d92b7326cfaddd726b2d",
       "mode": 420
     },
     {
@@ -779,6 +779,7 @@
       "5db3b501bf9dc4d98580da8160390a5abd9b0b02476aebe3a013bb86bbaf538d",
       "64525e6bd8664a83ddd482c0b4fd600aaba97c58437660a502939a56507f3d0f",
       "64d7a27d938c14ea0f89ee5f57b912d94af1c531509f0135a475354dbe1b892f",
+      "651f8c0c3b111633f95462f058a22eeb3852044fc7b0ee73e10ba8156ab22bc4",
       "69bd6298ed7c051cb94eb381f19b80cc568bf14e29140e10ed113a7e9514a862",
       "6a87148efdef7f7584016b9180a69bc015588e373f02c9cab733ab4881522d48",
       "6ac37a2a059330ae75b3fe080d3b7827632e936704616d74474e7b790e37e475",
@@ -991,6 +992,7 @@
       "5cb7ceeeda262e7434c1db0adf3fa55c29bf6160bf492d6c0b12abe66f697bcf",
       "5ddfd868515ae46f2fa99ff5a56d1fbf7ca80c43e9cd1abebeb9386e16724d89",
       "604c2774f6b3e0df86a99ac51d0ac7829d246202cb43ca12f16023461d498b20",
+      "64ee5026c1f1b6c27a07cc32d37543bb1d9c1ef22d3821f48530fadc0931d990",
       "653122fccb0367d7e7b18f713716e50b3b147e596c1fcca4a901d4d0dec67505",
       "69ad8996fbc61684b286c6aa0d444d7868499324b271a1951f3ebcc79d80d892",
       "6a394c842a00c5dd4ec3604965f893f6694d517d96c5dc8baf6852df85b80ddf",
@@ -1119,6 +1121,7 @@
       "963296c01f94439f26eae6b0c41347382b585677afcd22e19511c4d593f58131",
       "a8dc2f14227ae7f14d3de4ba15c7980801ab91464a13edd78fb68402789da696",
       "b15fe6e82c25edd47bcd5a715d321f6c1af5923ce6efafe154cb211131f46314",
+      "bc65bcdf48ee89e7a99f2b6f391e5876611e53866274d92b7326cfaddd726b2d",
       "c1e5672d89122788a164dca58a49256c48dd4a53f316e65c7d589dfe2afb3e44",
       "c5c4d282aef5863228e8b9cfd03112205833112a9cf9623db9e2f8f07bd24928",
       "ca051a53e25a5de92de3baac8d49df3200f6db0ec6635107cef5716668b537dd",
