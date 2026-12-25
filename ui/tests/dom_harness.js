@@ -182,6 +182,20 @@ if (view === "pending") {
   ui._load(false).then(next);
   return;
 }
+if (view === "copy") {
+  // A copy or drag of data.selected, inside agent text or outside it.
+  const range = { intersectsNode: () => data.agent };
+  globalThis.getSelection = () => ({ rangeCount: 1, getRangeAt: () => range, toString: () => data.selected });
+  documentShim.querySelectorAll = (q) => (q === ".agent-text" ? [new Element("div")] : []);
+  const out = { text: null, prevented: false };
+  globalThis.FactoryUI._quoteAgentText({
+    type: "copy",
+    clipboardData: { setData: (type, text) => (out.text = text) },
+    preventDefault: () => (out.prevented = true),
+  });
+  process.stdout.write(JSON.stringify(out));
+  return;
+}
 let node;
 if (view === "markdown") node = globalThis.FactoryRender.markdown(data.text);
 else if (view === "raw") node = globalThis.FactoryRender.raw(data.text);

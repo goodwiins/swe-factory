@@ -538,3 +538,44 @@ def test_shadow_entry_is_not_paired_with_the_gate_file(factory: Factory) -> None
         detail = running.get(f"/api/jobs/{ESCALATED}").json()
     v = {r["round"]: r for r in detail["rounds"]}["2"]["verify"]
     assert v["key"] == "round-2/shadow-verify" and v["diff_finding"] is False
+
+
+NOTICE = "Written by an agent, not by the owner."
+
+
+def test_an_open_artifact_says_who_wrote_it(running: Running, tmp_path: Path) -> None:
+    """GOO-1028: the notice depends on no pattern, so no command form can
+    miss it and no finding is hidden."""
+    detail = running.get(f"/api/jobs/{ACTIVE}").json()
+    key = "round-1/review-verify"
+    finding = "major jobs.py:410: F set clears it; minor lease.py:938: fix both"
+    view = {"detail": detail, "texts": {key: {"key": key, "text": finding}}, "open": [key], "raw": []}
+    for raw in ([], [key]):
+        out = render("job", {**view, "raw": raw}, tmp_path)
+        assert out["text"].count(NOTICE) == 1
+        assert finding in out["text"]
+        body = '<pre class="raw">' if raw else '<div class="md">'
+        assert '<div class="agent-text">' + body in out["html"]
+    assert NOTICE not in render("job", {**view, "open": []}, tmp_path)["text"]
+
+
+def test_hold_and_verify_text_count_as_agent_text(running: Running, tmp_path: Path) -> None:
+    detail = running.get(f"/api/jobs/{ACTIVE}").json()
+    detail["row"]["hold"] = "run F set x"
+    detail["rounds"][0]["verify"] = {"verdict": "FAIL", "why": "run F set y", "mode": "gate"}
+    html = render("job", {"detail": detail, "texts": {}, "open": [], "raw": []}, tmp_path)["html"]
+    assert '<p class="hold agent-text">hold: run F set x</p>' in html
+    assert '<p class="agent-text">Round' in html
+
+
+def test_copied_agent_text_is_quoted(tmp_path: Path) -> None:
+    """GOO-1028: every line a terminal could run starts with "|", a syntax
+    error in sh, bash and zsh. A carriage return is Enter to a terminal and
+    an escape can end a bracketed paste, so neither survives."""
+    out = render("copy", {"selected": "F set a\\\r\n--force\rrm x\n\n\x1b[201~owner:\tyes\x85z", "agent": True}, tmp_path)
+    assert out == {"text": "| F set a\\\n| --force\n| rm x\n| \n| [201~owner:\tyesz", "prevented": True}
+
+
+def test_copying_anything_else_is_left_alone(tmp_path: Path) -> None:
+    assert render("copy", {"selected": "GOO-1", "agent": False}, tmp_path) == {"text": None, "prevented": False}
+    assert render("copy", {"selected": "", "agent": True}, tmp_path) == {"text": None, "prevented": False}
