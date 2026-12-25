@@ -178,7 +178,7 @@
     {
       "src": "payload/factory/bin/helper/jobs.py",
       "dst": ".claude/factory/bin/helper/jobs.py",
-      "sha256": "761076d73123122b624e7561ba1a8543c70607191dba5fbe81537140e2b5e70a",
+      "sha256": "a4cf663dd37143eb9ae0dfbd64d56ebd68bfdf80bc53ee0df541320018029ae1",
       "mode": 420
     },
     {

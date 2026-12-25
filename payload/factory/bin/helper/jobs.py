@@ -124,8 +124,15 @@ def fetch_adopted(number: str) -> dict:
 def stage_adopted(adopts: dict, wt: Path) -> None:
     """Stage the adopted PR's whole change in the job's new worktree, with no
     commit: F commit then checks it and writes it under the job's identity."""
-    res = _git_run(["-c", "core.hooksPath=/dev/null", "merge", "--squash", "--quiet", adopts["head"]], wt)
-    if res.returncode != 0:
+    # Git asks for a committer even here, where it commits nothing: a stand-in,
+    # so that a Mac with no git identity can adopt a PR too.
+    res = _git_run(["-c", "core.hooksPath=/dev/null", "-c", "user.name=factory",
+                    "-c", "user.email=factory@example.invalid",
+                    "merge", "--squash", "--quiet", adopts["head"]], wt)
+    if res.returncode not in (0, 1):
+        why = (res.stderr.strip().splitlines() or [f"git exited {res.returncode}"])[-1]
+        die(f"init --adopt: git could not stage PR #{adopts['pr']}: {why}", 1)
+    if res.returncode == 1:
         die(f"init --adopt: PR #{adopts['pr']} conflicts with {CTX.BASE}: update that PR first", 1)
     if not git("status", "--porcelain", cwd=wt):
         die(f"init --adopt: PR #{adopts['pr']} adds nothing to {CTX.BASE}", 1)

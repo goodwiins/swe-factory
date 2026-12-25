@@ -446,6 +446,31 @@ def test_init_adopt_starts_from_the_prs_change_on_the_current_base(outside_pr, m
     assert sh("git", "diff", "--name-only", d["base_sha"], "HEAD", cwd=wt) == "b.txt"
 
 
+def test_init_adopt_needs_no_git_identity_of_this_mac(outside_pr, tmp_path, monkeypatch, capsys):
+    """`git merge --squash` asks for a committer when the base moved on, though it commits nothing."""
+    for who in ("AUTHOR", "COMMITTER"):
+        for key in ("NAME", "EMAIL"):
+            monkeypatch.delenv(f"GIT_{who}_{key}", raising=False)
+    monkeypatch.delenv("EMAIL", raising=False)
+    config = tmp_path / "no-identity"
+    config.write_text("[user]\n\tuseConfigOnly = true\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    assert call(F.cmd_init, ADOPT) == 0, capsys.readouterr().err
+    wt = Path(json.loads(capsys.readouterr().out)["worktree"])
+    assert sh("git", "status", "--porcelain", cwd=wt) == "A  b.txt"
+
+
+def test_init_adopt_says_why_git_could_not_stage_the_pr(outside_pr, monkeypatch, capsys):
+    """Only a real conflict is called one."""
+    real = F._git_run
+    monkeypatch.setattr(F, "_git_run", lambda args, *a, **k: subprocess.CompletedProcess(
+        args, 128, "", "fatal: disk full\n") if "--squash" in args else real(args, *a, **k))
+    assert call(F.cmd_init, ADOPT) == 1
+    err = capsys.readouterr().err
+    assert "disk full" in err and "conflicts" not in err
+    assert F.STORE.docs == {} and not list(F.WORKTREES.glob("*"))
+
+
 @pytest.mark.parametrize("change, why", [
     ({"state": "MERGED"}, "is MERGED"),
     ({"baseRefName": "release"}, "targets release"),
