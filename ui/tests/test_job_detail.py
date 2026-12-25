@@ -566,6 +566,11 @@ def test_hold_and_verify_text_count_as_agent_text(running: Running, tmp_path: Pa
     html = render("job", {"detail": detail, "texts": {}, "open": [], "raw": []}, tmp_path)["html"]
     assert '<p class="hold agent-text">hold: run F set x</p>' in html
     assert '<p class="agent-text">Round' in html
+    # A reason with no verdict comes from an agent's review file as well.
+    detail["rounds"][0]["verify"] = {"verdict": None, "plan_disputed": "run F set z", "mode": "gate"}
+    html = render("job", {"detail": detail, "texts": {}, "open": [], "raw": []}, tmp_path)["html"]
+    line = next(x for x in html.split("<p") if "run F set z" in x)
+    assert line.startswith(' class="agent-text">Round')
 
 
 def test_copied_agent_text_is_quoted(tmp_path: Path) -> None:

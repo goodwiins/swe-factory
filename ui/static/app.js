@@ -918,7 +918,7 @@
     if (!v) return null;
     const lead = "Round " + round + " verify (" + (v.field === "verify_shadow" ? "shadow" : v.field ? "gate" : "file only") + "): ";
     const none = noRun(v);
-    if (none) return h("p", null, lead, h("span", { class: "badge v-muted" }, none));
+    if (none) return h("p", { class: "agent-text" }, lead, h("span", { class: "badge v-muted" }, none));
     return h(
       "p",
       { class: "agent-text" },
