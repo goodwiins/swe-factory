@@ -31,6 +31,12 @@ Commands:
                                   (factory/repos/NAME.json), stored as the job's
                                   `repo`; without it NOUS (also for jobs that
                                   have no `repo`)
+  init <request...> --linear GOO-n --adopt PR
+                                  start from an open PR of the same repo: its
+                                  whole change is staged on the current base
+                                  and gets every review. The PR stays open. A
+                                  fork's PR, a conflict or an empty change is
+                                  refused with nothing kept
   init <request...> --autonomous  the autonomous loop's init: exit 1 for a
                                   manual-only profile (`autonomous: false`) or
                                   an issue in its Linear project
