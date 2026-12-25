@@ -183,9 +183,13 @@ if (view === "pending") {
   return;
 }
 if (view === "copy") {
-  // A copy or drag of data.selected, inside agent text or outside it.
-  const range = { intersectsNode: () => data.agent };
-  globalThis.getSelection = () => ({ rangeCount: 1, getRangeAt: () => range, toString: () => data.selected });
+  // A copy of data.selected. data.agent says for each selected range whether
+  // it touches agent text; Firefox allows more than one range.
+  globalThis.getSelection = () => ({
+    rangeCount: data.agent.length,
+    getRangeAt: (i) => ({ intersectsNode: () => data.agent[i] }),
+    toString: () => data.selected,
+  });
   documentShim.querySelectorAll = (q) => (q === ".agent-text" ? [new Element("div")] : []);
   const out = { text: null, prevented: false };
   globalThis.FactoryUI._quoteAgentText({

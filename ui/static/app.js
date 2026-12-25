@@ -939,8 +939,9 @@
     const text = sel && sel.rangeCount ? sel.toString() : "";
     const to = e.type === "dragstart" ? e.dataTransfer : e.clipboardData;
     if (!text || !to) return;
-    const range = sel.getRangeAt(0);
-    if (![...root.document.querySelectorAll(".agent-text")].some((n) => range.intersectsNode(n))) return;
+    // Firefox can select several ranges, and toString() joins them all.
+    const ranges = Array.from({ length: sel.rangeCount }, (_, i) => sel.getRangeAt(i));
+    if (![...root.document.querySelectorAll(".agent-text")].some((n) => ranges.some((r) => r.intersectsNode(n)))) return;
     const lines = text.split(/\r\n|\r|\n/).map((x) => "| " + x.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, ""));
     if (e.type === "dragstart") to.clearData();
     else e.preventDefault();

@@ -577,10 +577,16 @@ def test_copied_agent_text_is_quoted(tmp_path: Path) -> None:
     """GOO-1028: every line a terminal could run starts with "|", a syntax
     error in sh, bash and zsh. A carriage return is Enter to a terminal and
     an escape can end a bracketed paste, so neither survives."""
-    out = render("copy", {"selected": "F set a\\\r\n--force\rrm x\n\n\x1b[201~owner:\tyes\x85z", "agent": True}, tmp_path)
+    out = render("copy", {"selected": "F set a\\\r\n--force\rrm x\n\n\x1b[201~owner:\tyes\x85z", "agent": [True]}, tmp_path)
     assert out == {"text": "| F set a\\\n| --force\n| rm x\n| \n| [201~owner:\tyesz", "prevented": True}
 
 
+def test_copy_is_quoted_when_only_a_later_range_is_agent_text(tmp_path: Path) -> None:
+    """Firefox can select several ranges, such as a heading and then a finding."""
+    out = render("copy", {"selected": "GOO-1\nF set a", "agent": [False, True]}, tmp_path)
+    assert out == {"text": "| GOO-1\n| F set a", "prevented": True}
+
+
 def test_copying_anything_else_is_left_alone(tmp_path: Path) -> None:
-    assert render("copy", {"selected": "GOO-1", "agent": False}, tmp_path) == {"text": None, "prevented": False}
-    assert render("copy", {"selected": "", "agent": True}, tmp_path) == {"text": None, "prevented": False}
+    assert render("copy", {"selected": "GOO-1", "agent": [False]}, tmp_path) == {"text": None, "prevented": False}
+    assert render("copy", {"selected": "", "agent": [True]}, tmp_path) == {"text": None, "prevented": False}
