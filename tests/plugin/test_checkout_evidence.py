@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 CHECK = Path(__file__).resolve().parents[2] / ".circleci" / "checkout-evidence.py"
+REHEARSAL = "ci-rehearsal/fixture"
 
 
 @pytest.fixture
@@ -88,15 +89,15 @@ def test_an_advanced_base_requires_a_new_checkout(checkout, tmp_path):
     assert json.loads(output.read_text())["base_sha"] == base
 
 
-def artifacts(checkout, tmp_path, path="payload/factory/bin/factory"):
+def artifacts(checkout, tmp_path, path="payload/factory/bin/factory", base_ref="main"):
     repo, git, commit = checkout
-    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    git("update-ref", f"refs/remotes/origin/{base_ref}", "HEAD")
     commit(path)
     linux = tmp_path / "checkout-evidence.json"
     mac = tmp_path / "macos-result.json"
     run = subprocess.run([
         sys.executable, "-I", str(CHECK), "--repository", "goodwiins/swe-factory",
-        "--base", "origin/main", "--workflow-id", "github:42",
+        "--base-ref", base_ref, "--base", f"origin/{base_ref}", "--workflow-id", "github:42",
         "--branch", "topic", "--job-number", "12", "--output", str(linux),
     ], cwd=repo, capture_output=True, text=True)
     assert run.returncode == 0, run.stderr
@@ -259,9 +260,9 @@ def signer(tmp_path, monkeypatch):
     return allowed, sign
 
 
-def trusted_args(git, allowed):
+def trusted_args(git, allowed, base_ref="main"):
     return ["--github-run", "42", "--allowed-signers", str(allowed),
-            "--pr-head", git("rev-parse", "HEAD"), "--pr-base", git("rev-parse", "origin/main")]
+            "--pr-head", git("rev-parse", "HEAD"), "--pr-base", git("rev-parse", f"origin/{base_ref}")]
 
 
 def test_signed_mac_result_authenticates_the_exact_bytes(checkout, signer, tmp_path):
@@ -335,17 +336,24 @@ def test_unsigned_optional_change_still_requires_current_pr_pins(checkout, signe
 
 
 @pytest.fixture
-def live_check(checkout, signer, tmp_path, monkeypatch, request):
+def base_ref():
+    """The PR's target. A test can parametrize this with a rehearsal branch."""
+    return "main"
+
+
+@pytest.fixture
+def live_check(checkout, signer, tmp_path, monkeypatch, request, base_ref):
     repo, git, _ = checkout
-    linux, mac = artifacts(checkout, tmp_path, getattr(request, "param", "payload/factory/bin/factory"))
+    linux, mac = artifacts(checkout, tmp_path, getattr(request, "param", "payload/factory/bin/factory"), base_ref)
     allowed, sign = signer
     sign(mac)
-    args = trusted_args(git, allowed) + ["--github-pr", "7"]
+    args = trusted_args(git, allowed, base_ref) + ["--github-pr", "7"]
     slug = "goodwiins/swe-factory"
-    head, base = git("rev-parse", "HEAD"), git("rev-parse", "origin/main")
+    head, base = git("rev-parse", "HEAD"), git("rev-parse", f"origin/{base_ref}")
+    check_name = "macOS/trusted" if base_ref == "main" else "macOS/rehearsal"
     pr = dict(number=7, state="open", head=dict(ref="topic", sha=head, repo=dict(full_name=slug)),
-              base=dict(ref="main", sha=base, repo=dict(full_name=slug)))
-    main = dict(ref="refs/heads/main", object=dict(type="commit", sha=base))
+              base=dict(ref=base_ref, sha=base, repo=dict(full_name=slug)))
+    tip = dict(ref=f"refs/heads/{base_ref}", object=dict(type="commit", sha=base))
     green = dict(app=dict(id=15368), head_sha=head, status="completed", conclusion="success",
                  pull_requests=[json.loads(json.dumps(pr))])
     run = dict(green, id=8, name="ci", check_suite=dict(id=11),
@@ -357,7 +365,7 @@ def live_check(checkout, signer, tmp_path, monkeypatch, request):
                     run_number=12, run_attempt=1, status="completed", conclusion="success", check_suite_id=11,
                     pull_requests=[json.loads(json.dumps(pr))])
     routes = {
-        "pulls/7": pr, "git/ref/heads/main": main,
+        "pulls/7": pr, f"git/ref/heads/{base_ref}": tip,
         f"commits/{head}/check-runs?check_name=ci&app_id=15368&filter=latest": checks,
         "check-suites/11": suite,
         f"actions/workflows/plugin.yml/runs?event=pull_request&head_sha={head}&per_page=1": {
@@ -378,7 +386,7 @@ if method != "GET":
     body = json.load(sys.stdin)
     with (root / "writes").open("a") as log:
         print(json.dumps([method, route, body]), file=log)
-    reply = dict(id=99, app=dict(id=1234), name="macOS/trusted", head_sha="{head}",
+    reply = dict(id=99, app=dict(id=1234), name="{check_name}", head_sha="{head}",
                  external_id="pr:7:base:{base}:actions:42:attempt:1")
     reply.update(body)
     override = root / method
@@ -400,11 +408,13 @@ print(json.dumps(reply))
     gh.chmod(0o700)
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
 
-    def check(after=None, *, publish=None, omit_mac=False, full=False):
+    def check(after=None, *, publish=None, omit_mac=False, full=False, target=base_ref):
         (tmp_path / "calls").unlink(missing_ok=True)
         (tmp_path / "writes").unlink(missing_ok=True)
         (tmp_path / "responses").write_text(json.dumps([routes, routes if after is None else after]))
         options = args.copy()
+        if target != "main":
+            options.extend(["--base-ref", target])
         if publish is not None:
             options.extend(["--publish-check", publish])
         if full:
@@ -438,8 +448,66 @@ def test_publish_only_verified_result_for_pinned_head(live_check, tmp_path, opti
     assert "macOS/trusted" in result.stdout
 
 
+@pytest.mark.parametrize("live_check,optional", [
+    ("payload/factory/bin/factory", False), ("docs/ci.md", True),
+], indirect=["live_check"])
+@pytest.mark.parametrize("base_ref", [REHEARSAL])
+def test_rehearsal_publishes_a_check_that_main_does_not_accept(live_check, tmp_path, optional):
+    """A check belongs to the commit, so a rehearsal must never report the
+    name that main requires: the same head could then open a PR to main."""
+    check, routes, _ = live_check
+    result = check(publish="1234", omit_mac=optional)
+    assert result.returncode == 0, result.stderr
+    start, finish = writes(tmp_path)
+    assert start[2]["name"] == "macOS/rehearsal" and finish[2]["conclusion"] == "success"
+    assert (tmp_path / "calls").read_text().splitlines() == list(routes) * 2
+    assert "macOS/trusted" not in result.stdout + json.dumps([start, finish])
+
+
+@pytest.mark.parametrize("base_ref", [REHEARSAL])
+def test_another_base_is_refused_unless_named(live_check, checkout, tmp_path):
+    check, _, _ = live_check
+    _, git, _ = checkout
+    # Same commit on both branches, so only the branch name can refuse it.
+    git("update-ref", "refs/remotes/origin/main", f"origin/{REHEARSAL}")
+    git("update-ref", "refs/remotes/origin/ci-rehearsal/other", f"origin/{REHEARSAL}")
+    for target in ("main", "ci-rehearsal/other"):
+        result = check(publish="1234", target=target)
+        assert result.returncode == 1 and not result.stdout and "Traceback" not in result.stderr
+        assert not writes(tmp_path)
+
+
+def test_main_pr_is_refused_as_a_rehearsal(live_check, checkout, tmp_path):
+    check, _, _ = live_check
+    _, git, _ = checkout
+    git("update-ref", f"refs/remotes/origin/{REHEARSAL}", "origin/main")
+    result = check(publish="1234", target=REHEARSAL)
+    assert result.returncode == 1 and not result.stdout and "Traceback" not in result.stderr
+    assert not writes(tmp_path)
+
+
+def test_evidence_must_name_the_same_base(checkout, tmp_path):
+    repo, git, _ = checkout
+    linux, mac = artifacts(checkout, tmp_path, base_ref=REHEARSAL)
+    git("update-ref", "refs/remotes/origin/main", f"origin/{REHEARSAL}")
+    args = ["--github-run", "42", linux, mac]
+    assert verify(repo, *args, "--base-ref", REHEARSAL).returncode == 0
+    run = verify(repo, *args)
+    assert run.returncode == 1 and "base_ref" in run.stderr
+
+
+@pytest.mark.parametrize("bad", ["", "/main", "-main", "a..b", "../main", "a//b", "a/", "main?x=1", "main#x", "a b", "main\n"])
+def test_invalid_base_ref_is_refused(checkout, tmp_path, bad):
+    repo, _, _ = checkout
+    linux, mac = artifacts(checkout, tmp_path)
+    run = verify(repo, "--github-run", "42", linux, mac, f"--base-ref={bad}")
+    assert run.returncode == 2 and "base branch" in run.stderr
+    assert verify(repo, "--print-ruleset", "1234", f"--base-ref={bad}").returncode == 2
+
+
+@pytest.mark.parametrize("base_ref", ["main", REHEARSAL])
 @pytest.mark.parametrize("problem", ["missing", "unsigned", "insufficient", "failed", "stale", "replaced"])
-def test_bad_evidence_completes_check_as_failure(live_check, signer, tmp_path, problem):
+def test_bad_evidence_completes_check_as_failure(live_check, signer, tmp_path, problem, base_ref):
     check, routes, _ = live_check
     mac = tmp_path / "macos-result.json"
     after = json.loads(json.dumps(routes))
@@ -449,7 +517,7 @@ def test_bad_evidence_completes_check_as_failure(live_check, signer, tmp_path, p
         mac.write_text(json.dumps(dict(json.loads(mac.read_text()), result="failed")))
         signer[1](mac)
     if problem == "stale":
-        after["git/ref/heads/main"]["object"]["sha"] = "a" * 40
+        after[f"git/ref/heads/{base_ref}"]["object"]["sha"] = "a" * 40
     if problem == "replaced":
         next(v for v in after.values() if "workflow_runs" in v)["workflow_runs"][0]["run_attempt"] += 1
     result = check(after, publish="1234", omit_mac=problem == "missing", full=problem == "insufficient")
@@ -525,6 +593,21 @@ def test_staged_ruleset_binds_both_apps_to_current_main(checkout, tmp_path):
         assert verify(repo, "--print-ruleset", bad).returncode != 0
     assert verify(repo, "--print-ruleset", "1234", "evidence.json").returncode != 0
     assert not writes(tmp_path)
+
+
+def test_rehearsal_ruleset_differs_only_in_name_branch_and_mac_check(checkout):
+    repo, _, _ = checkout
+    main = json.loads(verify(repo, "--print-ruleset", "1234").stdout)
+    result = verify(repo, "--print-ruleset", "1234", "--base-ref", REHEARSAL)
+    assert result.returncode == 0, result.stderr
+    rehearsal = json.loads(result.stdout)
+    assert rehearsal["name"] != main["name"] and rehearsal["enforcement"] == "disabled"
+    assert rehearsal["conditions"] == {"ref_name": {"include": [f"refs/heads/{REHEARSAL}"], "exclude": []}}
+    checks = rehearsal["rules"][1]["parameters"]["required_status_checks"]
+    assert checks[1] == {"context": "macOS/rehearsal", "integration_id": 1234}
+    checks[1]["context"] = "macOS/trusted"
+    rehearsal.update(name=main["name"], conditions=main["conditions"])
+    assert rehearsal == main
 
 
 def test_live_pr_check_reads_twice_around_the_signed_evidence(live_check, tmp_path):

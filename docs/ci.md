@@ -242,10 +242,11 @@ PR with the current base, `ci` from GitHub Actions (App 15368), and
 grants no bypass. Activation stops direct pushes, including admin pushes.
 
 1. Before enabling enforcement, confirm reliable Mac runs and enroll the
-   verifier independently. Rehearse on a disposable protected branch with
-   the same rules. Verify that an affected PR with missing, failed, stale
-   or insufficient evidence stays blocked. Confirm the correct App can
-   pass a signed result and a docs-only change without a Mac result.
+   verifier independently. [Rehearse on a disposable protected
+   branch](#rehearse-on-a-disposable-branch) first. Verify that an affected
+   PR with missing, failed, stale or insufficient evidence stays blocked.
+   Confirm the correct App can pass a signed result and a docs-only change
+   without a Mac result.
 2. With owner approval, review existing rules and import the disabled
    draft under **Settings → Rules → Rulesets**. Verify both expected App
    sources and the strict up-to-date requirement before activating.
@@ -254,6 +255,34 @@ grants no bypass. Activation stops direct pushes, including admin pushes.
    Confirm both App IDs and the current-base rule. If delivery fails,
    pause merges. With owner approval, disable only this ruleset and
    verify the previous rules remain in effect.
+
+### Rehearse on a disposable branch
+
+Pass `--base-ref "$rehearsal"` to the checker for a PR that targets a branch
+other than `main`. It then requires the PR, the fetched `origin/$rehearsal`
+and both evidence records to name that branch. `--pr-base` is the current
+SHA of the rehearsal branch. Without the option only `main` is accepted.
+
+A rehearsal reports `macOS/rehearsal`, never `macOS/trusted`. GitHub attaches
+a check to the commit, so a rehearsal head could otherwise open a PR to
+`main` with the required check already green. Print the matching disabled
+ruleset, which requires `macOS/rehearsal` on that branch and otherwise has
+the same rules.
+
+```sh
+python3 -I "$reviewed/check-macos-evidence.py" --print-ruleset "$app_id" \
+    --base-ref "$rehearsal" > "$trust/rehearsal-ruleset.json"
+```
+
+The plugin workflow and `run-macos-tests.sh` use `main` as their base. Commit
+these changes to the disposable branch before opening its PRs, and never
+merge them into `main`:
+
+- In `.github/workflows/plugin.yml`, add the branch to the `pull_request`
+  filter, compare with `origin/$rehearsal` and pass `--base-ref` to
+  `checkout-evidence.py`.
+- In `.circleci/run-macos-tests.sh`, fetch and compare with the rehearsal
+  branch and pass the same `--base-ref`.
 
 ## Releases
 
