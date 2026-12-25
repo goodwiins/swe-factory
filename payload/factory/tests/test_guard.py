@@ -19,6 +19,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from io import StringIO
 from pathlib import Path
@@ -3421,6 +3422,105 @@ def test_hook_deadline_denies_risky_call(g, monkeypatch, capsys, payload, tmp_pa
     assert left <= G.DEADLINE + 0.01, left
     assert signal.getsignal(signal.SIGALRM) == before
     assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
+
+
+def deadline_modules():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("gate_1221", BIN.parent / "lib" / "gate_integrity.py")
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    return {"gh-guard": (G, G.arm_deadline, G.disarm_deadline, G.Deadline),
+            "gate": (gate, lambda: gate._arm(0.2), gate._disarm, gate._Late)}
+
+
+@pytest.mark.timing
+@pytest.mark.parametrize("name", ["gh-guard", "gate"])
+def test_goo1221_the_deadline_holds_when_the_timer_sends_no_signal(monkeypatch, name):
+    """macOS 27.2.1 lets a timer expire and delivers no SIGALRM."""
+    M, arm, disarm, late = deadline_modules()[name]
+    before = signal.getsignal(signal.SIGALRM)
+    monkeypatch.setattr(signal, "setitimer", lambda *a: (0.0, 0.0))
+    if name == "gh-guard":
+        monkeypatch.setattr(M, "START", time.monotonic())
+        monkeypatch.setattr(M, "DEADLINE", 0.2)
+    start, old = time.monotonic(), arm()
+    try:
+        with pytest.raises(late):
+            time.sleep(HOLD)
+        assert 0.1 < time.monotonic() - start < LATE
+        # The timer's own signal, late: the verdict on the deadline is out.
+        os.kill(os.getpid(), signal.SIGALRM)
+        time.sleep(0.01)
+    finally:
+        disarm(old)
+    assert signal.getsignal(signal.SIGALRM) == before
+
+
+@pytest.mark.timing
+@pytest.mark.parametrize("name", ["gh-guard", "gate"])
+def test_goo1221_a_check_that_ends_in_time_gets_no_signal_later(monkeypatch, name):
+    M, arm, disarm, _late = deadline_modules()[name]
+    if name == "gh-guard":
+        monkeypatch.setattr(M, "START", time.monotonic())
+        monkeypatch.setattr(M, "DEADLINE", 0.2)
+    got, others = [], set(threading.enumerate())
+    old = arm()
+    watchers = set(threading.enumerate()) - others
+    disarm(old)
+    old = signal.signal(signal.SIGALRM, lambda *a: got.append(1))
+    try:
+        for t in watchers:  # ended: it has sent its signal, or never will
+            t.join(HOLD)
+            assert not t.is_alive()
+    finally:
+        signal.signal(signal.SIGALRM, old)
+    assert got == [] and signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
+
+
+@pytest.mark.parametrize("name", ["gh-guard", "gate"])
+def test_goo1221_a_signal_while_arming_puts_the_handler_back(monkeypatch, name):
+    M, arm, _disarm, late = deadline_modules()[name]
+    before = signal.getsignal(signal.SIGALRM)
+    monkeypatch.setattr(M.Watch, "start", lambda self: os.kill(os.getpid(), signal.SIGALRM), raising=False)
+    with pytest.raises(late):
+        arm()
+        time.sleep(0.01)
+    assert signal.getsignal(signal.SIGALRM) == before
+    assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
+
+
+@pytest.mark.skipif(L is None, reason="no linear-guard")
+def test_goo1221_linear_guard_puts_the_handler_back_after_a_signal_while_arming(monkeypatch, capsys, tmp_path):
+    before = signal.getsignal(signal.SIGALRM)
+    monkeypatch.setattr(L.Watch, "start", lambda self: os.kill(os.getpid(), signal.SIGALRM), raising=False)
+    monkeypatch.setattr(L, "LOG", tmp_path / "linear-guard.log")
+    monkeypatch.setattr(L, "verdict", lambda *a: "")
+    monkeypatch.setattr(L.sys, "stdin", StringIO(json.dumps(LINEAR_QUESTION)))
+    assert L.main() == 0
+    assert "could not check within" in capsys.readouterr().out
+    assert signal.getsignal(signal.SIGALRM) == before
+
+
+@pytest.mark.timing
+@pytest.mark.skipif(L is None, reason="no linear-guard")
+def test_goo1221_linear_guard_denies_when_the_timer_sends_no_signal(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(signal, "setitimer", lambda *a: (0.0, 0.0))
+    monkeypatch.setattr(L, "LOG", tmp_path / "linear-guard.log")
+    monkeypatch.setattr(L, "DEADLINE", 0.3)
+    monkeypatch.setattr(L, "verdict", lambda *a: time.sleep(30))
+    monkeypatch.setattr(L.sys, "stdin", StringIO(json.dumps(LINEAR_QUESTION)))
+    start = time.monotonic()
+    assert L.main() == 0
+    assert time.monotonic() - start < 5
+    assert "could not check within 0.3 s" in capsys.readouterr().out
+
+
+def test_goo1221_the_three_guards_hold_the_same_watch():
+    found = set()
+    for path in ("bin/gh-guard", "bin/linear-guard", "lib/gate_integrity.py"):
+        text = (BIN.parent / path).read_text()
+        found.add(text[text.index("class Watch:"):text.index("def _alarm(")])
+    assert len(found) == 1
 
 
 def test_deadline_is_off_after_a_quick_call(g, monkeypatch, capsys):
@@ -8434,6 +8534,60 @@ def test_goo1073_spawn_of_words_the_guard_cannot_read_denied(g, cmd):
     why = G.verdict(cmd, "/repo")
     assert why, cmd
     assert getattr(why, "hint", ""), cmd
+
+
+def test_goo1222_code_that_starts_a_shell_on_a_substitution_says_so(g):
+    """`<(...)` is program text, not a script file: the reason names the
+    shell the code starts (mutant shell-operand-unreadable-is-file)."""
+    for cmd in ("perl -e \"system('bash <(echo hi)')\"",
+                "python3 -c \"import os; os.system('bash <(echo hi)')\""):
+        why = G.verdict(cmd, "/repo")
+        assert why is not None and "code that starts bash" in why, (cmd, why)
+
+
+# GOO-1222: each rule below could be switched off with no test failing. A case
+# is one only that rule denies; the mutant's id is beside it.
+@pytest.mark.parametrize("cmd, reason", [
+    # awk-off
+    ("awk 'BEGIN { system(\"date\") }' && git push origin fix/x", "awk code that runs a command"),
+    ("awk '{ print | \"sort\" }' f && gh pr comment 2316 -b x", "awk code that runs a command"),
+    # code-push-place-off: the push runs in a folder or environment of its own
+    ("python3 -c \"import subprocess as s; s.run(['git', 'push', 'origin', 'fix/x'], cwd='/wt')\"",
+     "python3 code that runs git push"),
+    ("python3 -c \"import os; os.chdir('/wt'); os.system('git push origin fix/x')\"",
+     "python3 code that runs git push"),
+    # code-push-option-allowed: git options before the push word
+    ("python3 -c \"import subprocess as s; s.run(['git', '-C', '/fix', 'push', 'origin', 'fix/x'])\"",
+     "python3 code that runs git push"),
+    ("python3 -c \"import subprocess as s; s.run(['git', '-c', 'a=b', 'push', 'origin', 'fix/x'])\"",
+     "python3 code that runs git push"),
+])
+def test_goo1222_rules_no_test_covered(g, cmd, reason):
+    why = G.verdict(cmd, "/fix")
+    assert why is not None and reason in why, (cmd, why)
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_goo1222_ref_moves_no_test_covered(real_git):
+    """The same for the rules a push after a ref move meets."""
+    repo, run = real_git
+    run("checkout", "-q", "fix/z")
+    push = " && git push origin fix/z"
+    for cmd, reason in (
+            # code-comment-strings-ignored: `//` in a string starts no comment
+            ("node -e \"console.log('//'); require('child_process').execSync("
+             "'git checkout factory/j')\"" + push, "changes a branch"),
+            # code-git-move-off: a git library beside a process the guard reads
+            ("python3 -c \"import git, subprocess; git.Repo('.').git.reset('--hard', 'factory/j'); "
+             "subprocess.run(['true'])\"" + push, "changes a branch"),
+            # runner-takes-off, runner-ref-effects-off: "$X" may be gh or git
+            ("\"$X\" pr checkout 5" + push, "takes gh pr checkout"),
+            ("\"$X\" merge factory/j" + push, "takes factory/j"),
+            ("\"$X\" fetch origin factory/j" + push, "takes git fetch origin factory/j"),
+            ("\"$X\" remote rename a b" + push, "changes a remote or push setting")):
+        why = G.verdict(cmd, str(repo))
+        assert why is not None and reason in why, (cmd, why)
+    assert G.verdict("git status" + push, str(repo)) is None
 
 
 @pytest.mark.parametrize("cmd", [

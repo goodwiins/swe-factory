@@ -19,6 +19,7 @@ Usage (from any folder; pytest must be importable by this python):
     python guard_mutants.py --out DIR [--jobs N] [--only ID,ID] [--stage ROOT]
 ROOT is the folder that mirrors ~/.claude (default: two levels above this
 file's folder). Results: DIR/results.json and one line per mutant on stdout.
+Add --baseline: when the unchanged copy fails, every "killed" is worthless.
 """
 from __future__ import annotations
 
@@ -139,9 +140,9 @@ def mutants() -> list[dict]:
           "            if False:\n                plain = False")])
     # the shell -c option scan (fix round 6.2) and the dot switch it carries
     add("shellc-old-scan", "shell-c",
-        [("                b, dot = shell_c_body(argv, k)\n                if b is not None:",
+        [("                b, dot = shell_c_body(argv, k)\n",
           '                b, dot = (k + 2, False) if k + 2 < len(argv) and re.fullmatch('
-          'r"-[a-z]*c", argv[k + 1]) else (None, False)\n                if b is not None:')])
+          'r"-[a-z]*c", argv[k + 1]) else (None, False)\n')])
     add("shellc-named-not-dot", "shell-c",
         [("dot = dot or bool(named) or bool(re.search(r\"\\d\", letters))",
           "dot = dot or bool(re.search(r\"\\d\", letters))")])
@@ -161,8 +162,7 @@ def mutants() -> list[dict]:
     add("shellc-dashdash-not-end", "shell-c", [('        if a in ("--", "-"):\n            j += 1\n            break',
                                                 '        if a == "-":\n            j += 1\n            break')])
     add("shellc-body-dot-not-passed", "shell-c",
-        [("verdict(argv[b], here or \"\", depth + 1, dotglob or dot)",
-          "verdict(argv[b], here or \"\", depth + 1, dotglob)")])
+        [('here or "", depth + 1, dotglob or dot)', 'here or "", depth + 1, dotglob)')])
     add("shellc-no-inherit", "shell-c",
         [("    dotglob = dotglob or bool(DOTGLOB.search(whole))\n",
           "    dotglob = bool(DOTGLOB.search(whole))\n")])
@@ -221,10 +221,11 @@ def mutants() -> list[dict]:
          'else verdict(body, "" if kind == "ssh" else cwd, depth + 1))'),
         ("inherit-subst-off", "        why = verdict(inner, cwd, depth + 1, dotglob)",
          "        why = verdict(inner, cwd, depth + 1)"),
-        ("inherit-eval-off", 'why = verdict(" ".join(argv[1:]), cur or "", depth + 1, dotglob)',
-         'why = verdict(" ".join(argv[1:]), cur or "", depth + 1)'),
-        ("inherit-c-body-outer-off", 'why = verdict(argv[b], here or "", depth + 1, dotglob or dot)',
-         'why = verdict(argv[b], here or "", depth + 1, dot)'),
+        ("inherit-eval-off",
+         '            why = verdict(text, cur or "", depth + 1, dotglob)\n            if why:',
+         '            why = verdict(text, cur or "", depth + 1)\n            if why:'),
+        ("inherit-c-body-outer-off", 'here or "", depth + 1, dotglob or dot)',
+         'here or "", depth + 1, dot)'),
         ("inherit-ssh-off", 'why = verdict(rcmd, "", depth + 1, dotglob)',
          'why = verdict(rcmd, "", depth + 1)'),
     ]:
@@ -233,8 +234,9 @@ def mutants() -> list[dict]:
     # limit for a risky-shaped command
     for mid, old, new in [
         ("hook-deadline-off",
-         "    signal.setitimer(signal.ITIMER_REAL, max(time_left(), 0.001))\n    return old",
-         "    return old"),
+         "        _WATCH[0].start()\n"
+         "        signal.setitimer(signal.ITIMER_REAL, max(time_left(), 0.001))\n",
+         "        pass\n"),
         # PR #58 review, P0: the deadline holds whatever the checks do
         ("hook-kill-off", "        while time_left(GRACE) > 0:", "        while True:"),
         ("hook-kill-allows",
@@ -281,12 +283,8 @@ def mutants() -> list[dict]:
          "state=git_state, ghenv=None)"),
         ("gh-repo-state-ignored", "branch", 'if state.get("repo") and repo is None',
          "if False and repo is None"),
-        ("push-leak-off", "push", '        if src and not any(a == "--delete"',
-         '        if False and not any(a == "--delete"'),
-        ("push-delete-leak-checked", "push",
-         '        if src and not any(a == "--delete" or re.fullmatch(r"-[a-zA-Z0-9]*d[a-zA-Z0-9]*", a)\n'
-         '                           for a in args):',
-         "        if src:"),
+        ("push-leak-off", "push", "        if src and not delete:", "        if False:"),
+        ("push-delete-leak-checked", "push", "        if src and not delete:", "        if src:"),
         ("push-leak-tip-only", "push",
          "if s == sha), None) or leak_reached(cur, [sha], leaks)", 'if s == sha), None) or ""'),
         ("push-leak-reach-off", "push", '    if alone == every:\n        return ""',
@@ -294,10 +292,10 @@ def mutants() -> list[dict]:
         ("push-tags-reach-off", "push", '        hit = leak_reached(cur, ["--tags"], leaks)',
          '        hit = ""'),
         ("push-tags-leak-off", "push",
-         '    if "--tags" in args:  # GOO-872 (finding 8)',
+         '    if "tags" in opts:  # GOO-872 (finding 8)',
          "    if False:  # GOO-872 (finding 8)"),
         ("push-head-leak-off", "push",
-         '            why = why or push_leak(cur, branches, "HEAD")', "            why = why"),
+         '            why = why or head_leak(cur, branches, "HEAD", state)', "            why = why"),
         ("push-config-off", "push", "            why, specs = push_config(cur, remote)",
          "            why, specs = None, []"),
         ("push-config-specs-unread", "push",
@@ -317,7 +315,8 @@ def mutants() -> list[dict]:
         ("git-dashed-off", "push",
          'if n.startswith("git-") and n[4:] in GIT_BUILTINS), None)', "if False), None)"),
         ("stdin-off", "runner",
-         "        why = stdin_verdict(argv, c, word, stdin, stdin_word, whole, here, depth, dotglob)",
+         "        why = stdin_verdict(argv, c, word, stdin, stdin_word, whole, here, depth, dotglob,\n"
+         "                            pipe_in, segs[seg_at - 1] if pipe_in and seg_at else None)",
          "        why = None"),
         ("stdin-herestring-unread", "runner", "        return reread(stdin_word, cur, depth, dotglob)",
          "        return None"),
@@ -325,8 +324,8 @@ def mutants() -> list[dict]:
          "        elif (any(n in SHELLS for n in names[:2]) or word in SHELLS",
          "        elif (any(n in SHELLS for n in names[:2])"),
         ("shell-operand-unreadable-is-file", "runner",
-         '    return "unreadable" if OPAQUE in argv[j] else "file"\n\n\ndef code_letters',
-         '    return "file"\n\n\ndef code_letters'),
+         '    return ("unreadable" if OPAQUE in argv[j] else "file"), j\n\n\ndef code_letters',
+         '    return "file", j\n\n\ndef code_letters'),
         ("shells-extended-off", "runner",
          '"ash", "csh", "tcsh", "mksh", "oksh", "pdksh", "yash", "posh", "rbash"}', '"ash"}'),
         ("interp-options-unread", "runner", '            elif interp and a.startswith("-"):',
@@ -360,7 +359,8 @@ def mutants() -> list[dict]:
         add(mid, group, [(old, new)], tests=("test_guard.py",))
     # PR #58 review: the gaps the review of the guard fixes found
     for mid, group, old, new in [
-        ("segments-quoted-ops-off", "lex", "    command = mark_quoted(command, QUOTED_OP)\n", ""),
+        ("segments-quoted-ops-off", "lex", "    command = mark_quoted(command, SEG_MARKS)\n",
+         '    command = mark_quoted(command, {"}": BRACE_MARK})\n'),
         ("chat-quoted-ops-off", "lex", "CHAT_MARKS = {**QUOTED_OP, **QUOTED_GLOB}",
          "CHAT_MARKS = dict(QUOTED_GLOB)"),
         ("refs-takes-off", "refs", '    takes = state.get("takes")', "    takes = None"),
@@ -376,9 +376,8 @@ def mutants() -> list[dict]:
         ("refs-sources-unchecked", "refs", "        why = push_leak(where, branches, rev)",
          "        why = None"),
         ("push-made-ignored", "refs",
-         'why = push_leak(cur, branches, made.get(re.sub(r"^refs/(?:heads|tags)/", "", src),\n'
-         '                                                    src))',
-         "why = push_leak(cur, branches, src)"),
+         "why = head_leak(cur, branches, made.get(name, src), state)",
+         "why = head_leak(cur, branches, src, state)"),
         ("push-urls-ignored", "refs", "slugs[remote] = remote_slug(urls.get(remote, remote), cur)",
          "slugs[remote] = remote_slug(remote, cur)"),
         ("gh-checkout-takes-off", "refs", '                state.setdefault("takes", "gh pr checkout")\n',
@@ -411,8 +410,8 @@ def mutants() -> list[dict]:
         ("env-value-many-values", "dir", "len(set(env.get(n) or ())) != 1", "not env.get(n)"),
         ("toplevel-off", "dir", "    if dest.startswith(TOPLEVEL) and not unreadable(dest[len(TOPLEVEL):]):",
          "    if False:"),
-        ("toplevel-subst-off", "dir", "        command = SUBST.sub(lambda m: TOPLEVEL if TOPLEVEL_CMD.fullmatch(",
-         "        command = SUBST.sub(lambda m: TOPLEVEL if False and TOPLEVEL_CMD.fullmatch("),
+        ("toplevel-subst-off", "dir", "(lambda inner: TOPLEVEL if TOPLEVEL_CMD.fullmatch(inner)",
+         "(lambda inner: TOPLEVEL if False and TOPLEVEL_CMD.fullmatch(inner)"),
         ("cd-raw-off", "dir", "        _, d = chat_cd(argv, raw=True)", "        _, d = chat_cd(argv)"),
         ("git-c-env-off", "dir", '            gargs = [(env_value(a, env) or a) if k and gargs[k - 1] == "-C" else a',
          "            gargs = [a"),
@@ -448,12 +447,13 @@ def mutants() -> list[dict]:
          '        elif c < len(words) and unreadable(words[c]):  # PR #58 review: "$SH" <<EOF',
          "        elif False:"),
         ("heredoc-unknown-runner-no-code", "words",
-         '            run += [("sh", "sh", text), ("code", words[c], text)]',
-         '            run += [("sh", "sh", text)]'),
+         '            run += [("sh", "sh?", text), ("code", words[c], text)]',
+         '            run += [("sh", "sh?", text)]'),
         ("pipe-flag-off", "words", '                pipe = op in ("|", "|&")', "                pipe = False"),
         ("pipe-paren-group-off", "words",
-         '                if op == "(":\n                    groups.append(pipe or bool(groups and groups[-1]))',
-         '                if op == "(":\n                    groups.append(False)'),
+         "                        boundaries.append(op)\n"
+         "                        groups.append(pipe or bool(groups and groups[-1]))",
+         "                        boundaries.append(op)\n                        groups.append(False)"),
         ("pipe-brace-group-off", "words",
          '            if t == "{":\n                groups.append(pipe or bool(groups and groups[-1]))',
          '            if t == "{":\n                groups.append(False)'),
@@ -478,7 +478,7 @@ def mutants() -> list[dict]:
          "              or False):"),
         ("risky-escapes-off", "stdin", '            "\\\\" in text and risky(ESCAPE.sub(',
          '            False and risky(ESCAPE.sub('),
-        ("code-git-move-off", "refs", "        CALL_STATE.update(moved=True, refs=True, refs_hard=True)",
+        ("code-git-move-off", "refs", "        CALL_STATE.update(moved=True, refs=True, refs_hard=True, heads_hard=True)  # GOO-897",
          "        pass"),
         ("code-git-fetch-takes-off", "refs",
          '            CALL_STATE.setdefault("takes", f"a git {m.group(1)} in {interp} code")',
@@ -524,6 +524,9 @@ def run_one(m: dict, stage: Path, out: Path) -> dict:
     if root.exists():
         raise SystemExit(f"{root} exists; use a new --out")
     shutil.copytree(stage, root, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    hooks = root / "settings" / "factory-hooks.json"
+    if hooks.is_file():  # a repo's payload/: run-tests.sh stages this file the same way
+        shutil.copy2(hooks, root / "settings.json")
     guard = root / "factory" / "bin" / "gh-guard"
     old = guard.read_text()
     new = apply(old, m["pairs"]) if m["pairs"] else old
@@ -531,7 +534,17 @@ def run_one(m: dict, stage: Path, out: Path) -> dict:
         raise SystemExit(f"{m['id']}: no change")
     compile(new, str(guard), "exec")
     guard.write_text(new)
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    # As run-tests.sh: a home of its own, never the caller's ~/.claude, with an
+    # empty repo in place of the real checkout.
+    home = root / "factorytester"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(HOME=str(home), GIT_CONFIG_NOSYSTEM="1", PYTHONDONTWRITEBYTECODE="1")
+    for who in ("AUTHOR", "COMMITTER"):
+        env.update({f"GIT_{who}_NAME": "Factory Test Author",
+                    f"GIT_{who}_EMAIL": "factory-tests@example.invalid"})
+    # with env: the caller's GIT_DIR would send this to their own repository
+    subprocess.run(["git", "init", "-q", str(home / "development" / "RAG_system")],
+                   env=env, check=True)
     p = subprocess.run([sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider",
                         *m["tests"]], cwd=root / "factory" / "tests", env=env,
                        capture_output=True, text=True, timeout=1800)
