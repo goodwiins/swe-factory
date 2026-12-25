@@ -8436,6 +8436,60 @@ def test_goo1073_spawn_of_words_the_guard_cannot_read_denied(g, cmd):
     assert getattr(why, "hint", ""), cmd
 
 
+def test_goo1222_code_that_starts_a_shell_on_a_substitution_says_so(g):
+    """`<(...)` is program text, not a script file: the reason names the
+    shell the code starts (mutant shell-operand-unreadable-is-file)."""
+    for cmd in ("perl -e \"system('bash <(echo hi)')\"",
+                "python3 -c \"import os; os.system('bash <(echo hi)')\""):
+        why = G.verdict(cmd, "/repo")
+        assert why is not None and "code that starts bash" in why, (cmd, why)
+
+
+# GOO-1222: each rule below could be switched off with no test failing. A case
+# is one only that rule denies; the mutant's id is beside it.
+@pytest.mark.parametrize("cmd, reason", [
+    # awk-off
+    ("awk 'BEGIN { system(\"date\") }' && git push origin fix/x", "awk code that runs a command"),
+    ("awk '{ print | \"sort\" }' f && gh pr comment 2316 -b x", "awk code that runs a command"),
+    # code-push-place-off: the push runs in a folder or environment of its own
+    ("python3 -c \"import subprocess as s; s.run(['git', 'push', 'origin', 'fix/x'], cwd='/wt')\"",
+     "python3 code that runs git push"),
+    ("python3 -c \"import os; os.chdir('/wt'); os.system('git push origin fix/x')\"",
+     "python3 code that runs git push"),
+    # code-push-option-allowed: git options before the push word
+    ("python3 -c \"import subprocess as s; s.run(['git', '-C', '/fix', 'push', 'origin', 'fix/x'])\"",
+     "python3 code that runs git push"),
+    ("python3 -c \"import subprocess as s; s.run(['git', '-c', 'a=b', 'push', 'origin', 'fix/x'])\"",
+     "python3 code that runs git push"),
+])
+def test_goo1222_rules_no_test_covered(g, cmd, reason):
+    why = G.verdict(cmd, "/fix")
+    assert why is not None and reason in why, (cmd, why)
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_goo1222_ref_moves_no_test_covered(real_git):
+    """The same for the rules a push after a ref move meets."""
+    repo, run = real_git
+    run("checkout", "-q", "fix/z")
+    push = " && git push origin fix/z"
+    for cmd, reason in (
+            # code-comment-strings-ignored: `//` in a string starts no comment
+            ("node -e \"console.log('//'); require('child_process').execSync("
+             "'git checkout factory/j')\"" + push, "changes a branch"),
+            # code-git-move-off: a git library beside a process the guard reads
+            ("python3 -c \"import git, subprocess; git.Repo('.').git.reset('--hard', 'factory/j'); "
+             "subprocess.run(['true'])\"" + push, "changes a branch"),
+            # runner-takes-off, runner-ref-effects-off: "$X" may be gh or git
+            ("\"$X\" pr checkout 5" + push, "takes gh pr checkout"),
+            ("\"$X\" merge factory/j" + push, "takes factory/j"),
+            ("\"$X\" fetch origin factory/j" + push, "takes git fetch origin factory/j"),
+            ("\"$X\" remote rename a b" + push, "changes a remote or push setting")):
+        why = G.verdict(cmd, str(repo))
+        assert why is not None and reason in why, (cmd, why)
+    assert G.verdict("git status" + push, str(repo)) is None
+
+
 @pytest.mark.parametrize("cmd", [
     "python3 -c \"import subprocess; subprocess.run(['git', 'status'])\"",
     "python3 -c \"import subprocess; subprocess.run(['gh', 'pr', 'view', '1'])\"",
