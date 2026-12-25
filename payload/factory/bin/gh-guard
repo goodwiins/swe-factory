@@ -4542,6 +4542,53 @@ CODE_GH_FILE = re.compile(r"""\b(?:which|find_executable|resolve)\s*\(\s*['"]gh[
                           r"""|['"`](?:[^'"`\s]*/)?gh/?['"`]|Cellar/gh(?![\w.-])|/bin/gh(?![\w.-])""")
 
 
+# GOO-1223: libraries that run or are git, by what loads or names them, and
+# their calls that push, take commits from elsewhere, or move a ref. JavaScript
+# is not here: loading a module already sends it to the checks below.
+GIT_LIB = {
+    "py": re.compile(r"\b(?:import|from)\b[^\n;]{0,300}?(?<![\w.])(?:git|pygit2|dulwich)\b"),
+    "rb": re.compile(r"\b(?:Git|Rugged)\s*(?:\.|::)"),
+    "pl": re.compile(r"\bGit\s*(?:->|::)"),
+}
+_LIB_CALL = r"(?:(?:\.|->|::)\s*|(?<![\w$@%%])(?=\w+\s*\())(?:%s)\b"
+GIT_LIB_PUSH = re.compile(_LIB_CALL % r"push|push_url|send_pack")
+GIT_LIB_TAKES = re.compile(_LIB_CALL % r"(fetch|pull|clone|clone_from|clone_repository)")
+GIT_LIB_MOVE = re.compile(_LIB_CALL % (
+    r"reset|reset_hard|reset_index|checkout|checkout_\w+|switch|merge|rebase|revert|am|"
+    r"cherry_?pick|update_ref|symbolic_ref|set_\w+|create_\w+|delete_\w+|rename|commit_tree|"
+    r"branch_\w+|tag_\w+|update_\w+|filter_branch|stash")
+    + r"|\.\s*git\s*\.\s*(?:branch|tag|remote|config|worktree|bisect|replace)\b"
+    r"|\.\s*(?:commit|reference|object)\s*=(?!=)")
+GIT_LIB_WORDS = re.compile(r"update-ref|symbolic-ref|reset|checkout|switch|branch|merge|rebase|"
+                           r"cherry-pick|revert|tag|remote|config|worktree|am|replace|stash|"
+                           r"bisect|filter-branch")
+
+
+def git_library_verdict(code: str, interp: str) -> Reason | None:
+    """GOO-1223: inline code that uses git through a library, with no process
+    for the checks of code_verdict to see: a push is denied, and a ref move
+    or a fetch is recorded for a later push in the call. A word counts as a
+    call's name or as a whole string (command("push", ...)); one inside a
+    longer string or a comment does not."""
+    lang = code_lang(interp)
+    if lang not in GIT_LIB or not GIT_LIB[lang].search(code):
+        return None
+    scanned = code_strings(code, lang)
+    text, words = (scanned[0], {v for v, _, _ in scanned[1]}) if scanned else (code, set())
+    if not GIT_LIB[lang].search(text):
+        return None
+    if GIT_LIB_PUSH.search(text) or words & {"push", "send-pack"}:
+        return deny(f"{interp} code that pushes through a git library, which the guard cannot "
+                    "read; push from the shell with literal words", PUSH_HINT)
+    took = GIT_LIB_TAKES.search(text)
+    takes = took.group(1) if took else next(iter(sorted(words & {"fetch", "pull"})), None)
+    if takes:
+        CALL_STATE.setdefault("takes", f"a {takes} through a git library in {interp} code")
+    if takes or GIT_LIB_MOVE.search(text) or any(GIT_LIB_WORDS.fullmatch(w) for w in words):
+        CALL_STATE.update(moved=True, refs=True, refs_hard=True, heads_hard=True)
+    return None
+
+
 def code_verdict(code: str, interp: str, cwd: str | None = None,
                  depth: int = 3, src_dir: str | None = None,
                  git_reads: list[str] | None = None) -> Reason | None:
@@ -4558,6 +4605,9 @@ def code_verdict(code: str, interp: str, cwd: str | None = None,
     if CODE_COPY.search(code) and CODE_GH_FILE.search(code):  # review round 3
         return deny(f"{interp} code that copies, links or renames the gh binary: gh under "
                     "another name runs where the guard cannot see it", RENAME_HINT)
+    why = git_library_verdict(code, interp)  # GOO-1223
+    if why:
+        return why
     lang = ("js" if re.match(r"(?:node|nodejs|deno|bun)$", interp)
             else "py" if interp.startswith(("python", "pypy")) else None)
     if src_dir and lang and not CODE_RUNS[lang].search(code):

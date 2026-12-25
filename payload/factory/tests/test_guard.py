@@ -4897,6 +4897,64 @@ def test_ref_moves_through_aliases_and_code(real_git):
     assert why is not None and "git fetch in python3 code" in why, why
 
 
+@pytest.mark.parametrize("cmd", [
+    "python3 -c \"import git; git.Repo('.').git.push('origin', 'factory/j')\"",
+    "python3 -c \"import git; git.Repo('.').remote('origin').push('factory/j:fix/q')\"",
+    "python3 -c \"from git import Repo as R; R('.').git.execute(['git', 'push', 'origin'])\"",
+    "python3 <<'EOF'\nimport json, git\nr = git.Repo('.')\nr.remotes.origin.push()\nEOF",
+    "python3 -c \"import pygit2; pygit2.Repository('.').remotes['origin'].push(['a:b'])\"",
+    "python3 -c \"from dulwich import porcelain; porcelain.push('.', 'origin', 'x:y')\"",
+    "python3 -c \"from dulwich.porcelain import push; push('.', 'origin', 'x:y')\"",
+    "ruby -e 'require \"git\"; Git.open(\".\").push(\"origin\", \"factory/j\")'",
+    "ruby -rrugged -e 'Rugged::Repository.new(\".\").push(\"origin\", [\"a:b\"])'",
+    "perl -MGit -e 'Git->repository->command(\"push\", \"origin\", \"factory/j\")'",
+])
+def test_goo1223_push_through_a_git_library_denied(g, cmd):
+    """Code that starts no process returned before the push check, so a push
+    made by GitPython, pygit2, dulwich, ruby-git, rugged or Git.pm ran."""
+    why = G.verdict(cmd, "/fix")
+    assert why is not None and "through a git library" in why, (cmd, why)
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 -c \"import git; print(git.Repo('.').head.commit.hexsha)\"",
+    "python3 -c \"import git; print([c.summary for c in git.Repo('.').iter_commits()])\"",
+    "python3 -c \"import git  # then push\nprint('git push, then reset')\"",
+    "python3 -c \"print('import git; push(1)')\"",
+    "python3 -c \"from collections import deque; q = deque(); q.push = 1\"",
+    "python3 -c \"import github_stats; github_stats.push()\"",
+    "ruby -e 'a = []; a.push(1)'",
+    "perl -e 'my @a; push @a, 1; print @a'",
+])
+def test_goo1223_reads_and_mentions_of_a_git_library_allowed(g, cmd):
+    assert G.verdict(cmd, "/fix") is None, (cmd, G.verdict(cmd, "/fix"))
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_goo1223_ref_move_through_a_git_library_then_push(real_git):
+    """The same for a branch moved by a library before a push in the call."""
+    repo, run = real_git
+    run("checkout", "-q", "fix/z")
+    cwd, push = str(repo), " && git push origin fix/z"
+    for cmd in (
+            "python3 -c \"import git; git.Repo('.').git.reset('--hard', 'factory/j')\"",
+            "python3 -c \"import git; git.Repo('.').head.reset('factory/j', working_tree=True)\"",
+            "python3 -c \"import git; git.Repo('.').git.update_ref('refs/heads/fix/z', 'factory/j')\"",
+            "python3 -c \"import git; r = git.Repo('.'); r.heads['fix/z'].commit = 'factory/j'\"",
+            "python3 -c \"import pygit2; pygit2.Repository('.').references['refs/heads/fix/z']"
+            ".set_target('abc')\"",
+            "python3 -c \"from dulwich import porcelain; porcelain.reset('.', 'hard', 'factory/j')\"",
+            "ruby -e 'require \"git\"; Git.open(\".\").reset_hard(\"factory/j\")'",
+            "perl -e 'use Git; Git->repository->command(\"reset\", \"--hard\", \"factory/j\")'"):
+        why = G.verdict(cmd + push, cwd)
+        assert why is not None and "changes a branch" in why, (cmd, why)
+        assert G.verdict(cmd, cwd) is None, (cmd, G.verdict(cmd, cwd))  # alone it may run
+    why = G.verdict("python3 -c \"import git; git.Repo('.').remote().fetch()\"" + push, cwd)
+    assert why is not None and "a fetch through a git library" in why, why
+    read = "python3 -c \"import git; print(git.Repo('.').head.commit == 1)\""
+    assert G.verdict(read + push, cwd) is None, G.verdict(read + push, cwd)
+
+
 @pytest.mark.skipif(not shutil.which("git"), reason="no git")
 def test_ref_moves_then_push_without_factory_commits(real_git):
     """PR #58 review, P1: a push after pull, rebase, merge, reset,
