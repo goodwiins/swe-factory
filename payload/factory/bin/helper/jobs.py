@@ -3051,9 +3051,9 @@ def claiming_prs(iss: str, hits: list) -> list[int] | None:
 USAGE_DIR = "usage"  # under FACTORY
 # Start a new job only below these usage levels, leaving headroom for the
 # user's own parallel sessions. Owner asked to pace by Claude limits 2026-11-24.
-# FACTORY_BUDGET_LIMITS ("seven_day=97" or "five_hour=90,seven_day=97") is an
-# owner pacing knob for ONE session (a tester running backtests, say): it
-# moves the named windows' limits in that session's environment only. The
+# FACTORY_BUDGET_LIMITS ("seven_day=50" or "five_hour=40,seven_day=50") lowers
+# the named windows' limits for ONE session. GOO-825: any session can set its
+# own environment, so it never raises one; only a release changes LIMITS. The
 # factory loops and skills never set it; they always run on these defaults.
 LIMITS = {"five_hour": 75, "seven_day": 85}
 BUDGET_LIMITS_ENV = "FACTORY_BUDGET_LIMITS"
@@ -3073,9 +3073,9 @@ def budget_limits() -> tuple[dict, dict]:
     """The limits this session runs on, and the fields they add to the
     budget JSON. Unset (or empty) FACTORY_BUDGET_LIMITS: LIMITS, no fields.
     A valid value ("window=int" items, comma-separated; each window of
-    LIMITS at most once; 1..100) moves those windows only: `limits` and
-    `limits_source: env`. Anything else fails closed: LIMITS for every
-    window, and `limits_error` says why."""
+    LIMITS at most once; 1 to that window's default) lowers those windows
+    only: `limits` and `limits_source: env`. Anything else, a higher limit
+    too, fails closed: LIMITS for every window, and `limits_error` says why."""
     raw = os.environ.get(BUDGET_LIMITS_ENV)
     if not raw:
         return dict(LIMITS), {}
@@ -3099,6 +3099,8 @@ def budget_limits() -> tuple[dict, dict]:
             return bad(f"{win} given twice")
         if not re.fullmatch(r"[0-9]{1,3}", val) or not 1 <= int(val) <= 100:
             return bad(f"{win} limit {val!r} is not an integer 1..100")
+        if int(val) > LIMITS[win]:
+            return bad(f"{win} limit {val} is above the default {LIMITS[win]}: a session may only lower it")
         seen.add(win)
         caps[win] = int(val)
     return caps, {"limits": dict(caps), "limits_source": "env"}
