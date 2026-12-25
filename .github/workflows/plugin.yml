@@ -43,14 +43,16 @@ jobs:
           BRANCH: ${{ github.head_ref || github.ref_name }}
           BEFORE: ${{ github.event.before }}
         run: |
+          # GitHub sets GITHUB_BASE_REF only for a PR: main, or the branch of a rehearsal.
+          base_ref=${GITHUB_BASE_REF:-main}
           if [[ "$GITHUB_REF" == refs/heads/main ]]; then
             # One push can bring several commits. A manual run has no BEFORE.
             base=$(git rev-parse --verify "${BEFORE:-HEAD^}^{commit}")
           else
-            base=$(git rev-parse origin/main)
+            base=$(git rev-parse "origin/$base_ref")
           fi
           python3 -I .circleci/checkout-evidence.py \
-            --repository "$GITHUB_REPOSITORY" --base "$base" \
+            --repository "$GITHUB_REPOSITORY" --base-ref "$base_ref" --base "$base" \
             --workflow-id "github:$GITHUB_RUN_ID" --branch "$BRANCH" \
             --job-number "$GITHUB_RUN_NUMBER" --output evidence/checkout-evidence.json
           cat evidence/checkout-evidence.json

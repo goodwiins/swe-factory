@@ -20,11 +20,13 @@ if [[ -n "$(git status --porcelain)" || -e "$results/macos-result.json" ]]; then
     exit 2
 fi
 
-git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+# Only a rehearsal sets MACOS_BASE_REF. See docs/ci.md.
+base_ref=${MACOS_BASE_REF:-main}
+git fetch --no-tags origin "+refs/heads/$base_ref:refs/remotes/origin/$base_ref"
 head=$(git rev-parse HEAD)
-main=$(git rev-parse origin/main)
-expected_base="$main"
-if [[ "$head" == "$main" ]]; then
+tip=$(git rev-parse "origin/$base_ref")
+expected_base="$tip"
+if [[ "$head" == "$tip" ]]; then
     expected_base=$(git rev-parse HEAD^)
 fi
 if [[ "$base" != "$expected_base" ]]; then
@@ -34,7 +36,7 @@ fi
 
 python3 -I .circleci/checkout-evidence.py \
     --repository "${CIRCLE_PROJECT_USERNAME:-goodwiins}/${CIRCLE_PROJECT_REPONAME:-swe-factory}" \
-    --base "$base" --workflow-id "${CIRCLE_WORKFLOW_ID:-local}" \
+    --base-ref "$base_ref" --base "$base" --workflow-id "${CIRCLE_WORKFLOW_ID:-local}" \
     --output "$results/checkout-evidence.json"
 
 if [[ "$suite" == focused ]]; then
