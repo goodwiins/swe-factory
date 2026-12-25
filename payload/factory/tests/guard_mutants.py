@@ -233,9 +233,9 @@ def mutants() -> list[dict]:
     # limit for a risky-shaped command
     for mid, old, new in [
         ("hook-deadline-off",
-         "    _WATCH[0] = Watch(max(time_left(), 0.001))\n"
-         "    signal.setitimer(signal.ITIMER_REAL, max(time_left(), 0.001))\n    return old",
-         "    return old"),
+         "        _WATCH[0].start()\n"
+         "        signal.setitimer(signal.ITIMER_REAL, max(time_left(), 0.001))\n",
+         "        pass\n"),
         # PR #58 review, P0: the deadline holds whatever the checks do
         ("hook-kill-off", "        while time_left(GRACE) > 0:", "        while True:"),
         ("hook-kill-allows",

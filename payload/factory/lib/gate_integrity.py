@@ -952,8 +952,13 @@ class Watch:
 
     def __init__(self, seconds: float) -> None:
         self.live, self.over, self.sending = True, threading.Event(), threading.Lock()
+        self.seconds = seconds
+
+    def start(self) -> None:
+        """Apart from __init__: the signal may come before this returns, and
+        _WATCH must hold this object by then."""
         try:
-            threading.Thread(target=self._wait, args=(threading.get_ident(), seconds), daemon=True).start()
+            threading.Thread(target=self._wait, args=(threading.get_ident(), self.seconds), daemon=True).start()
         except RuntimeError:  # no thread to be had: the timer alone
             pass
 
@@ -991,7 +996,12 @@ def _arm(seconds: float = DEADLINE):
     except (ValueError, AttributeError, OSError):
         return None
     _WATCH[0] = Watch(max(seconds, 0.001))
-    signal.setitimer(signal.ITIMER_REAL, max(seconds, 0.001))
+    try:
+        _WATCH[0].start()
+        signal.setitimer(signal.ITIMER_REAL, max(seconds, 0.001))
+    except BaseException:  # the deadline came already: the caller has no `old`
+        _disarm(old)
+        raise
     return old
 
 

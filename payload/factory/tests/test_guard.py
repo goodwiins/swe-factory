@@ -19,6 +19,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from io import StringIO
 from pathlib import Path
@@ -3462,14 +3463,42 @@ def test_goo1221_a_check_that_ends_in_time_gets_no_signal_later(monkeypatch, nam
     if name == "gh-guard":
         monkeypatch.setattr(M, "START", time.monotonic())
         monkeypatch.setattr(M, "DEADLINE", 0.2)
-    disarm(arm())
-    got = []
+    got, others = [], set(threading.enumerate())
+    old = arm()
+    watchers = set(threading.enumerate()) - others
+    disarm(old)
     old = signal.signal(signal.SIGALRM, lambda *a: got.append(1))
     try:
-        time.sleep(0.5)
+        for t in watchers:  # ended: it has sent its signal, or never will
+            t.join(HOLD)
+            assert not t.is_alive()
     finally:
         signal.signal(signal.SIGALRM, old)
-    assert got == []
+    assert got == [] and signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
+
+
+@pytest.mark.parametrize("name", ["gh-guard", "gate"])
+def test_goo1221_a_signal_while_arming_puts_the_handler_back(monkeypatch, name):
+    M, arm, _disarm, late = deadline_modules()[name]
+    before = signal.getsignal(signal.SIGALRM)
+    monkeypatch.setattr(M.Watch, "start", lambda self: os.kill(os.getpid(), signal.SIGALRM), raising=False)
+    with pytest.raises(late):
+        arm()
+        time.sleep(0.01)
+    assert signal.getsignal(signal.SIGALRM) == before
+    assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
+
+
+@pytest.mark.skipif(L is None, reason="no linear-guard")
+def test_goo1221_linear_guard_puts_the_handler_back_after_a_signal_while_arming(monkeypatch, capsys, tmp_path):
+    before = signal.getsignal(signal.SIGALRM)
+    monkeypatch.setattr(L.Watch, "start", lambda self: os.kill(os.getpid(), signal.SIGALRM), raising=False)
+    monkeypatch.setattr(L, "LOG", tmp_path / "linear-guard.log")
+    monkeypatch.setattr(L, "verdict", lambda *a: "")
+    monkeypatch.setattr(L.sys, "stdin", StringIO(json.dumps(LINEAR_QUESTION)))
+    assert L.main() == 0
+    assert "could not check within" in capsys.readouterr().out
+    assert signal.getsignal(signal.SIGALRM) == before
 
 
 @pytest.mark.timing
