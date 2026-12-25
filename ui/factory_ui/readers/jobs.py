@@ -100,6 +100,8 @@ SUMMARY_CACHE = (
     "asked_local",
     "reply_cutoff",
     "open_question",
+    # helper/store.py record_phase: each change of phase, with its time.
+    "phase_history",
     # RESPEC_ARCHIVED, beyond the above.
     "lenses_round",
     "xmodel_skipped",

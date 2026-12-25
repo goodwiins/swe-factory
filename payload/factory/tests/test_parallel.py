@@ -813,6 +813,19 @@ def test_mode_off_is_todays_behaviour(tmp_path, monkeypatch, capsys, mode):
     for b in new:
         b["docs"] = b["docs"].replace(', "writer": null', "").replace(', "writers_off": true', "")
         b["out"] = b["out"].replace('\n  "writers_off": true,', "")
+    # Phase history: a save that changes the phase also records the change.
+    # The old helper has no such rows; everything else is compared as before.
+    recorded: dict = {}
+    for b in new:
+        for d in json.loads(b["docs"]).values():
+            if d.get("phase_history"):
+                recorded[d["linear"]] = [(r["from"], r["to"]) for r in d["phase_history"]]
+        b["docs"] = re.sub(r'"phase_history": \[[^\]]*\], ', "", b["docs"])
+        b["out"] = re.sub(r',\n  "phase_history": \[\n.*?\n  \]', "", b["out"], flags=re.S)
+    assert recorded == {
+        "GOO-812": [(None, "spec"), ("spec", "build"), ("approve", "pushed"),
+                    ("pr-open", "build"), ("pr-open", "closed")],
+        "GOO-813": [(None, "spec")]}
     for a, b in zip(old, new):
         if a["argv"].startswith("init ") and a["code"] == 0:
             # Init now passes its recorded base SHA to worktree add. Compare

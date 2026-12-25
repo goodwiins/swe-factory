@@ -1492,19 +1492,26 @@ def cmd_stats() -> None:
 # writes when it records a merged or closed pull request. That is when gc
 # saw the merge, not GitHub's own merge time, so the day and the lead
 # time include the wait until gc ran. A finished job never changes phase,
-# so a past window answers the same every time. Abandoned jobs are left
-# out of the finish counts: most carry no finish stamp, and a partial
-# count would mislead. They still count as started.
+# so a past window answers the same every time.
+# Abandoned jobs are never finished work. They have a count of their own
+# (`abandoned`), by the time the document holds for the abandon. One with
+# no such time is counted apart (`unknown_time`) and never guessed into
+# the window. They still count as started.
+# `phase_time` reads the phase history (store.py, record_phase). A stay is
+# two rows in a row, the later one starting where the earlier one ended,
+# and it counts in the window it ended in. A job's current stay is not
+# over, so it is not in these numbers: `in_flight`, `parked` and
+# `escalated` are the state now, whatever the window. A job keeps its
+# newest PHASE_HISTORY_MAX rows, so one that moved more often loses its
+# oldest stays, in past windows too.
 # `round` restarts when a job goes back to spec, so `rounds` are the
-# rounds on its last spec. `in_flight`, `parked` and `escalated` are the
-# state now, whatever the window. The attempt timing pilot is separate
+# rounds on its last spec. The attempt timing pilot is separate
 # (`F stats`, `attempt_metrics`).
 FLOW_DAYS = 30
 FLOW_DAYS_MAX = 366
-# What the job documents cannot answer. Most abandoned jobs carry no
-# finish stamp.
-FLOW_NOT_MEASURED = ("GitHub's own merge time", "when a job was abandoned",
-                     "how long an answered escalation waited", "time per step", "cost")
+# What the job documents cannot answer. A job's history starts with the
+# first phase change a helper with record_phase saved for it.
+FLOW_NOT_MEASURED = ("GitHub's own merge time", "phase changes before a job's history starts", "cost")
 # The finishes F gc stamps.
 FLOW_FINISHED = ("merged", "closed")
 # The stages a job can be escalated from.
@@ -1539,10 +1546,59 @@ def flow_rank(values: list, fraction: float):
     return ordered[math.ceil(fraction * len(ordered)) - 1]
 
 
+def flow_epoch(value) -> int | None:
+    """A phase history row's `at` as epoch seconds, or None when it is not
+    a whole number of seconds that a local date exists for."""
+    if type(value) is not int:
+        return None
+    try:
+        dt.datetime.fromtimestamp(value)
+    except (ValueError, OverflowError, OSError):
+        return None
+    return value
+
+
+def flow_stays(d: dict, first: dt.date, today: dt.date) -> tuple[list, int, int]:
+    """The stays a job's phase history holds that ended in the window, as
+    (phase, seconds). Then the joins of two rows that were skipped: how
+    many as a gap (the later row does not start where the earlier one
+    ended, as after a change an older helper made, or the phase is not
+    one of PHASES), and how many for an unreadable time. A pair whose end
+    cannot be read counts in every window, as a finish with no stamp does."""
+    rows = d.get("phase_history")
+    rows = rows if isinstance(rows, list) else []
+    stays, gaps, undated = [], 0, 0
+    for a, b in zip(rows, rows[1:]):
+        a, b = (row if isinstance(row, dict) else {} for row in (a, b))
+        start, end = flow_epoch(a.get("at")), flow_epoch(b.get("at"))
+        if end is not None and not first <= flow_day(end) <= today:
+            continue  # ended outside the window, whatever else is wrong with it
+        if start is None or end is None or end < start:
+            undated += 1
+        elif a.get("to") != b.get("from") or a.get("to") not in PHASES:
+            gaps += 1
+        else:
+            stays.append((a["to"], end - start))
+    return stays, gaps, undated
+
+
+def flow_abandoned(d: dict) -> float | None:
+    """When an abandoned job was abandoned: the time of its phase history's
+    last row when that row moved it there, else its `finished` stamp (F
+    init's rollback and the owner's remote abandon write one), else None."""
+    rows = d.get("phase_history")
+    last = rows[-1] if isinstance(rows, list) and rows else None
+    if isinstance(last, dict) and last.get("to") == "abandoned":
+        when = flow_epoch(last.get("at"))
+        if when is not None:
+            return when
+    return flow_time(d.get("finished"))
+
+
 def flow_group(rows: list, first: dt.date, today: dt.date, now: float) -> tuple[dict, int]:
     """One repository's numbers, and how many of them left a job out for a
     missing or unreadable timestamp."""
-    undated = started = in_flight = at_cap = reworked = 0
+    undated = started = in_flight = at_cap = reworked = gaps = left = unplaced = 0
     oldest = today
     finished: dict[str, int] = {}
     per_day: dict[dt.date, int] = {}
@@ -1551,6 +1607,7 @@ def flow_group(rows: list, first: dt.date, today: dt.date, now: float) -> tuple[
     parked = {phase: 0 for phase in PARKED}
     asks: dict[tuple[str, str], int] = {}
     waits: list[float] = []
+    spent: dict[str, list[int]] = {}
     for d in rows:
         phase = d.get("phase")
         created = flow_time(d.get("created"))
@@ -1559,6 +1616,11 @@ def flow_group(rows: list, first: dt.date, today: dt.date, now: float) -> tuple[
             oldest = min(oldest, born)
             if first <= born <= today:
                 started += 1
+        stays, skipped, unreadable = flow_stays(d, first, today)
+        for step, seconds in stays:
+            spent.setdefault(step, []).append(seconds)
+        gaps += skipped
+        undated += unreadable
         if phase in ACTIVE:
             in_flight += 1
         elif phase in PARKED:
@@ -1578,6 +1640,12 @@ def flow_group(rows: list, first: dt.date, today: dt.date, now: float) -> tuple[
                 undated += 1
             else:
                 waits.append(now - asked)
+        if phase == "abandoned":
+            ended = flow_abandoned(d)
+            if ended is None:
+                unplaced += 1
+            elif first <= flow_day(ended) <= today:
+                left += 1
         if phase not in FLOW_FINISHED:
             continue
         ended = flow_time(d.get("finished"))
@@ -1622,9 +1690,14 @@ def flow_group(rows: list, first: dt.date, today: dt.date, now: float) -> tuple[
     if waits:
         escalated["oldest_seconds"] = round(max(waits), 2)
     escalated["by"] = [{"kind": kind, "stage": stage, "jobs": n} for (kind, stage), n in sorted(asks.items())]
+    by_phase = [{"phase": step, "stays": len(spent[step]), "p50_seconds": flow_rank(spent[step], 0.5),
+                 "p90_seconds": flow_rank(spent[step], 0.9), "total_seconds": sum(spent[step])}
+                for step in PHASES if step in spent]
     return {"started": started, "finished": dict(sorted(finished.items())), "merged_per_day": series,
             "lead_time": lead_time, "rounds": round_stats,
             "reworked": {"jobs": reworked, "rate": _rate(reworked, finished.get("merged", 0))},
+            "phase_time": {"stays": sum(row["stays"] for row in by_phase), "gaps": gaps, "by": by_phase},
+            "abandoned": {"jobs": left, "unknown_time": unplaced},
             "in_flight": in_flight, "parked": parked, "escalated": escalated}, undated
 
 
@@ -1632,7 +1705,8 @@ def flow_stats(jobs_seen: list, days: int = FLOW_DAYS, now: float | None = None)
     """The `F flow` answer over `jobs_seen`: one group per repository for
     the last `days` local days, today included. `now` is the clock (tests
     set it). `undated` counts numbers that left a job out for a missing or
-    unreadable timestamp; `bad` counts jobs with no usable repository."""
+    unreadable timestamp, and pairs of phase history rows left out for an
+    unreadable time; `bad` counts jobs with no usable repository."""
     now = time.time() if now is None else now
     today = flow_day(now)
     first = today - dt.timedelta(days=days - 1)
