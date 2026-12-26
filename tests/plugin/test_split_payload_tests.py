@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -309,29 +310,6 @@ def test_an_empty_shard_fails(tests_dir, tmp_path, text, seconds):
     assert result.stdout == ""
 
 
-def test_the_github_jobs_cover_every_payload_file(tmp_path):
-    """Only the Linux shards exclude the macOS verifiers, the
-    macOS shards leave out none, and each matrix lists every shard."""
-    workflow = (ROOT / ".github" / "workflows" / "plugin.yml").read_text(encoding="utf-8")
-    linux, macos = re.search(r"\n  payload-linux:\n(.*?)\n  payload-macos:\n(.*?)\n  ci:\n", workflow, re.S).groups()
-    pattern = r"--ignore=(test_\w+\.py)"
-    assert len(re.findall(pattern, linux)) == 7
-    assert not re.findall(pattern, macos)
-    seconds = json.loads((ROOT / ".circleci" / "payload-test-seconds.json").read_text(encoding="utf-8"))
-    for job in (linux, macos):
-        shards = json.loads(re.search(r"shard: (\[.*\])", job).group(1))
-        assert shards == [f"{index}/{len(shards)}" for index in range(1, len(shards) + 1)]
-        ignore = [f"--ignore={name}" for name in re.findall(pattern, job)]
-        ran = []
-        for text in shards:
-            result = shard(PAYLOAD_TESTS, tmp_path, text, seconds, *ignore)
-            assert result.returncode == 0, result.stderr
-            assert result.stdout.split(), f"shard {text} is empty, so run-tests.sh would run every file"
-            ran += result.stdout.split()
-        left_out = set(re.findall(pattern, job))
-        assert sorted(ran) == sorted(p.name for p in PAYLOAD_TESTS.glob("test_*.py") if p.name not in left_out)
-
-
 def test_reviewed_eval_rows_are_checked_before_shallow_jobs():
     workflow = (ROOT / ".github" / "workflows" / "plugin.yml").read_text(encoding="utf-8")
     checkout = workflow.split("  checkout-base:", 1)[1].split("  packaging:", 1)[0]
@@ -354,8 +332,46 @@ def test_dashboard_and_offline_evals_run_on_linux_and_mac():
     assert "-m pytest ui/tests -q" in job
     assert "python -m unittest discover -s evals" in job
     assert "python -IB evals/improve.py --check" in job
-    # No condition on the job or a step, wherever its expression is written.
-    assert not re.search(r"""^ *(?:- +)?["']?if["']? *:""", job, re.M)
+    # The job's one condition is the PR run that tested the same tree. No other
+    # condition on the job or a step, wherever its expression is written.
+    assert re.findall(r"""^ *(?:- +)?["']?if["']? *:.*""", job, re.M) == [
+        "    if: needs.checkout-base.outputs.tested == ''"]
+
+
+@pytest.mark.skipif(not shutil.which("jq"), reason="the ci job needs jq")
+@pytest.mark.parametrize(("results", "macos", "tested", "passes"), [
+    ({}, "true", "", True),
+    ({"payload-macos": "skipped"}, "false", "", True),
+    ({"payload-macos": "skipped"}, "true", "", False),
+    ({"payload-linux": "skipped"}, "false", "", False),
+    ({"payload-linux": "failure"}, "true", "", False),
+    ({"payload-linux": "cancelled"}, "true", "", False),
+    (dict.fromkeys(("packaging", "dashboard", "payload-linux", "payload-macos"), "skipped"), "true", "42", True),
+    # A reused PR run excuses skipped jobs, never a job that ran and failed.
+    ({"payload-linux": "failure"}, "true", "42", False),
+    ({"checkout-base": "skipped"}, "true", "42", False),
+    ({"checkout-base": "failure", "payload-linux": "skipped"}, "true", "", False),
+])
+def test_the_ci_job_accepts_only_passed_or_excused_jobs(results, macos, tested, passes):
+    workflow = (ROOT / ".github" / "workflows" / "plugin.yml").read_text(encoding="utf-8")
+    ci = workflow.split("\n  ci:\n")[1]
+    jobs = re.search(r"needs: \[(.*)\]", ci).group(1).split(", ")
+    assert jobs == ["checkout-base", "packaging", "dashboard", "payload-linux", "payload-macos"]
+    needs = {job: {"result": results.get(job, "success")} for job in jobs}
+    script = ci.split("        run: |\n")[1]
+    ran = subprocess.run(["bash", "-eo", "pipefail", "-c", script], capture_output=True, text=True, env={
+        "PATH": os.environ["PATH"], "RESULTS": json.dumps(needs), "MACOS": macos, "TESTED": tested})
+    assert (ran.returncode == 0) is passes, ran.stdout + ran.stderr
+
+
+def test_only_a_push_to_main_can_reuse_a_pr_run():
+    workflow = (ROOT / ".github" / "workflows" / "plugin.yml").read_text(encoding="utf-8")
+    step = workflow.split("  - name: Look for a PR run that tested this exact tree\n")[1].split("\n      - ")[0]
+    assert "\n        if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n" in step
+    assert ".circleci/tested-pr-run.py" in step
+    # Every job that runs tests skips on it, and nothing else reads it but ci.
+    assert workflow.count("needs.checkout-base.outputs.tested == ''") == 4
+    assert workflow.count("needs.checkout-base.outputs.tested") == 5
 
 
 def test_the_lister_matches_pytest_on_the_payload_tests(fake_circleci, tmp_path):

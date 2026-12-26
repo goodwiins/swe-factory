@@ -75,6 +75,32 @@ def pytest_configure(config):
                                        "wall-clock deadline); sensitive to machine load")
 
 
+def pytest_addoption(parser):
+    parser.addoption("--part", action="append", default=[], metavar="FILE=I[,I...]/N",
+                     help="deal FILE's tests into N parts and run only these (.circleci/run-payload-shard.py)")
+
+
+def pytest_collection_modifyitems(config, items):
+    parts, seen, drop = {}, {}, []
+    for text in config.getoption("--part"):
+        name, _, part = text.partition("=")
+        indexes, _, total = part.partition("/")
+        parts[name] = {int(index) - 1 for index in indexes.split(",")}, int(total)
+    for item in items:
+        name = item.path.name
+        if name in parts:
+            indexes, total = parts[name]
+            if seen.setdefault(name, 0) % total not in indexes:
+                drop.append(item)
+            seen[name] += 1
+    if set(parts) - set(seen):
+        raise pytest.UsageError(f"--part names files with no tests here: {sorted(set(parts) - set(seen))}")
+    if drop:
+        config.hook.pytest_deselected(items=drop)
+        dropped = set(drop)
+        items[:] = [item for item in items if item not in dropped]
+
+
 def under_real_factory(p) -> bool:
     r = os.path.realpath(os.path.expanduser(str(p)))
     return r == REAL_FACTORY or r.startswith(REAL_FACTORY + os.sep)

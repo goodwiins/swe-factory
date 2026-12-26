@@ -734,7 +734,8 @@ def start(
     checks: runner_mod.Checks | None = None,
 ) -> Iterator[Running]:
     srv = server_mod.make_server(factory.root, 0, runner=runner, checks=checks)
-    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    # shutdown() waits for the next poll: at the default 0.5 s that was most of the suite's time.
+    t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     t.start()
     try:
         yield Running(srv, srv.server_address[1], factory)
