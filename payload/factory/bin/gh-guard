@@ -72,7 +72,10 @@ It also denies, for any PR:
   `$VAR push`, `git -c alias.x=push` and `git config alias.x push` count as
   pushes (the alias VALUE is read, not its name). A factory worktree is
   `.claude/worktrees/factory-<YYYY-MM-DD>-<slug>`; a factory ref is one whose
-  branch part starts with `factory/` (`fix/factory/x` is not); a push fed by xargs, under `-c push.*|remote.*|branch.*|url.*`, or
+  branch part starts with `factory/` (`fix/factory/x` is not). The branch of a
+  Mastra app card (`factory/linear-abc-12`) that no job records may be pushed,
+  and `gh pr create` may open its PR; deleting it and every other rule here
+  stay as for a factory branch. A push fed by xargs, under `-c push.*|remote.*|branch.*|url.*`, or
   of HEAD after the same command switched or renamed the branch is denied;
   GOO-872 (finding 8): a push of anything that holds the commits of a
   factory branch not yet on a base branch (another branch name, a tag, a
@@ -1899,6 +1902,10 @@ FACTORY_WT = re.compile(r"/worktrees/factory-\d{4}-\d{2}-\d{2}-[a-z0-9-]+(?:/|$)
 # The Linear key file the helper reads; `~/.config/nous-factory/host` is not secret.
 # A ref whose branch part is a factory branch; not fix/factory/x.
 FACTORY_REF = re.compile(r"(?:refs/)?(?:heads/|remotes/[^/]+/|origin/)?factory/")
+# The branch of a Mastra app card (factory/linear-abc-12). A job id starts
+# with its date, so a job has such a branch only when a job records it.
+MASTRA_BRANCH = re.compile(r"factory/(?:issue|pr|linear|jira|incidentio|gitlab|item)-"
+                           r"[A-Za-z0-9][A-Za-z0-9._-]*")
 # GOO-883: the lease store's refs (the helper's compare-and-swap pushes).
 # Any destination with a factory-state path component: git matches a short
 # name (factory-state/store) against the remote's refs/factory-state/store.
@@ -2647,6 +2654,18 @@ def number(sel: str) -> str | None:
     return m.group(1) if m else None
 
 
+def job_branch(ref: str, branches) -> bool:
+    """Is it a factory job's branch (factory/j, refs/heads/factory/j,
+    origin/factory/j, or any branch a job records)? Every factory/ name is,
+    except a Mastra card's that no job records. Only a push and `gh pr
+    create` ask this: every other rule covers Mastra's branches too."""
+    m = FACTORY_REF.match(ref)
+    if not m:
+        return ref in branches
+    name = "factory/" + ref[m.end():]
+    return bool({ref, name} & set(branches)) or not MASTRA_BRANCH.fullmatch(name)
+
+
 def is_factory(sel: str, prs, branches, repo: str | None, cwd: str | None) -> bool | None:
     """True for a factory PR, False for another PR or issue, None when unknown."""
     n = number(sel)
@@ -2717,7 +2736,7 @@ def pr_verdict(sub: str, rest: list[str], cur: str | None, prs, branches,
                 return deny(f"gh pr create with no --head {BRANCH_UNREAD}; name --head")
         if unreadable(head):
             return deny(f"gh pr create with a head the guard cannot read ({head})")
-        if head.split(":")[-1].startswith("factory/") or head.split(":")[-1] in branches:
+        if job_branch(head.split(":")[-1], branches):
             return deny(f"gh pr create for factory branch {head}")
         return owner_text(rest)
     if sub in ("merge", "ready"):
@@ -5386,8 +5405,7 @@ def push_verdict(args: list[str], cur: str | None, branches,
         return here
 
     def factory_ref(ref: str) -> bool:  # factory/j, refs/heads/factory/j, origin/factory/j
-        ref = re.sub(r"^refs/heads/", "", ref)
-        return bool(FACTORY_REF.match(ref)) or ref in branches
+        return job_branch(re.sub(r"^refs/heads/", "", ref), branches)
 
     # Whatever the destination name: factory commits leave only through F push.
     if cur and (FACTORY_WT.search(cur) or (not moved and factory_ref(current()))):
@@ -5484,7 +5502,7 @@ def push_verdict(args: list[str], cur: str | None, branches,
                         "writes", PUSH_HINT)
         if dst.startswith("refs/") and not dst.startswith("refs/heads/"):
             continue  # tags, notes
-        if factory_ref(dst):
+        if factory_ref(dst) or ((delete or not src) and FACTORY_REF.match(dst)):
             return deny(f"git push to factory branch {re.sub(r'^refs/heads/', '', dst)}",
                         PUSH_HINT)
     return None
@@ -5570,7 +5588,7 @@ def factory_leaks(cur: str, branches) -> dict | None:
     if refs is not None:
         heads = [(s, r) for s, r in refs if not r.startswith("refs/tags/")]
         fac = {r: s for s, r in heads
-               if short_ref(r).startswith("factory/") or short_ref(r) in branches}
+               if job_branch(short_ref(r), branches)}
         leaks = {}
         if fac:
             names = set().union(*profile_bases()[0].values()) | COMMON_BASES
