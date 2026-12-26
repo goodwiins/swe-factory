@@ -255,6 +255,11 @@ def test_read_only_command_writes_nothing(ro_home, argv):
             assert "GOO-1" in result["checks"]["nous"]["taken"] and not result["review"]
             if "--with-dependencies" in argv:
                 assert result["dependencies"] == {}
+    if argv[0] == "flow":
+        assert out["code"] == 0, out["stderr"]
+        report = json.loads(out["stdout"])
+        assert report["days"] == (7 if "--days" in argv else F.FLOW_DAYS)
+        assert [g["repository"] for g in report["groups"]] == ["nous"]
     assert "read-only" not in out["stderr"] or "was not recorded" in out["stderr"], out["stderr"]
     assert "INTERNAL ERROR" not in out["stderr"], out["stderr"]
     assert out["calls"] == [], out["calls"]
