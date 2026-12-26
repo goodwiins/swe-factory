@@ -440,11 +440,13 @@ a dispatched job session, which is where a job's steps now run):
   it wait". It covers every repo profile, reads the job documents only
   and changes no job. A merge counts when `F gc` recorded it, so its day
   and the lead time include the wait until gc ran. Rounds are those on
-  the job's last spec, and `oldest_seconds` runs from the time the oldest
+  the job's last spec. `needs_decision` counts the open PRs that ask the
+  owner a question; each is also a parked job. Under `escalated` and
+  under `needs_decision`, `oldest_seconds` runs from the time the oldest
   open question was last asked. Abandoned jobs count as started but not
-  as finished: most have no finish time. `undated` counts jobs a number
-  left out for a missing timestamp. The attempt timing pilot stays in
-  `F stats` under `attempt_metrics`.
+  as finished: most have no finish time. `undated` counts the jobs a
+  number left out for a missing or unreadable timestamp, each job once.
+  The attempt timing pilot stays in `F stats` under `attempt_metrics`.
 - `F gc`: what cleanup would remove (dry run); the watchdog runs it with
   `--apply`. `F --repo NAME gc` for another repo. Its `next` is `continue`
   when it would act (or acted), `none` when there is nothing to clean.

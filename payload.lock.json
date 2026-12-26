@@ -214,7 +214,7 @@
     {
       "src": "payload/factory/bin/helper/reviews.py",
       "dst": ".claude/factory/bin/helper/reviews.py",
-      "sha256": "7b27a9c033413d0b01033e4889b97acbcd4d2876cf6db65f23251df20babf4d8",
+      "sha256": "807ac4e7a7398f0f03b777e69779f2125a7bfece3b66f5089e0d42562c750a83",
       "mode": 420
     },
     {
@@ -538,7 +538,7 @@
     {
       "src": "payload/skills/swe-factory/reference.md",
       "dst": ".claude/skills/swe-factory/reference.md",
-      "sha256": "4930a355f665a8803685531a56b4808a08dd4473e709ace9c115d3535181b746",
+      "sha256": "90961f4bd88f1423372a6824851fcd2222a1aa9069b9011abdab0e537e16ae7b",
       "mode": 420
     },
     {
