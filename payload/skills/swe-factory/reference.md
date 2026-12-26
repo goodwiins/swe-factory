@@ -259,6 +259,13 @@ While parallel mode is `on`, `--parallel` has no effect: `init` admits the job
 or prints `INIT: REFUSED <reason>` (exit 1). In a manual run, report that
 line to the user.
 
+To finish an open PR that the factory did not make, add `--adopt <PR#>` with
+`--linear GOO-n`, only when the user asked for that PR. The job starts with the
+PR's whole change staged on the current base and gets every step and review.
+`init` refuses a fork's PR, one that conflicts with the base and one that adds
+nothing (exit 1, nothing kept). The original PR stays open: never close it or
+comment on it. `pr-body.md` needs the line `Supersedes #<PR>.`
+
 `init`'s `next`: `continue` in the printed `job.json` (a manual run goes on to step 2, in job.md; the loop dispatches, A7);
 `stop_tick` on a refusal (an unfinished job, `INIT: REFUSED`), exit 4 or
 exit 5 (start nothing; in a manual run, report or ask as above); `hold`
@@ -439,18 +446,20 @@ a dispatched job session, which is where a job's steps now run):
   covers every repo profile, reads the job documents only and changes no
   job. A merge counts when `F gc` recorded it, so its day and the lead
   time include the wait until gc ran. Rounds are those on the job's last
-  spec, and `oldest_seconds` runs from the time the oldest open question
-  was last asked. `phase_time` reads each job's `phase_history`: a stay in
-  a phase counts in the window it ended in, with the number of stays, p50,
-  p90 and the total per phase. Its `escalated` row is how long jobs stayed
+  spec. `needs_decision` counts the open PRs that ask the owner a
+  question; each is also a parked job. Under `escalated` and under
+  `needs_decision`, `oldest_seconds` runs from the time the oldest open
+  question was last asked. `phase_time` reads each job's `phase_history`:
+  a stay in a phase counts in the window it ended in, with the number of
+  stays, p50, p90 and the total per phase. Its `escalated` row is how long jobs stayed
   escalated before a reopen, a finished pull request or an abandon ended
   the stay. A stay that is still open is not counted, and `gaps`
   counts joins the history does not cover. `abandoned` counts the jobs
   abandoned in the window; one with no recorded time is under
-  `unknown_time`, and none counts as finished. `undated` counts jobs a
-  number left out for a missing timestamp, and pairs of history rows left
-  out for a time that cannot be read. The attempt timing pilot stays in
-  `F stats` under `attempt_metrics`.
+  `unknown_time`, and none counts as finished. `undated` counts the jobs
+  a number left out for a missing or unreadable timestamp, each job once,
+  and pairs of history rows left out for a time that cannot be read. The
+  attempt timing pilot stays in `F stats` under `attempt_metrics`.
 - `F gc`: what cleanup would remove (dry run); the watchdog runs it with
   `--apply`. `F --repo NAME gc` for another repo. Its `next` is `continue`
   when it would act (or acted), `none` when there is nothing to clean.

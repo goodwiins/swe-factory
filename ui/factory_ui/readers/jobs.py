@@ -39,6 +39,7 @@ SUMMARY_CACHE = (
     "finished",
     "pr",
     "pr_title",
+    "adopts",
     "lease",
     "sessions",
     "ci_refresh",

@@ -151,6 +151,120 @@ def test_missing_or_unreadable_stamps_are_counted_not_guessed():
     assert g["in_flight"] == 0
 
 
+def test_a_job_in_flight_with_no_created_stamp_is_undated():
+    report = F.flow_stats([job("a", phase="build")], 30, now=NOW)
+    g = only(report)
+    assert g["started"] == 0 and g["in_flight"] == 1
+    assert report["undated"] == 1
+
+
+@pytest.mark.parametrize("fields", [{"phase": "closed", "finished": local(21)}, {"phase": "abandoned"}],
+                         ids=["closed", "abandoned"])
+def test_an_ended_job_with_no_created_stamp_is_undated(fields):
+    report = F.flow_stats([job("a", **fields)], 30, now=NOW)
+    assert only(report)["started"] == 0 and report["undated"] == 1
+
+
+def test_a_finish_before_the_window_needs_no_created_stamp():
+    # It did not start in the window either, so no number is unsure of it.
+    report = F.flow_stats([job("a", phase="merged", finished=local(18))], 7, now=NOW)
+    g = only(report)
+    assert g["started"] == 0 and g["finished"] == {}
+    assert report["undated"] == 0
+
+
+def test_a_job_that_two_numbers_leave_out_is_undated_once():
+    rows = [job("a", phase="escalated", kind="POLICY", escalated_stage="approve")]
+    report = F.flow_stats(rows, 30, now=NOW)
+    g = only(report)
+    assert g["started"] == 0 and "oldest_seconds" not in g["escalated"]
+    assert report["undated"] == 1
+
+
+# Both parse, and neither has a local date in any time zone.
+NO_LOCAL_DATE = ["9999-12-31T23:59:59-23:59", "0001-01-01T00:00:00+23:59"]
+
+
+@pytest.mark.parametrize("stamp", NO_LOCAL_DATE)
+def test_a_created_stamp_with_no_local_date_is_unreadable(stamp):
+    report = F.flow_stats([job("a", phase="build", created=stamp)], 30, now=NOW)
+    g = only(report)
+    assert g["started"] == 0 and g["in_flight"] == 1
+    assert report["undated"] == 1
+
+
+@pytest.mark.parametrize("stamp", NO_LOCAL_DATE)
+def test_a_finished_stamp_with_no_local_date_is_unreadable(stamp):
+    report = F.flow_stats([job("a", phase="merged", created=local(20), finished=stamp)], 30, now=NOW)
+    g = only(report)
+    assert g["started"] == 1 and g["finished"] == {}
+    assert report["undated"] == 1
+
+
+def test_an_open_pr_that_asks_the_owner_is_counted_apart_from_escalated_jobs():
+    rows = [job("asks", phase="pr-open", created=local(20), asked_at=utc(3600)),
+            job("plain", phase="pr-open", created=local(20))]
+    report = F.flow_stats(rows, 30, now=NOW)
+    g = only(report)
+    assert g["needs_decision"] == {"jobs": 1, "oldest_seconds": 3600}
+    assert g["parked"]["pr-open"] == 2
+    assert g["escalated"] == {"jobs": 0, "by": []}
+    assert report["undated"] == 0
+
+
+def test_the_oldest_question_on_an_open_pr_sets_the_age():
+    rows = [job("a", phase="pr-open", created=local(20), asked_at=utc(3600)),
+            job("b", phase="pr-open", created=local(20), asked_at=utc(90000))]
+    g = only(F.flow_stats(rows, 30, now=NOW))
+    assert g["needs_decision"] == {"jobs": 2, "oldest_seconds": 90000}
+
+
+@pytest.mark.parametrize("fields", [{"decision": {"verdict": "ESCALATE", "kind": "POLICY"}},
+                                    {"asked_at": "not a time"}, {"asked_at": utc(-3600)}],
+                         ids=["missing", "unreadable", "future"])
+def test_an_asking_pr_with_no_usable_asked_at_has_no_age_and_is_undated(fields):
+    report = F.flow_stats([job("a", phase="pr-open", created=local(20), **fields)], 30, now=NOW)
+    assert only(report)["needs_decision"] == {"jobs": 1}
+    assert report["undated"] == 1
+
+
+def test_no_asking_pr_is_a_zero_count_with_no_age():
+    # asked_at on a job that is no longer an open PR asks nothing.
+    rows = [job("a", phase="pr-open", created=local(20)),
+            job("b", phase="build", created=local(20), asked_at=utc(3600))]
+    report = F.flow_stats(rows, 30, now=NOW)
+    assert only(report)["needs_decision"] == {"jobs": 0}
+    assert report["undated"] == 0
+
+
+def test_rounds_stored_as_digit_strings_are_sampled_and_can_be_at_the_cap():
+    rows = [job("a", phase="merged", created=local(20), finished=local(21), round="3", max_rounds="3"),
+            job("b", phase="merged", created=local(20), finished=local(21), round=3, max_rounds="3")]
+    g = only(F.flow_stats(rows, 30, now=NOW))
+    assert g["rounds"] == {"samples": 2, "p50": 3, "max": 3, "at_cap": 2}
+
+
+@pytest.mark.parametrize("value", [True, -1, "x", "\u0663", 2.5])
+def test_a_round_that_is_no_count_is_not_sampled(value):
+    rows = [job("a", phase="merged", created=local(20), finished=local(21), round=value)]
+    g = only(F.flow_stats(rows, 30, now=NOW))
+    assert g["finished"] == {"merged": 1}
+    assert g["rounds"] == {"samples": 0, "at_cap": 0}
+
+
+@pytest.mark.parametrize("value, count", [(0, 0), (3, 3), ("0", 0), ("03", 3), (True, None), (-1, None),
+                                          ("-1", None), (2.5, None), ("", None), ("\u0663", None),
+                                          (None, None), ([3], None)])
+def test_a_count_is_read_as_the_store_accepts_it(value, count):
+    assert F.flow_count(value) == count
+
+
+def test_a_digit_string_too_long_to_convert_never_raises():
+    # A Python with a digit limit refuses it; one without returns the number.
+    digits = "9" * 5000
+    assert F.flow_count(digits) is None or str(F.flow_count(digits)) == digits
+
+
 def test_each_repository_gets_its_own_group_and_an_old_job_is_the_default_repo():
     rows = [job("a", repo="swe-factory", phase="build"), {"id": "old", "phase": "spec"}]
     report = F.flow_stats(rows, 30, now=NOW)
@@ -197,9 +311,9 @@ def test_a_stay_or_a_gap_that_ended_before_the_window_is_left_out():
 
 
 def test_a_join_where_the_rows_do_not_meet_is_a_gap_not_a_stay():
-    rows = [job("a", phase="review", phase_history=moved(      # an older helper moved it to build
+    rows = [job("a", phase="review", created=local(1), phase_history=moved(      # an older helper moved it to build
                 (at(20), None, "spec"), (at(21), "build", "review"))),
-            job("b", phase="build", phase_history=moved(       # no such phase
+            job("b", phase="build", created=local(1), phase_history=moved(       # no such phase
                 (at(20), None, "draft"), (at(21), "draft", "build")))]
     report = F.flow_stats(rows, 30, now=NOW)
     assert only(report)["phase_time"] == {"stays": 0, "gaps": 2, "by": []} and report["undated"] == 0
@@ -208,28 +322,31 @@ def test_a_join_where_the_rows_do_not_meet_is_a_gap_not_a_stay():
 @pytest.mark.parametrize("bad", ["2026-12-20T09:00:00", True, 1.5, 10 ** 18, -(10 ** 18), None],
                          ids=["text", "bool", "float", "too-large", "too-small", "null"])
 def test_a_row_time_that_is_no_epoch_second_is_counted_as_undated(bad):
-    rows = [job("a", phase="build", phase_history=[{"at": bad, "from": None, "to": "spec"},
+    rows = [job("a", phase="build", created=local(1), phase_history=[{"at": bad, "from": None, "to": "spec"},
                                                    {"at": at(21), "from": "spec", "to": "build"}])]
     report = F.flow_stats(rows, 30, now=NOW)
     assert report["undated"] == 1 and only(report)["phase_time"] == {"stays": 0, "gaps": 0, "by": []}
 
 
 def test_rows_out_of_order_are_undated_not_negative_stays():
-    rows = [job("a", phase="build", phase_history=moved((at(21), None, "spec"), (at(20), "spec", "build")))]
+    rows = [job("a", phase="build", created=local(1),
+                phase_history=moved((at(21), None, "spec"), (at(20), "spec", "build")))]
     report = F.flow_stats(rows, 30, now=NOW)
     assert report["undated"] == 1 and only(report)["phase_time"]["stays"] == 0
 
 
 def test_a_pair_that_ended_outside_the_window_is_not_undated_either():
-    rows = [job("a", phase="build", phase_history=[{"at": "x", "from": None, "to": "spec"},
+    rows = [job("a", phase="build", created=local(1), phase_history=[{"at": "x", "from": None, "to": "spec"},
                                                    {"at": at(17), "from": "spec", "to": "build"}]),
-            job("b", phase="build", phase_history=moved((at(18), None, "spec"), (at(17), "spec", "build")))]
+            job("b", phase="build", created=local(1),
+                phase_history=moved((at(18), None, "spec"), (at(17), "spec", "build")))]
     report = F.flow_stats(rows, 7, now=NOW)       # 2026-12-19 to 2026-12-25
     assert report["undated"] == 0 and only(report)["phase_time"] == {"stays": 0, "gaps": 0, "by": []}
 
 
 def test_a_pair_with_no_readable_end_is_undated_in_every_window():
-    rows = [job("a", phase="build", phase_history=[{"at": at(1, month=11), "from": None, "to": "spec"},
+    rows = [job("a", phase="build", created=local(1),
+                phase_history=[{"at": at(1, month=11), "from": None, "to": "spec"},
                                                    {"at": "x", "from": "spec", "to": "build"}])]
     assert F.flow_stats(rows, 7, now=NOW)["undated"] == 1
 
@@ -250,12 +367,13 @@ def test_the_wait_of_an_answered_escalation_is_its_stay_in_escalated():
 
 
 def test_an_abandoned_job_counts_by_the_time_its_document_holds():
-    rows = [job("row", phase="abandoned", phase_history=moved((at(20), None, "spec"), (at(22), "spec", "abandoned"))),
-            job("stamp", phase="abandoned", finished=local(23)),
-            job("early", phase="abandoned", finished=local(1, month=11)),      # before the window
-            job("none", phase="abandoned"),
+    rows = [job("row", phase="abandoned", created=local(1),
+                phase_history=moved((at(20), None, "spec"), (at(22), "spec", "abandoned"))),
+            job("stamp", phase="abandoned", created=local(1), finished=local(23)),
+            job("early", phase="abandoned", created=local(1), finished=local(1, month=11)),      # before the window
+            job("none", phase="abandoned", created=local(1)),
             # Its last row is no move to abandoned: the history holds no time for it.
-            job("other", phase="abandoned", phase_history=moved((at(20), None, "spec")))]
+            job("other", phase="abandoned", created=local(1), phase_history=moved((at(20), None, "spec")))]
     report = F.flow_stats(rows, 30, now=NOW)
     g = only(report)
     assert g["abandoned"] == {"jobs": 2, "unknown_time": 2}

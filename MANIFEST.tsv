@@ -246,6 +246,7 @@ source	repo_path	action	reason
 ~/.claude/factory/factory-targets.json.tmp	-	exclude	state file
 ~/.claude/factory/bin/factory-owner-chat	factory/bin/factory-owner-chat	copy	code; added 2026-11-30 (export scan checks home paths and session ids)
 ~/.claude/factory/tests/guard_mutants.py	factory/tests/guard_mutants.py	exclude	source tests only; code; added 2026-11-30 (export scan checks home paths and session ids)
+~/.claude/factory/tests/test_guard_mutants.py	factory/tests/test_guard_mutants.py	exclude	source tests only; code; checks that guard_mutants.py still applies
 ~/.claude/factory/tests/par_driver.py	factory/tests/par_driver.py	exclude	source tests only; code; added 2026-11-30 (export scan checks home paths and session ids)
 ~/.claude/factory/tests/proc_up.py	factory/tests/proc_up.py	exclude	source tests only; code; added 2026-11-30 (export scan checks home paths and session ids)
 ~/.claude/factory/tests/ro_driver.py	factory/tests/ro_driver.py	exclude	source tests only; code; added 2026-11-30 (export scan checks home paths and session ids)

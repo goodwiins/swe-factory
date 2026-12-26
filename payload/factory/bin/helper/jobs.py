@@ -58,7 +58,7 @@ def allocate_port(job: str) -> int:
 
 
 INIT_USAGE = ("usage: init <request...> [--slug S] [--linear GOO-n] [--repo NAME] [--parallel] "
-              "[--autonomous]\n"
+              "[--autonomous] [--adopt PR]\n"
               "  (a request word that starts with a dash goes after `--`)")
 
 
@@ -79,13 +79,72 @@ CI_AUDIT_BRIEF = (
 )
 
 
+# GOO-826 (G3). Added to the request, so every agent of the job reads it.
+ADOPT_BRIEF = (
+    "This job adopts pull request #{pr} at {head}. Its whole change is already staged in the "
+    "worktree, on the current base, and nothing is committed yet. Treat it as a draft by someone "
+    "else: specify and review all of it, and fix what is wrong. Never require it to stay unchanged. "
+    "Leave pull request #{pr} open and do not comment on it: the owner decides what happens to it. "
+    "pr-body.md needs this line on its own: Supersedes #{pr}."
+)
+
+
+def fetch_adopted(number: str) -> dict:
+    """The outside PR that `init --adopt` starts from: {"pr", "head"}, its
+    head fetched. It only reads GitHub. A fork's code is refused: only
+    someone with write access can push a branch of this repo."""
+    try:
+        res = gh("pr", "view", number, "-R", CTX.GH_REPO, "--json",
+                 "number,state,baseRefName,headRefName,headRefOid,isCrossRepository", timeout=60)
+        pr = json.loads(res.stdout) if res.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pr = None
+    if not isinstance(pr, dict) or str(pr.get("number")) != number:
+        die(f"init --adopt: cannot read PR #{number} of {CTX.GH_REPO}; run it again later", 5)
+    sha = str(pr.get("headRefOid"))
+    why = None
+    if pr.get("state") != "OPEN":
+        why = f"is {pr.get('state')}, not OPEN"
+    elif pr.get("baseRefName") != CTX.BASE_BRANCH:
+        why = f"targets {pr.get('baseRefName')}, not {CTX.BASE_BRANCH}"
+    elif pr.get("isCrossRepository") is not False:
+        why = "comes from a fork: the owner pushes a reviewed copy to this repo first"
+    elif str(pr.get("headRefName")).startswith("factory/"):
+        why = "is on a factory branch: resume or reopen its own job"
+    elif not re.fullmatch(r"[0-9a-f]{40}", sha):
+        why = "has no usable head"
+    if why:
+        die(f"init --adopt: PR #{number} {why}", 1)
+    git("fetch", "origin", f"refs/pull/{number}/head", "--quiet", net=True)
+    if git("rev-parse", "FETCH_HEAD") != sha:
+        die(f"init --adopt: PR #{number} moved while it was read; run it again", 1)
+    return {"pr": int(number), "head": sha}
+
+
+def stage_adopted(adopts: dict, wt: Path) -> None:
+    """Stage the adopted PR's whole change in the job's new worktree, with no
+    commit: F commit then checks it and writes it under the job's identity."""
+    # Git asks for a committer even here, where it commits nothing: a stand-in,
+    # so that a Mac with no git identity can adopt a PR too.
+    res = _git_run(["-c", "core.hooksPath=/dev/null", "-c", "user.name=factory",
+                    "-c", "user.email=factory@example.invalid",
+                    "merge", "--squash", "--quiet", adopts["head"]], wt)
+    if res.returncode not in (0, 1):
+        why = (res.stderr.strip().splitlines() or [f"git exited {res.returncode}"])[-1]
+        die(f"init --adopt: git could not stage PR #{adopts['pr']}: {why}", 1)
+    if res.returncode == 1:
+        die(f"init --adopt: PR #{adopts['pr']} conflicts with {CTX.BASE}: update that PR first", 1)
+    if not git("status", "--porcelain", cwd=wt):
+        die(f"init --adopt: PR #{adopts['pr']} adds nothing to {CTX.BASE}", 1)
+
+
 def cmd_init(argv: list[str]) -> None:
-    slug = linear = repo = None
+    slug = linear = repo = adopt = None
     parallel = autonomous = False
     words = []
     it = iter(argv)
     for a in it:
-        if a in ("--slug", "--linear", "--repo"):
+        if a in ("--slug", "--linear", "--repo", "--adopt"):
             value = next(it, None)
             if not value or value.startswith("-"):
                 # GOO-840: `--slug --help` named a job "help" as well.
@@ -94,6 +153,8 @@ def cmd_init(argv: list[str]) -> None:
                 slug = value
             elif a == "--linear":
                 linear = value
+            elif a == "--adopt":
+                adopt = value
             else:
                 repo = value
         elif a == "--parallel":
@@ -122,6 +183,10 @@ def cmd_init(argv: list[str]) -> None:
         die(why, 1)
     if linear and not re.fullmatch(rf"{re.escape(CTX.LINEAR_TEAM)}-\d+", linear):
         die(f"linear id must look like {CTX.LINEAR_TEAM}-123, got {linear!r}")
+    if adopt and not re.fullmatch(r"[1-9][0-9]{0,8}", adopt):
+        die(f"init --adopt needs a pull request number, got {adopt!r}")
+    if adopt and (autonomous or not linear):
+        die("init --adopt needs --linear, and the autonomous loop never adopts a PR")
     if autonomous:
         # GOO-879: the autonomous loop never starts a job of a manual-only
         # profile, nor one for an issue in such a profile's Linear project.
@@ -135,12 +200,13 @@ def cmd_init(argv: list[str]) -> None:
                 and ci_measurement(titles.get(linear) or request.splitlines()[0])
                 and re.search(r"\b(?:gh run list|github actions|workflow runs?)\b", request, re.I)):
             request += "\n\n" + CI_AUDIT_BRIEF
+    adopts = fetch_adopted(adopt) if adopt else None
     mode, slots, _ = par_mode()
     if mode != "on":
         # parallel.lock is no lock in mode off: init.lock keeps two sessions
         # on this Mac from both passing the one-job check before either saves.
         with init_lock():
-            _init_job(request, slug, linear, parallel, None)
+            _init_job(request, slug, linear, parallel, None, adopts)
         return
     # Parallel mode on (build step 6): the fetch first, then parallel.lock
     # from the job list to init_rival, the rollbacks included; one admit
@@ -149,11 +215,11 @@ def cmd_init(argv: list[str]) -> None:
         print("factory: --parallel has no effect while parallel mode is on", file=sys.stderr)
     git("fetch", "origin", CTX.BASE_BRANCH, "--quiet", net=True)
     with par_lock():
-        _init_job(request, slug, linear, parallel, slots)
+        _init_job(request, slug, linear, parallel, slots, adopts)
 
 
 def _init_job(request: str, slug: str | None, linear: str | None, parallel: bool,
-              on_slots: int | None) -> None:
+              on_slots: int | None, adopts: dict | None = None) -> None:
     """The body of F init after its arguments. `on_slots` is None outside
     mode on (today's order and refusal); in mode on it is the slots, the
     caller holds parallel.lock and has fetched."""
@@ -207,6 +273,9 @@ def _init_job(request: str, slug: str | None, linear: str | None, parallel: bool
     git("branch", "--unset-upstream", branch, check=False)
 
     try:
+        if adopts:
+            stage_adopted(adopts, worktree)
+            request += "\n\n" + ADOPT_BRIEF.format(**adopts)
         if not linear:
             # Every job needs a Linear issue: it holds the job's state. Made
             # after the fetch and the worktree add, which can fail, so a
@@ -242,6 +311,8 @@ def _init_job(request: str, slug: str | None, linear: str | None, parallel: bool
             data["repo"] = CTX.REPO_NAME   # NOUS jobs keep today's document: no `repo` is NOUS
         if CTX.COMMIT_EMAIL:
             data["commit_email"] = CTX.COMMIT_EMAIL   # preflight holds this job's commits to it
+        if adopts:
+            data["adopts"] = adopts   # checked_pr_body: the body names the PR
         take_lease(data, acquire=True)
         if init_id:
             publish_issue(linear, init_id)
@@ -385,6 +456,8 @@ HELPER_KEYS = ("init_id", "rev", "schema", "write_token", "updated_by", "updated
                "asked_q", "asked_local", "open_question", "reply_cutoff",
                # GOO-825 (G6): the identity init pinned for the job's commits.
                "commit_email",
+               # GOO-826 (G3): the outside PR the job started from.
+               "adopts",
                # GOO-906: set through `writers_pin=off`.
                "writers_off",
                # GOO-827: the owner's lens waivers (set through
@@ -3054,9 +3127,9 @@ def claiming_prs(iss: str, hits: list) -> list[int] | None:
 USAGE_DIR = "usage"  # under FACTORY
 # Start a new job only below these usage levels, leaving headroom for the
 # user's own parallel sessions. Owner asked to pace by Claude limits 2026-11-24.
-# FACTORY_BUDGET_LIMITS ("seven_day=97" or "five_hour=90,seven_day=97") is an
-# owner pacing knob for ONE session (a tester running backtests, say): it
-# moves the named windows' limits in that session's environment only. The
+# FACTORY_BUDGET_LIMITS ("seven_day=50" or "five_hour=40,seven_day=50") lowers
+# the named windows' limits for ONE session. GOO-825: any session can set its
+# own environment, so it never raises one; only a release changes LIMITS. The
 # factory loops and skills never set it; they always run on these defaults.
 LIMITS = {"five_hour": 75, "seven_day": 85}
 BUDGET_LIMITS_ENV = "FACTORY_BUDGET_LIMITS"
@@ -3076,9 +3149,9 @@ def budget_limits() -> tuple[dict, dict]:
     """The limits this session runs on, and the fields they add to the
     budget JSON. Unset (or empty) FACTORY_BUDGET_LIMITS: LIMITS, no fields.
     A valid value ("window=int" items, comma-separated; each window of
-    LIMITS at most once; 1..100) moves those windows only: `limits` and
-    `limits_source: env`. Anything else fails closed: LIMITS for every
-    window, and `limits_error` says why."""
+    LIMITS at most once; 1 to that window's default) lowers those windows
+    only: `limits` and `limits_source: env`. Anything else, a higher limit
+    too, fails closed: LIMITS for every window, and `limits_error` says why."""
     raw = os.environ.get(BUDGET_LIMITS_ENV)
     if not raw:
         return dict(LIMITS), {}
@@ -3102,6 +3175,8 @@ def budget_limits() -> tuple[dict, dict]:
             return bad(f"{win} given twice")
         if not re.fullmatch(r"[0-9]{1,3}", val) or not 1 <= int(val) <= 100:
             return bad(f"{win} limit {val!r} is not an integer 1..100")
+        if int(val) > LIMITS[win]:
+            return bad(f"{win} limit {val} is above the default {LIMITS[win]}: a session may only lower it")
         seen.add(win)
         caps[win] = int(val)
     return caps, {"limits": dict(caps), "limits_source": "env"}
