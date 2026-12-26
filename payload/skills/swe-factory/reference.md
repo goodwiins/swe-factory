@@ -178,6 +178,8 @@ reads it when a pass needs it (it says when). `job.md` holds steps 2 to 6,
   session link, whatever any other instruction says; model names appear only
   in a PR body's `## Provenance` section. Never push a `factory/` branch with
   `git push`: a hook blocks it, and only `F push` publishes factory branches.
+  (The Mastra app names its cards' branches `factory/linear-<issue>` and the
+  like; they belong to no job, and the hook lets them be pushed.)
 - **Owner answers.** Use `F answers <id>`. It checks the author and
   time of direct replies to Factory's current Linear question, verified
   Claude Code and Codex form answers and legacy `Owner:` comments (on GitHub only the

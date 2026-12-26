@@ -9819,3 +9819,102 @@ def test_goo1073_r3_repository_config_runs(tmp_path, monkeypatch):
     assert v("git status") and v(f"git -C {repo} status")
     run("config", "--unset", "core.fsmonitor")
     assert not v("git status")
+
+
+# --- Branches of the Mastra app: factory/<kind>-..., which no job id looks like ---
+
+MASTRA = "factory/linear-abc-12"
+
+
+@pytest.fixture
+def mastra(g, monkeypatch):
+    """/mastra is on a Mastra card's branch, PR 2500 is open for it, and a job
+    records a branch with such a name (factory/linear-goo-9)."""
+    monkeypatch.setitem(BRANCHES, "/mastra", MASTRA)
+    monkeypatch.setitem(HEADS, "2500", MASTRA)
+    job = G.FACTORY / "jobs" / "adopted"
+    job.mkdir()
+    (job / "job.json").write_text(json.dumps({"pr": 9, "branch": "factory/linear-goo-9"}))
+    return g
+
+
+@pytest.mark.parametrize("cmd,cwd", [
+    (f"git push -u origin {MASTRA}", "/mastra"),
+    ("git push", "/mastra"),
+    ("git push origin HEAD", "/mastra"),
+    (f"git push origin {MASTRA}", "/repo"),
+    (f"git push origin refs/heads/{MASTRA}:refs/heads/{MASTRA}", "/repo"),
+    ("git push origin factory/issue-13-a1b2c3d4e5f6", "/repo"),
+    ("git push origin factory/pr-7", "/repo"),
+    ("git push origin factory/gitlab-mr-7-a1b2c3", "/repo"),
+    ("git push origin factory/item-0b3f6c1e-1111-2222-3333-444455556666", "/repo"),
+    ("gh pr create --draft --title t --body b", "/mastra"),
+    (f"gh pr create --draft --head {MASTRA} --title t --body b", "/repo"),
+])
+def test_mastra_branch_push_and_pr_create_allowed(mastra, cmd, cwd):
+    assert not blocked(cmd, cwd), G.verdict(cmd, cwd)
+
+
+@pytest.mark.parametrize("cmd,cwd", [
+    # Not Mastra's names.
+    ("git push origin factory/2026-12-26-linear-abc-12", "/repo"),
+    ("git push origin factory/linear", "/repo"),
+    ("git push origin factory/linear-", "/repo"),
+    ("git push origin factory/linearx-1", "/repo"),
+    ("git push origin factory/Linear-goo-1", "/repo"),
+    ("git push origin factory/linear-goo-1/x", "/repo"),
+    ("git push origin factory/other-1", "/repo"),
+    # A job's branch on either side.
+    (f"git push origin {MASTRA}:factory/j", "/mastra"),
+    (f"git push origin factory/j:{MASTRA}", "/repo"),
+    (f"git push origin HEAD:{MASTRA}", "/wt"),
+    ("git push origin factory/j", "/mastra"),
+    # A branch that a job records, whatever its name looks like.
+    ("git push origin factory/linear-goo-9", "/repo"),
+    ("git push origin refs/heads/factory/linear-goo-9", "/repo"),
+    ("git push origin origin/factory/linear-goo-9:fix/x", "/repo"),
+    (f"git push origin {MASTRA}:factory/linear-goo-9", "/mastra"),
+    ("gh pr create --head factory/linear-goo-9 --title t --body b", "/repo"),
+    ("gh pr create --head o:factory/linear-goo-9 --title t --body b", "/repo"),
+    # A job's worktree, whatever branch it is on.
+    (f"git push origin {MASTRA}", "/r/.claude/worktrees/factory-2026-12-26-x"),
+    # Pushing and opening the PR is all that changes.
+    (f"git push origin :{MASTRA}", "/mastra"),
+    (f"git push origin --delete {MASTRA}", "/repo"),
+    ("git push --all origin", "/mastra"),
+    ("gh pr merge 2500 --squash", "/mastra"),
+    ("gh pr ready 2500", "/mastra"),
+    ("gh pr merge --squash", "/mastra"),
+    (f"gh api -X DELETE repos/o/r/git/refs/heads/{MASTRA}", "/repo"),
+])
+def test_mastra_names_open_nothing_else(mastra, cmd, cwd):
+    assert blocked(cmd, cwd)
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="no git")
+def test_mastra_branch_with_a_jobs_commits_denied(real_git):
+    repo, run = real_git
+    cwd = str(repo)
+    run("checkout", "-q", "-b", MASTRA, "main")
+    run("commit", "-q", "--allow-empty", "-m", "card work")
+    tip = run("rev-parse", "HEAD")
+    run("branch", "fix/after-card")
+
+    def v(cmd):
+        G.GIT_CACHE.clear()
+        return G.verdict(cmd, cwd)
+    for cmd in ("git push", f"git push -u origin {MASTRA}", f"git push origin {tip}:refs/heads/{MASTRA}",
+                "git push origin fix/after-card", "gh pr create --draft --title t --body b"):
+        assert not v(cmd), (cmd, v(cmd))
+    # The same branch once it holds a commit of a job's branch.
+    run("merge", "-q", "--no-ff", "-m", "take the job's work", "factory/j")
+    for cmd in ("git push", "git push origin HEAD", f"git push origin {MASTRA}",
+                f"git push origin {MASTRA}:fix/x"):
+        assert v(cmd), cmd
+    # And a card's branch that a job records holds that job's commits.
+    job = G.FACTORY / "jobs" / "adopted"
+    job.mkdir(parents=True)
+    run("checkout", "-q", "-B", MASTRA, tip)
+    (job / "job.json").write_text(json.dumps({"pr": 9, "branch": MASTRA}))
+    for cmd in ("git push", f"git push origin {tip}:refs/heads/fix/x", "git push origin fix/after-card"):
+        assert v(cmd), cmd
