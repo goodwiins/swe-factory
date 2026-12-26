@@ -291,9 +291,10 @@ Commands:
   flow [--days N]                 JSON per repository for the last N days
                                   (default 30): jobs merged per day, time
                                   from created to the merge F gc recorded,
-                                  review rounds, rework, and the jobs in
-                                  flight, parked and escalated now. Reads
-                                  job documents only
+                                  review rounds, rework, time per phase,
+                                  jobs abandoned, and the jobs in flight,
+                                  parked and escalated now. Reads job
+                                  documents only
   gc [--apply]                    sync PR states; remove venvs and worktrees of
                                   finished jobs, and the verifier's leftovers,
                                   and lease store entries no job needs

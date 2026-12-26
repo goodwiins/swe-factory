@@ -24,6 +24,16 @@ def utc(seconds_ago: int) -> str:
     return dt.datetime.fromtimestamp(NOW - seconds_ago, dt.timezone.utc).isoformat()
 
 
+def at(day: int, hour: int = 9, month: int = 12) -> int:
+    """A local time as epoch seconds, as the phase history stores `at`."""
+    return int(dt.datetime(2026, month, day, hour, 0, 0).timestamp())
+
+
+def moved(*steps) -> list:
+    """A phase history: one (at, from, to) per row."""
+    return [{"at": when, "from": before, "to": after} for when, before, after in steps]
+
+
 def job(jid: str, **fields) -> dict:
     return {"id": jid, "repo": "nous", "phase": "build", "round": 1, "max_rounds": 3, **fields}
 
@@ -268,6 +278,121 @@ def test_no_jobs_is_an_empty_report_that_still_says_what_it_leaves_out():
     assert report["not_measured"] == list(F.FLOW_NOT_MEASURED) and report["not_measured"]
 
 
+def test_a_stay_counts_under_its_phase_in_the_window_it_ended_in():
+    rows = [job("a", phase="review", phase_history=moved(
+        (at(20), None, "spec"), (at(20, 10), "spec", "build"), (at(20, 13), "build", "review")))]
+    g = only(F.flow_stats(rows, 30, now=NOW))
+    # The stay in review is not over, so it is not counted.
+    assert g["phase_time"] == {"stays": 2, "gaps": 0, "by": [
+        {"phase": "spec", "stays": 1, "p50_seconds": 3600, "p90_seconds": 3600, "total_seconds": 3600},
+        {"phase": "build", "stays": 1, "p50_seconds": 10800, "p90_seconds": 10800, "total_seconds": 10800}]}
+
+
+def test_the_stays_of_a_phase_are_ranked_together_across_jobs_and_visits():
+    rows = [job("a", phase="review", phase_history=moved(
+                (at(20, 9), "spec", "build"), (at(20, 10), "build", "review"),
+                (at(20, 11), "review", "build"), (at(20, 15), "build", "review"))),
+            job("b", phase="review", phase_history=moved(
+                (at(21, 9), "spec", "build"), (at(21, 11), "build", "review")))]
+    g = only(F.flow_stats(rows, 30, now=NOW))
+    # Build: 1 h, 4 h and 2 h. Nearest rank gives the middle one and the largest.
+    assert g["phase_time"] == {"stays": 4, "gaps": 0, "by": [
+        {"phase": "build", "stays": 3, "p50_seconds": 7200, "p90_seconds": 14400, "total_seconds": 25200},
+        {"phase": "review", "stays": 1, "p50_seconds": 3600, "p90_seconds": 3600, "total_seconds": 3600}]}
+
+
+def test_a_stay_or_a_gap_that_ended_before_the_window_is_left_out():
+    rows = [job("a", phase="approve", phase_history=moved(
+                (at(17), "spec", "build"), (at(18), "build", "review"), (at(19), "review", "approve"))),
+            job("b", phase="review", phase_history=moved((at(17), None, "spec"), (at(18), "build", "review")))]
+    g = only(F.flow_stats(rows, 7, now=NOW))      # 2026-12-19 to 2026-12-25
+    assert g["phase_time"] == {"stays": 1, "gaps": 0, "by": [
+        {"phase": "review", "stays": 1, "p50_seconds": 86400, "p90_seconds": 86400, "total_seconds": 86400}]}
+
+
+def test_a_join_where_the_rows_do_not_meet_is_a_gap_not_a_stay():
+    rows = [job("a", phase="review", created=local(1), phase_history=moved(      # an older helper moved it to build
+                (at(20), None, "spec"), (at(21), "build", "review"))),
+            job("b", phase="build", created=local(1), phase_history=moved(       # no such phase
+                (at(20), None, "draft"), (at(21), "draft", "build")))]
+    report = F.flow_stats(rows, 30, now=NOW)
+    assert only(report)["phase_time"] == {"stays": 0, "gaps": 2, "by": []} and report["undated"] == 0
+
+
+@pytest.mark.parametrize("bad", ["2026-12-20T09:00:00", True, 1.5, 10 ** 18, -(10 ** 18), None],
+                         ids=["text", "bool", "float", "too-large", "too-small", "null"])
+def test_a_row_time_that_is_no_epoch_second_is_counted_as_undated(bad):
+    rows = [job("a", phase="build", created=local(1), phase_history=[{"at": bad, "from": None, "to": "spec"},
+                                                   {"at": at(21), "from": "spec", "to": "build"}])]
+    report = F.flow_stats(rows, 30, now=NOW)
+    assert report["undated"] == 1 and only(report)["phase_time"] == {"stays": 0, "gaps": 0, "by": []}
+
+
+def test_rows_out_of_order_are_undated_not_negative_stays():
+    rows = [job("a", phase="build", created=local(1),
+                phase_history=moved((at(21), None, "spec"), (at(20), "spec", "build")))]
+    report = F.flow_stats(rows, 30, now=NOW)
+    assert report["undated"] == 1 and only(report)["phase_time"]["stays"] == 0
+
+
+def test_a_pair_that_ended_outside_the_window_is_not_undated_either():
+    rows = [job("a", phase="build", created=local(1), phase_history=[{"at": "x", "from": None, "to": "spec"},
+                                                   {"at": at(17), "from": "spec", "to": "build"}]),
+            job("b", phase="build", created=local(1),
+                phase_history=moved((at(18), None, "spec"), (at(17), "spec", "build")))]
+    report = F.flow_stats(rows, 7, now=NOW)       # 2026-12-19 to 2026-12-25
+    assert report["undated"] == 0 and only(report)["phase_time"] == {"stays": 0, "gaps": 0, "by": []}
+
+
+def test_a_pair_with_no_readable_end_is_undated_in_every_window():
+    rows = [job("a", phase="build", created=local(1),
+                phase_history=[{"at": at(1, month=11), "from": None, "to": "spec"},
+                                                   {"at": "x", "from": "spec", "to": "build"}])]
+    assert F.flow_stats(rows, 7, now=NOW)["undated"] == 1
+
+
+@pytest.mark.parametrize("history", ["x", 7, {"at": 1}, None, [], ["x", 3], [{"at": 1}]],
+                         ids=["text", "number", "object", "null", "empty", "odd-rows", "one-row"])
+def test_a_history_of_another_shape_adds_no_stay_and_breaks_nothing(history):
+    report = F.flow_stats([job("a", phase="build", phase_history=history)], 30, now=NOW)
+    assert only(report)["phase_time"] == {"stays": 0, "gaps": 0, "by": []} and report["bad"] == 0
+
+
+def test_the_wait_of_an_answered_escalation_is_its_stay_in_escalated():
+    rows = [job("a", phase="approve", phase_history=moved(
+        (at(20), "review", "escalated"), (at(21), "escalated", "approve")))]
+    g = only(F.flow_stats(rows, 30, now=NOW))
+    assert g["phase_time"]["by"] == [
+        {"phase": "escalated", "stays": 1, "p50_seconds": 86400, "p90_seconds": 86400, "total_seconds": 86400}]
+
+
+def test_an_abandoned_job_counts_by_the_time_its_document_holds():
+    rows = [job("row", phase="abandoned", created=local(1),
+                phase_history=moved((at(20), None, "spec"), (at(22), "spec", "abandoned"))),
+            job("stamp", phase="abandoned", created=local(1), finished=local(23)),
+            job("early", phase="abandoned", created=local(1), finished=local(1, month=11)),      # before the window
+            job("none", phase="abandoned", created=local(1)),
+            # Its last row is no move to abandoned: the history holds no time for it.
+            job("other", phase="abandoned", created=local(1), phase_history=moved((at(20), None, "spec")))]
+    report = F.flow_stats(rows, 30, now=NOW)
+    g = only(report)
+    assert g["abandoned"] == {"jobs": 2, "unknown_time": 2}
+    assert g["finished"] == {} and report["undated"] == 0
+
+
+def test_a_job_with_no_history_reports_empty_blocks():
+    g = only(F.flow_stats([job("a", phase="merged", created=local(20), finished=local(21))], 30, now=NOW))
+    assert g["phase_time"] == {"stays": 0, "gaps": 0, "by": []}
+    assert g["abandoned"] == {"jobs": 0, "unknown_time": 0}
+
+
+def test_the_report_no_longer_lists_what_the_history_answers():
+    listed = F.flow_stats([], 30, now=NOW)["not_measured"]
+    for answered in ("time per step", "how long an answered escalation waited", "when a job was abandoned"):
+        assert answered not in listed
+    assert "GitHub's own merge time" in listed and "cost" in listed
+
+
 # ---------------------------------------------------------- the command --
 
 def test_the_command_prints_the_report_and_changes_no_job(jobs, capsys):
@@ -300,3 +425,17 @@ def test_a_bad_window_is_a_usage_error_that_prints_no_report(jobs, capsys, rest)
 def test_flow_is_a_read_only_command_with_a_usage_line():
     assert "flow" in F.RO_COMMANDS
     assert F.usage_line("flow") == "flow [--days N]"
+
+
+def test_flow_reads_the_rows_a_real_phase_change_recorded(jobs, monkeypatch):
+    make_job(jobs, "j", phase="build")
+    clock = {"t": at(20, 9)}
+    monkeypatch.setattr(F, "now", lambda: clock["t"])
+    for when, phase in ((at(20, 9), "review"), (at(20, 12), "approve")):
+        clock["t"] = when
+        d = F.load("j")
+        d["phase"] = phase
+        F.save(d)
+    g = only(F.flow_stats(F.all_jobs(), 30, now=NOW))
+    assert g["phase_time"] == {"stays": 1, "gaps": 0, "by": [
+        {"phase": "review", "stays": 1, "p50_seconds": 10800, "p90_seconds": 10800, "total_seconds": 10800}]}
