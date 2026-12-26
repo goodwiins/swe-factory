@@ -1,0 +1,116 @@
+import json
+import os
+import re
+import runpy
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+RUNNER = ROOT / ".circleci" / "run-payload-shard.py"
+PAYLOAD_TESTS = ROOT / "payload" / "factory" / "tests"
+MODULE = runpy.run_path(str(RUNNER))
+
+
+def jobs():
+    """Each payload job of the workflow: its shards, lanes and left-out files."""
+    workflow = (ROOT / ".github" / "workflows" / "plugin.yml").read_text(encoding="utf-8")
+    found = re.search(r"\n  payload-linux:\n(.*?)\n  payload-macos:\n(.*?)\n  ci:\n", workflow, re.S).groups()
+    for job in found:
+        lanes, = re.findall(r"run-payload-shard\.py .*--lanes (\d+)", job)
+        yield (json.loads(re.search(r"shard: (\[.*\])", job).group(1)), int(lanes),
+               re.findall(r"--ignore=(test_\w+\.py)", job))
+
+
+def test_the_github_jobs_cover_every_payload_test():
+    """Only Linux leaves out the macOS verifiers. Over all lanes, each other
+    file runs whole, or as every one of its parts exactly once."""
+    linux, macos = jobs()
+    assert len(linux[2]) == 7 and not macos[2]
+    for shards, lanes, left_out in (linux, macos):
+        assert shards == [f"{index}/{len(shards)}" for index in range(1, len(shards) + 1)]
+        units = []
+        for shard in shards:
+            ran = subprocess.run([sys.executable, "-I", RUNNER, "--shard", shard, "--lanes", str(lanes), "--plan",
+                                  *(f"--ignore={name}" for name in left_out)], capture_output=True, text=True)
+            assert ran.returncode == 0, ran.stderr
+            shares = [line.split() for line in ran.stdout.splitlines()]
+            assert len(shares) == lanes and all(shares), "run-tests.sh with no file would run the whole suite"
+            units += [unit for share in shares for unit in share]
+        assert len(units) == len(set(units))
+        files = {}
+        for unit in units:
+            name, _, part = unit.partition("#")
+            files.setdefault(name, []).append(part)
+        assert sorted(files) == sorted(p.name for p in PAYLOAD_TESTS.glob("test_*.py") if p.name not in left_out)
+        for name, parts in files.items():
+            assert parts == [""] or sorted(parts) == sorted(f"{i}/{len(parts)}" for i in range(1, len(parts) + 1))
+
+
+def test_a_long_file_is_split_and_the_lanes_stay_even():
+    split = MODULE["plan"](["long.py", "a.py", "b.py", "new.py"], 4, {"long.py": 300, "a.py": 40, "b.py": 40})
+    cost = {"long.py": 300, "a.py": 40, "b.py": 40, "new.py": 10}
+    loads = [sum(cost[name] / int((part or "/1").split("/")[1]) for name, _, part in
+                 (unit.partition("#") for unit in share)) for share in split]
+    # No unit is longer than a quarter of a fair lane, so no lane exceeds that much more.
+    assert sum(loads) == pytest.approx(390) and max(loads) <= 1.25 * 390 / 4
+
+
+def test_parts_of_one_file_in_a_lane_become_one_option():
+    assert MODULE["arguments"](["g.py#1/5", "a.py", "g.py#4/5"]) == ["--part=g.py=1,4/5", "g.py", "a.py"]
+
+
+@pytest.fixture
+def suite(tmp_path):
+    """The payload's conftest over a small test file."""
+    shutil.copyfile(PAYLOAD_TESTS / "conftest.py", tmp_path / "conftest.py")
+    (tmp_path / "test_many.py").write_text(
+        "import pytest\n@pytest.mark.parametrize('n', range(7))\ndef test_n(n): pass\n", encoding="utf-8")
+    (tmp_path / "test_other.py").write_text("def test_one(): pass\n", encoding="utf-8")
+
+    def collect(*args):
+        ran = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", *args],
+                             cwd=tmp_path, env={**os.environ, "HOME": str(tmp_path / "home")},
+                             capture_output=True, text=True)
+        return ran.returncode, re.findall(r"^test_\w+\.py::\S+", ran.stdout, re.M)
+
+    return collect
+
+
+def test_the_parts_of_a_file_hold_each_test_once(suite):
+    _, everything = suite()
+    assert len(everything) == 8
+    _, first = suite("--part=test_many.py=1,3/3", "test_many.py")
+    _, second = suite("--part=test_many.py=2/3", "test_many.py", "test_other.py")
+    assert sorted(first + second) == sorted(everything)
+    assert not set(first) & set(second)
+
+
+def test_a_part_of_an_absent_file_fails(suite):
+    code, _ = suite("--part=test_gone.py=1/2", "test_other.py")
+    assert code != 0
+
+
+def test_a_failed_lane_fails_the_job(tmp_path):
+    ci = tmp_path / ".circleci"
+    tests = tmp_path / "payload/factory/tests"
+    tests.mkdir(parents=True)
+    ci.mkdir()
+    (tmp_path / ".git").mkdir()
+    for name in ("run-payload-shard.py", "split-payload-tests.py"):
+        shutil.copyfile(ROOT / ".circleci" / name, ci / name)
+    for name in ("test_a.py", "test_b.py"):
+        (tests / name).write_text("", encoding="utf-8")
+    (ci / "payload-test-seconds.json").write_text('{"test_a.py": 1, "test_b.py": 1}', encoding="utf-8")
+    runner = tmp_path / "run-tests.sh"
+    command = [sys.executable, "-I", ci / "run-payload-shard.py", "--shard", "1/1", "--lanes", "2"]
+    for script, code in (('case "$*" in *test_a.py=1*) exit 3 ;; esac', 1), ("exit 0", 0)):
+        runner.write_text(f"#!/bin/bash\necho ran \"$@\"\n{script}\n", encoding="utf-8")
+        runner.chmod(0o755)
+        ran = subprocess.run(command, capture_output=True, text=True, timeout=60)
+        assert ran.returncode == code, ran.stdout + ran.stderr
+        assert "test_a.py" in ran.stdout and "test_b.py" in ran.stdout
+        assert ("Failed lanes: " in ran.stdout) is bool(code)

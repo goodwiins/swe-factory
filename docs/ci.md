@@ -20,16 +20,29 @@ public repositories, so its jobs run side by side.
   including the seven verifier files. They are skipped when
   `checkout-evidence.py` reports `macos_required: false`. A push to `main` is
   compared with the tip before the push, so every commit in it counts.
+- A push to `main` skips the test jobs when `.circleci/tested-pr-run.py` finds
+  the PR run that already passed on the same tree and base. It requires one
+  squash-merged PR from this repository, an identical tree hash, a head that
+  contains the previous tip and a green plugin run from the last three days.
+  That run must include the Mac shards if the change needs them. Otherwise,
+  and on any API failure, every job runs. The run summary links the reused run.
 - To replace a failed or cancelled push run, re-run that run: it keeps its
   base. A new manual run on `main` always includes the Mac shards, but it
   checks the version against the first parent only.
 - `ci` is the merge check. It requires all of the above jobs to pass except
-  the explicitly optional Mac payload shards. If configuring branch
+  the explicitly optional Mac payload shards and, on a push to `main`, jobs
+  skipped for a reused PR run. If configuring branch
   protection, select `ci` from GitHub Actions.
 
-`.circleci/split-payload-tests.py` picks each shard's files from the seconds
-in `.circleci/payload-test-seconds.json`. A file without an entry counts as
-10 seconds and still runs. Update the numbers when the shards drift apart.
+`.circleci/run-payload-shard.py` runs a shard as one lane per core. Each lane
+is a separate `run-tests.sh` with its own temporary home. The seconds in
+`.circleci/payload-test-seconds.json` set the lanes, and a long file is dealt
+out by test: `test_guard.py#2/8` is its second of eight parts. A file without an
+entry counts as 10 seconds and still runs. Update the numbers when the lanes
+drift apart. To repeat one lane, copy its arguments from the log, for example
+`./run-tests.sh --part=test_guard.py=2/8 test_guard.py`. Add `--plan` to
+print the lanes without running them. The packaging and dashboard jobs
+use every core through `pytest-xdist` with one file per worker.
 
 Keep self-hosted runners, including the Mac mini, out of this workflow. A
 fork's pull request would run its code on them.

@@ -921,41 +921,38 @@ def mode_cmd(tmp_path: Path, key: str, mode: str, deselect=(), select=None) -> t
              str(TESTS / "test_factory.py"), *(["-k", select] if select else [])], env)
 
 
-def test_existing_suite_is_unchanged_in_each_mode(tmp_path):
+@pytest.mark.parametrize(("key", "mode", "deselect"), [
+    ("off", "off", ()), ("shadow", "shadow", ()), ("gate-later", "gate 2999-01-01", GATE_ONLY_DIFFERS)])
+def test_existing_suite_is_unchanged_in_each_mode(tmp_path, key, mode, deselect):
     """Modes off and shadow change nothing that gates today: the whole of
     test_factory.py (verdicts, push, preflight, PR writes, evidence, set,
     reopen, decisions, gc) passes with the mode forced to each. Gate mode
     with a gate date after every test job changes only `decisions`, which
-    checks every spec in gate mode by design."""
+    checks every spec in gate mode by design. One test per mode, so that
+    CI can run them on different cores."""
     (tmp_path / "forced_verify_mode.py").write_text(PLUGIN)
-    res = run_parallel({
-        "off": mode_cmd(tmp_path, "off", "off"),
-        "shadow": mode_cmd(tmp_path, "shadow", "shadow"),
-        "gate-later": mode_cmd(tmp_path, "gate-later", "gate 2999-01-01",
-                               deselect=GATE_ONLY_DIFFERS)}, timeout=300)
-    for key, (code, out) in res.items():
-        tail = out.strip().splitlines()[-1]
-        assert code == 0, f"{key}: {tail}\n{out[-3000:]}"
-        assert " passed" in tail and "failed" not in tail and "error" not in tail, tail
-        if key != "gate-later":
-            assert "deselected" not in tail
+    code, out = run_parallel({key: mode_cmd(tmp_path, key, mode, deselect=deselect)}, timeout=300)[key]
+    tail = out.strip().splitlines()[-1]
+    assert code == 0, f"{key}: {tail}\n{out[-3000:]}"
+    assert " passed" in tail and "failed" not in tail and "error" not in tail, tail
     # Fix round 2 (review issue 3): the `jobs` fixture now moves the verify
     # paths to its own tmp_path; every test body still ran in the forced
     # mode, and none read the live verify.mode.
-    for key, mode in (("off", "off"), ("shadow", "shadow"), ("gate-later", "gate")):
-        seen = (tmp_path / f"mode-seen-{key}.txt").read_text().splitlines()
-        tail = res[key][1].strip().splitlines()[-1]
-        called = sum(int(n) for n in re.findall(r"(\d+) (?:passed|skipped)\b", tail))
-        assert len(seen) == called, (key, len(seen), called)
-        for line in seen:
-            got, path = line.split(" ", 1)
-            assert got == mode and Path(path).is_relative_to(tmp_path / f"bt-{key}"), line
+    seen = (tmp_path / f"mode-seen-{key}.txt").read_text().splitlines()
+    called = sum(int(n) for n in re.findall(r"(\d+) (?:passed|skipped)\b", tail))
+    assert len(seen) == called, (key, len(seen), called)
+    for line in seen:
+        got, path = line.split(" ", 1)
+        assert got == mode.split()[0] and Path(path).is_relative_to(tmp_path / f"bt-{key}"), line
+    if not deselect:
+        assert "deselected" not in tail
+        return
     # Fix round 1 (review issue 6): exactly the 4 functions are left out, by
     # exact name; test_decisions_section_missing still runs in gate mode.
-    dropped = (tmp_path / "deselected-gate-later.txt").read_text().splitlines()
+    dropped = (tmp_path / f"deselected-{key}.txt").read_text().splitlines()
     assert {n.split("::")[1].split("[")[0] for n in dropped} == set(GATE_ONLY_DIFFERS)
     assert not any("test_decisions_section_missing" in n for n in dropped)
-    assert f"{len(dropped)} deselected" in res["gate-later"][1].strip().splitlines()[-1]
+    assert f"{len(dropped)} deselected" in tail
     # The deselected tests do differ in gate mode, which is why they are
     # left out above, and they cover no gate this step changed.
     assert all(n.startswith(("test_decisions", "test_rule_joins")) for n in GATE_ONLY_DIFFERS)

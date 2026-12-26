@@ -2,3 +2,6 @@
 # Python 3.10 or later, so the packaging job on 3.9 gets the last 8.x.
 pytest==9.2.0 ; python_version >= "3.10"
 pytest==8.4.2 ; python_version < "3.10"
+# Runs one suite on every core of a runner (-n). 3.9 needs Python 3.10 or later.
+pytest-xdist==3.9.0 ; python_version >= "3.10"
+pytest-xdist==3.8.0 ; python_version < "3.10"
