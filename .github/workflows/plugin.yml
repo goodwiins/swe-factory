@@ -29,8 +29,13 @@ jobs:
   checkout-base:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
     outputs:
       macos: ${{ steps.evidence.outputs.macos }}
+      tested: ${{ steps.reuse.outputs.tested }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,6 +80,22 @@ jobs:
         env:
           BASE: ${{ steps.evidence.outputs.base }}
         run: python3 -I .circleci/check-release-version.py "$BASE"
+      # A squash merge of an up-to-date PR brings files its PR run already
+      # tested on this base. The other jobs then skip. Any doubt runs them all.
+      - name: Look for a PR run that tested this exact tree
+        id: reuse
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ steps.evidence.outputs.base }}
+          MACOS: ${{ steps.evidence.outputs.macos }}
+        run: |
+          tested=$(python3 -I .circleci/tested-pr-run.py \
+            --repository "$GITHUB_REPOSITORY" --base "$BASE" --macos "$MACOS")
+          echo "tested=$tested" >> "$GITHUB_OUTPUT"
+          if [[ -n "$tested" ]]; then
+            echo "Already tested in $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$tested" >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: checkout-evidence
@@ -83,6 +104,7 @@ jobs:
 
   packaging:
     needs: checkout-base
+    if: needs.checkout-base.outputs.tested == ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -116,12 +138,13 @@ jobs:
       - name: Plugin tests
         run: >-
           uv run --no-project --with-requirements .circleci/test-requirements.txt
-          python -m pytest tests/plugin -q -rs -p no:cacheprovider --durations=10
+          python -m pytest tests/plugin -q -rs -p no:cacheprovider -n auto --dist loadfile --durations=10
 
   # Always on both systems: the server's port guard works around how macOS
   # treats SO_REUSEADDR, and test_run_sh.py needs sandbox-exec.
   dashboard:
     needs: checkout-base
+    if: needs.checkout-base.outputs.tested == ''
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -151,10 +174,11 @@ jobs:
       - name: Dashboard tests
         run: >-
           uv run --no-project --with-requirements .circleci/test-requirements.txt
-          python -m pytest ui/tests -q -rs --durations=10
+          python -m pytest ui/tests -q -rs -n auto --dist loadfile --durations=10
 
   payload-linux:
     needs: checkout-base
+    if: needs.checkout-base.outputs.tested == ''
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -197,17 +221,14 @@ jobs:
             --ignore=test_verify_s4.py --ignore=test_verify_s5.py
             --ignore=test_verify_vfix.py
           )
-          python3 -I .circleci/split-payload-tests.py "${ignore[@]}" --shard "$SHARD" \
-            --seconds .circleci/payload-test-seconds.json payload/factory/tests > "$RUNNER_TEMP/share"
-          mapfile -t share < "$RUNNER_TEMP/share"
-          ./run-tests.sh -rs --durations=10 "${share[@]}"
+          python3 -I .circleci/run-payload-shard.py "${ignore[@]}" --shard "$SHARD" --lanes 4
 
   # The whole payload suite again on a Mac, with the tests that need
   # sandbox-exec, codesign or libproc. A change that cannot affect them (see
   # MACOS_PREFIXES in .circleci/checkout-evidence.py) skips it.
   payload-macos:
     needs: checkout-base
-    if: needs.checkout-base.outputs.macos == 'true'
+    if: needs.checkout-base.outputs.macos == 'true' && needs.checkout-base.outputs.tested == ''
     runs-on: macos-latest
     timeout-minutes: 35
     strategy:
@@ -252,15 +273,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
           UV_OFFLINE: "1"
           FACTORY_CI_OFFLINE: "1"
-        run: |
-          python3 -I .circleci/split-payload-tests.py --shard "$SHARD" \
-            --seconds .circleci/payload-test-seconds.json payload/factory/tests > "$RUNNER_TEMP/share"
-          # Bash 3.2 on macOS has no mapfile.
-          share=()
-          while IFS= read -r file; do
-            share+=("$file")
-          done < "$RUNNER_TEMP/share"
-          ./run-tests.sh -rs --durations=10 "${share[@]}"
+        run: python3 -I .circleci/run-payload-shard.py --shard "$SHARD" --lanes 3
 
   # The one check to require in branch protection.
   ci:
@@ -269,11 +282,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require every job, except macOS when the change does not need it
+      - name: Require every job, unless a PR run tested this tree or the change needs no Mac
         env:
           RESULTS: ${{ toJSON(needs) }}
           MACOS: ${{ needs.checkout-base.outputs.macos }}
+          TESTED: ${{ needs.checkout-base.outputs.tested }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$RESULTS"
-          jq -e --arg macos "$MACOS" 'to_entries | all(.value.result == "success" or
-            (.key == "payload-macos" and .value.result == "skipped" and $macos == "false"))' <<< "$RESULTS"
+          jq -e --arg macos "$MACOS" --arg tested "$TESTED" 'to_entries | all(.value.result == "success" or
+            (.value.result == "skipped" and .key != "checkout-base" and
+              ($tested != "" or (.key == "payload-macos" and $macos == "false"))))' <<< "$RESULTS"

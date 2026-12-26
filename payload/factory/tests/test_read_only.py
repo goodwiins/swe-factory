@@ -1181,6 +1181,8 @@ def test_r6_caller_git_variables_are_dropped_and_restored(tmp_path, monkeypatch)
     assert set(F.RO_GIT_SCRUB) <= set(planted) and len(F.RO_GIT_SCRUB) == 13
     for k, v in planted.items():
         monkeypatch.setenv(k, v)
+    # ro_enable also sets this one, and main() restores it, not ro_disable.
+    monkeypatch.setenv("GIT_OPTIONAL_LOCKS", "0")
     before = dict(os.environ)
     store = F.STORE
     F.ro_enable()
