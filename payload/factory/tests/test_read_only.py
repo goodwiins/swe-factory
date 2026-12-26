@@ -570,6 +570,15 @@ def test_without_the_flag_behaves_as_before(tmp_path, argv):
         if isinstance(doc, dict) and "writers_off" in doc:
             assert doc.pop("writers_off") is True, doc
     new["stdout"] = re.sub(r'\n *"writers_off": true,', "", new["stdout"])
+    # Phase history: a save that changes the phase also records the change
+    # (gc --apply moves the job with the merged PR out of pr-open);
+    # everything else is unchanged.
+    recorded = 0
+    for doc in [*new["docs"].values(), *local]:
+        if isinstance(doc, dict) and "phase_history" in doc:
+            assert doc.pop("phase_history") == [{"at": "<T>", "from": "pr-open", "to": "merged"}], (argv, doc)
+            recorded += 1
+    assert bool(recorded) == (argv == ["gc", "--apply"]), (argv, recorded)
     for k in old:
         assert old[k] == new[k], (k, old[k], new[k])
 

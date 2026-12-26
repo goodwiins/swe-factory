@@ -11,8 +11,13 @@ reads it when a pass needs it (it says when). `job.md` holds steps 2 to 6,
 - State: **Linear is the job state.** `F` keeps each job's phase, round, PR,
   heads, verdicts, decision, `pr_review`, `screenshots`, hold and lease in one
   attachment on the job's Linear issue, so `F show/list/evidence/claimable`
-  answer the same on the Mac mini and the MacBook Pro. Every job has a Linear
-  issue; `F init` without `--linear` creates one. The local folder
+  answer the same on the Mac mini and the MacBook Pro. `F` also records
+  every change of a job's phase there, under `phase_history`: one row per
+  change with its time (`at`, epoch seconds), `from` and `to`, the newest
+  32 kept. Only the helper writes the rows; `F set` refuses the key. A
+  change an older helper made leaves a join the rows do not cover. Every
+  job has a Linear issue; `F init` without `--linear` creates one. The
+  local folder
   `~/.claude/factory/jobs/<id>/` holds this Mac's working files (`job.json`
   with worktree and port, `spec.md`, `build.md`, `rework-*.md`,
   `answers-*.md`, `round-<N>/review-*.md`, `decision.md`, `pr-body.md`,
@@ -435,18 +440,26 @@ a dispatched job session, which is where a job's steps now run):
 - `F flow [--days N]`: per repository, for the last N days (default 30):
   jobs merged per day, the time from created to merged (p50 and p90),
   review rounds, rework (merged jobs that were reopened to spec, build or
-  review), and the jobs in flight, parked and escalated now, by kind and
-  stage. Use it to answer "how fast does work get through, and where does
-  it wait". It covers every repo profile, reads the job documents only
-  and changes no job. A merge counts when `F gc` recorded it, so its day
-  and the lead time include the wait until gc ran. Rounds are those on
-  the job's last spec. `needs_decision` counts the open PRs that ask the
-  owner a question; each is also a parked job. Under `escalated` and
-  under `needs_decision`, `oldest_seconds` runs from the time the oldest
-  open question was last asked. Abandoned jobs count as started but not
-  as finished: most have no finish time. `undated` counts the jobs a
-  number left out for a missing or unreadable timestamp, each job once.
-  The attempt timing pilot stays in `F stats` under `attempt_metrics`.
+  review), the time jobs spent in each phase, the jobs abandoned, and the
+  jobs in flight, parked and escalated now, by kind and stage. Use it to
+  answer "how fast does work get through, and where does it wait". It
+  covers every repo profile, reads the job documents only and changes no
+  job. A merge counts when `F gc` recorded it, so its day and the lead
+  time include the wait until gc ran. Rounds are those on the job's last
+  spec. `needs_decision` counts the open PRs that ask the owner a
+  question; each is also a parked job. Under `escalated` and under
+  `needs_decision`, `oldest_seconds` runs from the time the oldest open
+  question was last asked. `phase_time` reads each job's `phase_history`:
+  a stay in a phase counts in the window it ended in, with the number of
+  stays, p50, p90 and the total per phase. Its `escalated` row is how long jobs stayed
+  escalated before a reopen, a finished pull request or an abandon ended
+  the stay. A stay that is still open is not counted, and `gaps`
+  counts joins the history does not cover. `abandoned` counts the jobs
+  abandoned in the window; one with no recorded time is under
+  `unknown_time`, and none counts as finished. `undated` counts the jobs
+  a number left out for a missing or unreadable timestamp, each job once,
+  and pairs of history rows left out for a time that cannot be read. The
+  attempt timing pilot stays in `F stats` under `attempt_metrics`.
 - `F gc`: what cleanup would remove (dry run); the watchdog runs it with
   `--apply`. `F --repo NAME gc` for another repo. Its `next` is `continue`
   when it would act (or acted), `none` when there is nothing to clean.

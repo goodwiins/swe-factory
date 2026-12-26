@@ -1354,6 +1354,43 @@ def writer_identity(d: dict) -> tuple:
     return d.get("home"), lease.get("session"), lease.get("host"), lease.get("since")
 
 
+# ------------------------------------------------------ phase history --
+# Every change of a job's phase is recorded in its shared document under
+# `phase_history`: one row {"at", "from", "to"} per change, oldest first.
+# `at` is the `updated_at` of the save that made the change (epoch
+# seconds), `from` the phase Linear held before it (null on a job's first
+# write) and `to` the phase it stored.
+# The rows Linear holds are the record. A save that keeps the phase writes
+# them back as they are, and one that changes it adds a row to them. The
+# caller's own copy is never written and `F set` refuses the key
+# (HELPER_KEYS), so no command drops or rewrites a recorded change.
+# A helper older than this one keeps the rows on a save but adds none.
+# Its change leaves a join where a row's `from` is not the `to` of the row
+# before; readers skip such a join (F flow counts it under `gaps`).
+# The rows are evidence: no gate reads them. A malformed value must never
+# hide a job, so job_state_ok does not check the key and every reader
+# checks the shapes itself. The newest PHASE_HISTORY_MAX rows are kept:
+# they count toward the 14 KB guard on the document (par_fit), at about
+# 55 bytes a row.
+PHASE_HISTORY_MAX = 32
+
+
+def record_phase(doc: dict, cur: dict | None) -> None:
+    """Give `doc`, about to be written over `cur` (None: the job's first
+    write), the phase history Linear holds, with one more row when the
+    write changes the phase. `doc` already carries its `updated_at`."""
+    kept = (cur or {}).get("phase_history")
+    before, after = (cur or {}).get("phase"), doc.get("phase")
+    if before != after:
+        rows = list(kept) if isinstance(kept, list) else []
+        rows.append({"at": doc["updated_at"], "from": before, "to": after})
+        kept = rows[-PHASE_HISTORY_MAX:]
+    if kept is None:
+        doc.pop("phase_history", None)
+    else:
+        doc["phase_history"] = kept
+
+
 def save_shared(data: dict, pr_review: tuple[str, str] | None, *, fence: bool) -> None:
     """Write the shared document with emulated compare-and-set: refuse when
     Linear changed since this command read it, then read back after SETTLE and
@@ -1392,6 +1429,7 @@ def save_shared(data: dict, pr_review: tuple[str, str] | None, *, fence: bool) -
         token = os.urandom(8).hex()
         doc.update(schema=SCHEMA, rev=data.get("rev", 0) + 1, updated_by=host(),
                    updated_at=now(), write_token=token)
+        record_phase(doc, cur)
         # The server can commit before the connection drops. Never replay
         # the mutation. Require the complete shared document, including our
         # fresh write token, in the normal read-back after a lost receipt.
@@ -1410,6 +1448,11 @@ def save_shared(data: dict, pr_review: tuple[str, str] | None, *, fence: bool) -
         die(f"job {data['id']}: a concurrent write from {back and back.get('updated_by')} won; "
             "run the command again", 5)
     data.update({k: doc[k] for k in ("schema", "rev", "updated_by", "updated_at", "write_token")})
+    # The rows as written: the caller's copy never outlives the save.
+    if "phase_history" in doc:
+        data["phase_history"] = doc["phase_history"]
+    else:
+        data.pop("phase_history", None)
     if fence:
         data["lease_generation"] = doc["lease_generation"]
     write_local(data)

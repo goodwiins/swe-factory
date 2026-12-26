@@ -398,6 +398,7 @@ def abandon_init(data: dict, rival: str | None = None) -> bool:
         doc = {k: v for k, v in ab.items() if k not in LOCAL_FIELDS}
         doc.update(lease=None, schema=SCHEMA, rev=ab["rev"] + 1, updated_by=host(),
                    updated_at=now(), write_token=os.urandom(8).hex())
+        record_phase(doc, cur)   # this write goes around save()
         try:
             STORE.write(doc)
         except StoreError as e:
@@ -461,7 +462,9 @@ HELPER_KEYS = ("init_id", "rev", "schema", "write_token", "updated_by", "updated
                "writers_off",
                # GOO-827: the owner's lens waivers (set through
                # `waive:<lens>=<head>` or F resolve) and F resolve's record.
-               "waived", "resolve")
+               "waived", "resolve",
+               # Every change of phase, recorded with the save (record_phase).
+               "phase_history")
 # Fields that decide who may move an escalated job, how many rounds it gets,
 # and what the merge gate counts. A session never sets them.
 # verify_reproducible=no is stored as no:<pin spec_sha>, verify_none_ok=yes
