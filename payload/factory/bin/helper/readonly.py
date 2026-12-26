@@ -34,7 +34,7 @@ from pathlib import Path
 READ_ONLY = False
 # active is refused: it hands the caller the job's lease (take_lease, save).
 # claimable runs with `git ls-remote` in place of its `git fetch`.
-RO_COMMANDS = ("list", "show", "stats", "verdicts", "doctor", "budget", "evidence", "ci-report", "gc",
+RO_COMMANDS = ("list", "show", "stats", "flow", "verdicts", "doctor", "budget", "evidence", "ci-report", "gc",
                "shortlist", "claimable", "chat-pending", "chat-ready", "ask-marker", "profile", "findings", "growth", "who", "waiting", "session",
                "host", "constants", "checks", "review-target", "review-context")
 _RO_WRITE_FLAGS = (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC

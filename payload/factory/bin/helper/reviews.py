@@ -1484,3 +1484,224 @@ def cmd_stats() -> None:
     if timing_key() or (FACTORY / "attempt-metrics.jsonl").is_file():
         out["attempt_metrics"] = timing_stats()
     print(json.dumps(out, indent=2))
+
+
+# ------------------------------------------------------------ `F flow` --
+# Flow numbers from the job documents alone: no log, no key and no job write.
+# A finish counts on the local day of its `finished` stamp, which F gc
+# writes when it records a merged or closed pull request. That is when gc
+# saw the merge, not GitHub's own merge time, so the day and the lead
+# time include the wait until gc ran. A finished job never changes phase,
+# so a past window answers the same every time. Abandoned jobs are left
+# out of the finish counts: most carry no finish stamp, and a partial
+# count would mislead. They still count as started.
+# `round` restarts when a job goes back to spec, so `rounds` are the
+# rounds on its last spec. `in_flight`, `parked`, `escalated` and
+# `needs_decision` are the state now, whatever the window. The attempt
+# timing pilot is separate (`F stats`, `attempt_metrics`).
+FLOW_DAYS = 30
+FLOW_DAYS_MAX = 366
+# What the job documents cannot answer. Most abandoned jobs carry no
+# finish stamp.
+FLOW_NOT_MEASURED = ("GitHub's own merge time", "when a job was abandoned",
+                     "how long an answered escalation waited", "time per step", "cost")
+# The finishes F gc stamps.
+FLOW_FINISHED = ("merged", "closed")
+# The stages a job can be escalated from.
+FLOW_STAGES = ACTIVE + ("pr-open",)
+# A reopen to one of these starts work again: spec a new spec, build and
+# review a rework round (a new one, or the round a blocked build left
+# unreviewed). A reopen to approve is the owner's answer. `reworked`
+# counts the reopened jobs, whatever the reason for the reopen.
+FLOW_REWORK = ("spec", "build", "review")
+
+
+def flow_time(value) -> float | None:
+    """A job timestamp as epoch seconds, or None when it is missing or
+    unreadable. `created`, `finished` and a reopen's `at` are local times
+    without an offset; `escalated_at` and `asked_at` carry one. A time with
+    no local date is unreadable too, so flow_day takes every value returned
+    here."""
+    if not isinstance(value, str):
+        return None
+    try:
+        when = dt.datetime.fromisoformat(value).timestamp()
+        flow_day(when)  # an offset can push the local date outside years 1 to 9999
+        return when
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def flow_day(when: float) -> dt.date:
+    """The local calendar day of an epoch time."""
+    return dt.datetime.fromtimestamp(when).date()
+
+
+def flow_count(value) -> int | None:
+    """A round number as job_state_ok (store.py) accepts a count: a whole
+    number from zero up, or a string of ASCII digits. None for the rest."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value if value >= 0 else None
+    if not (isinstance(value, str) and value.isascii() and value.isdigit()):
+        return None
+    try:
+        return int(value)
+    except ValueError:  # Python limits how many digits it converts
+        return None
+
+
+def flow_rank(values: list, fraction: float):
+    """The nearest-rank percentile of a non-empty list (timing_stats' rule)."""
+    ordered = sorted(values)
+    return ordered[math.ceil(fraction * len(ordered)) - 1]
+
+
+def flow_group(rows: list, first: dt.date, today: dt.date, now: float) -> tuple[dict, int]:
+    """One repository's numbers, and how many jobs at least one of them left
+    out for a missing or unreadable timestamp, each job once."""
+    started = in_flight = asking = at_cap = reworked = 0
+    undated: set[int] = set()  # indexes into `rows`
+    oldest = today
+    finished: dict[str, int] = {}
+    per_day: dict[dt.date, int] = {}
+    lead: list[float] = []
+    rounds: list[int] = []
+    parked = {phase: 0 for phase in PARKED}
+    asks: dict[tuple[str, str], int] = {}
+    waits: list[float] = []
+    pr_waits: list[float] = []
+    for i, d in enumerate(rows):
+        phase = d.get("phase")
+        created = flow_time(d.get("created"))
+        if created is not None:
+            born = flow_day(created)
+            oldest = min(oldest, born)
+            if first <= born <= today:
+                started += 1
+        if phase in ACTIVE:
+            in_flight += 1
+        elif phase in PARKED:
+            parked[phase] += 1
+        if phase == "escalated":
+            # Fixed names only: a job document's text never reaches the report.
+            # The kind as F waiting reads it, from the document alone: a job
+            # escalated before 2026-11-24 keeps its kind in decision.md and
+            # shows as unclassified.
+            kind, stage = escalation_kind(d, local=False), d.get("escalated_stage")
+            kind = kind if isinstance(kind, str) and kind in KINDS else "unclassified"
+            stage = stage if isinstance(stage, str) and stage in FLOW_STAGES else "unknown"
+            asks[(kind, stage)] = asks.get((kind, stage), 0) + 1
+            # escalated_at restarts when the question is asked again.
+            asked = flow_time(d.get("escalated_at"))
+            if asked is None or asked > now:
+                undated.add(i)
+            else:
+                waits.append(now - asked)
+        elif phase == "pr-open" and waits_on_owner(d, local=False):
+            asking += 1
+            # asked_at survives a rework that asks the same question, and
+            # restarts when the question is asked again.
+            asked = flow_time(d.get("asked_at"))
+            if asked is None or asked > now:
+                undated.add(i)
+            else:
+                pr_waits.append(now - asked)
+        if phase not in FLOW_FINISHED:
+            if created is None:
+                undated.add(i)  # `started` could not place it
+            continue
+        ended = flow_time(d.get("finished"))
+        if ended is None:
+            undated.add(i)
+            continue
+        day = flow_day(ended)
+        # A job that finished before the window did not start in it. Any
+        # later finish leaves `started` unsure of a job with no `created`.
+        if created is None and day >= first:
+            undated.add(i)
+        if not first <= day <= today:
+            continue
+        finished[phase] = finished.get(phase, 0) + 1
+        if phase != "merged":
+            continue
+        per_day[day] = per_day.get(day, 0) + 1
+        oldest = min(oldest, day)
+        if created is None or ended < created:
+            undated.add(i)
+        else:
+            lead.append(ended - created)
+        last_round, cap = flow_count(d.get("round")), flow_count(d.get("max_rounds"))
+        if last_round is not None:
+            rounds.append(last_round)
+            if cap is not None and last_round >= cap:
+                at_cap += 1
+        history = d.get("reopens")
+        if isinstance(history, list) and any(isinstance(r, dict) and r.get("to") in FLOW_REWORK
+                                             for r in history):
+            reworked += 1
+    # Days before the oldest job could hold no finish: leave them out, so a
+    # young factory's daily rate is not dragged toward zero. A merge whose
+    # job has no readable `created` still opens the series on its own day.
+    series, day = [], max(first, oldest)
+    while day <= today:
+        series.append({"date": day.isoformat(), "count": per_day.get(day, 0)})
+        day += dt.timedelta(days=1)
+    lead_time: dict = {"samples": len(lead)}
+    if lead:
+        lead_time.update(p50_seconds=round(flow_rank(lead, 0.5), 2), p90_seconds=round(flow_rank(lead, 0.9), 2))
+    round_stats: dict = {"samples": len(rounds)}
+    if rounds:
+        round_stats.update(p50=flow_rank(rounds, 0.5), max=max(rounds))
+    round_stats["at_cap"] = at_cap
+    escalated: dict = {"jobs": sum(asks.values())}
+    if waits:
+        escalated["oldest_seconds"] = round(max(waits), 2)
+    escalated["by"] = [{"kind": kind, "stage": stage, "jobs": n} for (kind, stage), n in sorted(asks.items())]
+    needs_decision: dict = {"jobs": asking}
+    if pr_waits:
+        needs_decision["oldest_seconds"] = round(max(pr_waits), 2)
+    return {"started": started, "finished": dict(sorted(finished.items())), "merged_per_day": series,
+            "lead_time": lead_time, "rounds": round_stats,
+            "reworked": {"jobs": reworked, "rate": _rate(reworked, finished.get("merged", 0))},
+            "in_flight": in_flight, "parked": parked, "escalated": escalated,
+            "needs_decision": needs_decision}, len(undated)
+
+
+def flow_stats(jobs_seen: list, days: int = FLOW_DAYS, now: float | None = None) -> dict:
+    """The `F flow` answer over `jobs_seen`: one group per repository for
+    the last `days` local days, today included. `now` is the clock (tests
+    set it). `undated` counts the jobs a number left out for a missing or
+    unreadable timestamp, each job once; `bad` counts jobs with no usable
+    repository."""
+    now = time.time() if now is None else now
+    today = flow_day(now)
+    first = today - dt.timedelta(days=days - 1)
+    by_repo: dict[str, list] = {}
+    bad = 0
+    for d in jobs_seen:
+        repo = job_repo(d) if isinstance(d, dict) else None
+        if isinstance(repo, str) and PROFILE_NAME.fullmatch(repo):
+            by_repo.setdefault(repo, []).append(d)
+        else:
+            bad += 1
+    groups, undated = [], 0
+    for repo, rows in sorted(by_repo.items()):
+        report, missing = flow_group(rows, first, today, now)
+        groups.append({"repository": repo, **report})
+        undated += missing
+    return {"days": days, "from": first.isoformat(), "to": today.isoformat(), "groups": groups,
+            "undated": undated, "bad": bad, "not_measured": list(FLOW_NOT_MEASURED)}
+
+
+def cmd_flow(rest: list) -> None:
+    """F flow [--days N]: the flow numbers of every repo profile, as JSON,
+    for the last N local days (1 to 366; 30 when absent). Reads the job
+    documents and changes none. As with F stats, the read refreshes
+    factory-targets.json, except under --read-only."""
+    days = FLOW_DAYS
+    if rest:
+        if len(rest) != 2 or rest[0] != "--days" or not re.fullmatch(r"[1-9][0-9]{0,2}", rest[1]) \
+                or int(rest[1]) > FLOW_DAYS_MAX:
+            bad_usage(["flow", *rest])
+        days = int(rest[1])
+    print(json.dumps(flow_stats(all_jobs(), days), indent=2))

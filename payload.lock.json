@@ -1,5 +1,5 @@
 {
-  "version": "0.2.206",
+  "version": "0.2.209",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -112,7 +112,7 @@
     {
       "src": "payload/factory/bin/factory",
       "dst": ".claude/factory/bin/factory",
-      "sha256": "d0e06969d63a0ca10b09f461a80802651574516f81960d1491167169f0d47462",
+      "sha256": "19378f776dfe891c9b5522ffc1e4a04efb692153a211103b18bf5863283d2352",
       "mode": 493
     },
     {
@@ -202,7 +202,7 @@
     {
       "src": "payload/factory/bin/helper/readonly.py",
       "dst": ".claude/factory/bin/helper/readonly.py",
-      "sha256": "a718583b62f2f46914ab8117faeb6c7207f47d314cf4d31edea55fdc81e81722",
+      "sha256": "9b291d43a08d38884dbde425180d5b429314e899c077c719697e395e9f027af1",
       "mode": 420
     },
     {
@@ -214,7 +214,7 @@
     {
       "src": "payload/factory/bin/helper/reviews.py",
       "dst": ".claude/factory/bin/helper/reviews.py",
-      "sha256": "ec72eb088988bce2a43b30739b8609c36a8ea66f81f513c2a82f18f2e4935ee5",
+      "sha256": "807ac4e7a7398f0f03b777e69779f2125a7bfece3b66f5089e0d42562c750a83",
       "mode": 420
     },
     {
@@ -538,7 +538,7 @@
     {
       "src": "payload/skills/swe-factory/reference.md",
       "dst": ".claude/skills/swe-factory/reference.md",
-      "sha256": "2020e609a87a48f053bcd70fd97b78a3b1eb9bb0874fca1ea8635ebb8168b89e",
+      "sha256": "90961f4bd88f1423372a6824851fcd2222a1aa9069b9011abdab0e537e16ae7b",
       "mode": 420
     },
     {
@@ -828,8 +828,10 @@
       "cbcc8a02eb7416757800b86b93cd85cdb652a9e5f989f2ef5798c75cf4f4abdf",
       "cc15d9b05cc1b7877d608f8456fdd15edb5d096bf0488fc5217b37e975ace32e",
       "cd827368d5f30ae0f721f3cdefc6a94bdda4a7dd05d1be1534c1a410ac0159a8",
+      "d0e06969d63a0ca10b09f461a80802651574516f81960d1491167169f0d47462",
       "d1f5001f1c15ee14f7026b0c7835a12feb3fb25ea24cc5904ad7dff46e1dd6f6",
       "d414853bb929a8ed38801d914c82300553620c5eab59446834e8b7f56e03eee3",
+      "d5092be58e95dd7318064aac4e81b7b39751f4e5ee557aec238189d929d902d2",
       "d70ca8caedb31cd699a7e504ebeefbd4c97cbe9bf666c971e430b5c4609b765e",
       "d75907c293b90131f7a76ecb81a1ccd6872cea2acdf7329f3341ec9f89532e9c",
       "dba760a573f990b1475023ffd6d05ca3776bb3e1a4a6b1f3b69d46fbad4365a2",
@@ -845,6 +847,7 @@
       "ea32ebef67362d683da31caabef43711ee52e048f64da9dfa3483cea217aa9f1",
       "eb2b11d3de50265772fd94919d56465a98d9a2bbafd4720b5122421aa6bb7524",
       "f27573332c8c6a62c7be4962db664a1778adb462b20c92d41f0546581d0fa049",
+      "f5de970e6e38a2b884e5884a613a2084746ba09cb0a61eaff12e4fb6f12983a5",
       "f7969f1aaff5730c7428ce7bec6e68241c5df771c8be67c8d959521b38054b73",
       "fa24c59af91dfbfb1f78f6d6964b543daa40bfe5845d44c23eb9956906ac6488",
       "fad3d8259af9f587e2effbcd7d6d1f8583335d1d05420f53122aeeea527189bb",
@@ -1102,6 +1105,7 @@
       "2e6fa61737bc8540e1d1f74c54ef167dbe8f5150c03fe9dc630e8c3d29fc0dfd",
       "31aa655b5c4804dee2175aeae7b604ad5f6a706a738fe1a6a54c3126c0d9034d",
       "3550c0af7fb06dfb7304dea1fd69b9de6184b0f86a6470151958516808aba1d4",
+      "37fe0aa3901537c63d76776baec6b96d5d286900819a33aa649246cff7265a59",
       "3e74c23dced53d6b48e89f1d77036c6cf0c189f6786aed3e55d214a5487f982e",
       "45efac3eb9983c5931289dce06451e48bcec306a56468d96878af7b7b5790c18",
       "485da7f4f6a19384968c7abbb58907afaa2d295d4d19fd6a158a449f78049030",
@@ -1228,6 +1232,7 @@
       "5b3d6df2f63e7b6c5e705a2350e6778cb9b03234dbaeefda77ab2b15a77f8153",
       "665c6088b3774767694bfac35a3f84a2b338af0c84030bfc0ed24494a186a02c",
       "899621516e9a2086c7b27f0d9bf116889089b28a995a522d1d95a28e9b9e5073",
+      "9b291d43a08d38884dbde425180d5b429314e899c077c719697e395e9f027af1",
       "a718583b62f2f46914ab8117faeb6c7207f47d314cf4d31edea55fdc81e81722",
       "cdeaa53bc2dd22351d351f8904a0383e85d1a885993ac6906fb2e68ec16ba537",
       "f0b2f36f2755f4c83ce31f15e2258aabb47a269aedb10bca5253670f9964efef"
@@ -1244,6 +1249,7 @@
       "41d2416dd72d2de4ccd54968d30b2f3bbe61878c059a56b07cd8b9ecf1ca3f65",
       "4e315f0fb3b492fb7045ecf1f42928bddc9ab67a65956fce34b53beabe49fdec",
       "5dd0017ca110aedc2e0a2ad7984db197e98beb2a3805f68cdea4b9f1bc3bb293",
+      "7b27a9c033413d0b01033e4889b97acbcd4d2876cf6db65f23251df20babf4d8",
       "7ebc58f2af9860e2f455252a673f7c91d2123cbf2ba2c2cb07369f187d81e52a",
       "9eb4460a8a9319d139377a7b6b2dbbaeecc80287eb2a3098ea9a1ecbfa9de53c",
       "b59d60ea13a563d1ca07d0788e2db07cea5e46f8f3cd2e87f897e093388c7e7e",
@@ -2954,6 +2960,7 @@
       "a9509a6b557f12416eb450c16c0a734e9e55939d28214c7ada721cc28aa27243",
       "d9a091bfc073e919413a07b3f5188e8a3c7efe15b74992506567663104cb392a",
       "dff76141b88eaa1569af6df25af58a0be8662f0cd191f986692f527fa9e4aaee",
+      "e86c3a16c3435cf0cafad5e68bf235e8ad1b03d4004ac32daee89cc44ad7e4a6",
       "ff9912c69fd96ba69217741311c369e3c2987a58226cc1d0f02e3506d41542ac"
     ],
     ".claude/skills/swe-review/SKILL.md": [

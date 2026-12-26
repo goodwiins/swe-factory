@@ -281,6 +281,7 @@ source	repo_path	action	reason
 ~/.claude/factory/job-sessions.json	-	exclude	factory-job-session runtime state
 ~/.claude/factory/.job-sessions.lock	-	exclude	state file
 ~/.claude/factory/tests/test_next.py	factory/tests/test_next.py	exclude	source tests only; code; added 2026-12-08 (GOO-884: the next field and F checks; synthetic test values only)
+~/.claude/factory/tests/test_flow.py	factory/tests/test_flow.py	exclude	source tests only; code; added 2026-12-25 (the flow report; synthetic test values only)
 ~/.claude/factory/tests/test_resolve.py	factory/tests/test_resolve.py	exclude	source tests only; code; added 2026-12-10 (GOO-827: F resolve and the lens waiver; synthetic test values only)
 ~/.claude/factory/tests/test_stress_delivery.py	factory/tests/test_stress_delivery.py	exclude	source tests only; code; synthetic stress tests only
 ~/.claude/factory/tests/test_stress_gates.py	factory/tests/test_stress_gates.py	exclude	source tests only; code; synthetic stress tests only

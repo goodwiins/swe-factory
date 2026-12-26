@@ -60,6 +60,8 @@ RO_NEW += [["list", "--json"], ["constants"], ["shortlist"], ["shortlist", "--wi
            ["waiting", "--answers"]]
 RO_NEW += [["waiting", "--since", "-"]]
 RO_NEW += [["review-target", "GOO-1", "41"], ["review-context", "41", "a"*40, "b"*40]]
+# The flow report: job documents only (the pre-ro copy lacks it too).
+RO_NEW += [["flow"], ["flow", "--days", "7"]]
 REFUSED = [
     ["review-blocked", "41", "a"*40, "b"*40, "hook"],
     ["active"], ["claim", J1], ["release", J1], ["init", "x"], ["set", J1, "phase=build"],
@@ -253,6 +255,11 @@ def test_read_only_command_writes_nothing(ro_home, argv):
             assert "GOO-1" in result["checks"]["nous"]["taken"] and not result["review"]
             if "--with-dependencies" in argv:
                 assert result["dependencies"] == {}
+    if argv[0] == "flow":
+        assert out["code"] == 0, out["stderr"]
+        report = json.loads(out["stdout"])
+        assert report["days"] == (7 if "--days" in argv else F.FLOW_DAYS)
+        assert [g["repository"] for g in report["groups"]] == ["nous"]
     assert "read-only" not in out["stderr"] or "was not recorded" in out["stderr"], out["stderr"]
     assert "INTERNAL ERROR" not in out["stderr"], out["stderr"]
     assert out["calls"] == [], out["calls"]
