@@ -8741,6 +8741,142 @@ def test_goo1073_scripts_too_large_unreadable_or_named_by_an_unset_variable_deni
     assert "in all" in G.verdict("sh half.sh; sh half2.sh; sh half3.sh", str(tmp_path))
 
 
+COMPILED = [b"\x7fELF\x02\x01\x01\x00", b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01",
+            b"\xca\xfe\xba\xbe\x00\x00\x00\x02"]
+
+
+@pytest.mark.parametrize("head", COMPILED)
+def test_a_large_compiled_program_is_out_of_reach_as_a_small_one_is(g, tmp_path, head):
+    tool = tmp_path / "tool"
+    for size in (4096, G.SCRIPT_MAX + 1):
+        tool.write_bytes(head.ljust(size, b"\x00"))
+        tool.chmod(0o755)
+        for cmd in ("./tool --version", f"{tool} check src", "./tool a & ./tool b & wait"):
+            assert not blocked(cmd, str(tmp_path)), (size, cmd, G.verdict(cmd, str(tmp_path)))
+        # The rest of the call is still read, and an interpreter is no such program.
+        for cmd in ("./tool; gh pr merge 5", "gh pr merge 5; ./tool", "python3 tool", "node tool",
+                    "sh tool", "source ./tool", "cp /tmp/x tool; ./tool"):
+            assert blocked(cmd, str(tmp_path)), (size, cmd)
+
+
+@pytest.mark.parametrize("args", [
+    "push origin HEAD:refs/heads/factory/2026-01-02-x", "api -X PUT repos/o/r/pulls/5/merge", "pr merge 5",
+    "-c 'gh pr merge 5'", "-c 'git push origin factory/x'", "$(echo push) origin factory/x", "x.sh", "-x ./x.sh", "x.js", "run x.js", "--file=x.sh",
+])
+def test_a_large_compiled_program_that_may_be_git_gh_or_a_shell_stays_refused(g, tmp_path, args):
+    # A copy of git, gh or bun under another name: its arguments tell.
+    (tmp_path / "tool").write_bytes(COMPILED[0].ljust(G.SCRIPT_MAX + 1, b"\x00"))
+    (tmp_path / "tool").chmod(0o755)
+    (tmp_path / "x.sh").write_text("echo hi\ngit -C . push origin HEAD:factory/x\n")
+    (tmp_path / "x.js").write_text("require('child_process').spawnSync('gh', ['pr', 'merge', '5'])\n")
+    assert blocked("./tool " + args, str(tmp_path))
+    assert blocked(f"X='{args.replace(chr(39), '')}'; ./tool $X", str(tmp_path))
+    (tmp_path / "x.sh").write_text("echo hi\n")
+    (tmp_path / "x.js").write_text("const git = 1;\nconst a = [];\na.push(git)\n")
+    if "x." in args:
+        assert not blocked("./tool " + args, str(tmp_path))
+
+
+@pytest.mark.parametrize("mark", [
+    b"MAILPATH", b"SHLVL", b"PYTHONHOME", b"PERL5LIB", b"RUBYLIB", b"NODE_OPTIONS", b"LUA_PATH", b"AWKPATH",
+    b"TCLLIBPATH", b"PHP_INI_SCAN_DIR", b"DENO_DIR", b"BusyBox", b"GIT_DIR", b"GH_TOKEN",
+])
+def test_a_large_copy_of_a_program_that_runs_code_stays_refused(g, tmp_path, mark):
+    """`cp /bin/bash tool`: what it runs may come from a pipe or a file, or be encoded."""
+    (tmp_path / "tool").write_bytes(COMPILED[0].ljust(G.SCRIPT_MAX + 1, b"\x00") + mark + b"\x00")
+    (tmp_path / "tool").chmod(0o755)
+    (tmp_path / "f").write_text("hi\n")
+    for cmd in ("./tool --version", "./tool < f", "echo aGk= | base64 -d | ./tool"):
+        assert blocked(cmd, str(tmp_path)), cmd
+
+
+def test_a_program_too_large_to_look_through_stays_refused(g, tmp_path):
+    with open(tmp_path / "tool", "wb") as fh:
+        fh.write(COMPILED[0].ljust(64, b"\x00"))
+        fh.truncate(128 * 1024 * 1024 + 1)  # sparse
+    (tmp_path / "tool").chmod(0o755)
+    assert blocked("./tool --version", str(tmp_path))
+
+
+@pytest.mark.parametrize("head", [
+    b"#!/bin/sh\n", b"echo hi\n", b"\x7fELF\n", b"\x7fELF\ngh pr merge 5\n\x00",
+    b"\xcf\xfa\xed\xfe\n\x00", b"\xca\xfe\xba\xbe;gh pr merge 5\n\x00", b"MZ\x00\x00", b"\x00asm\x01",
+    b"\x00\x00\x00\x00", b"\x7fEL",
+])
+def test_a_large_file_that_a_shell_may_run_as_text_stays_refused(g, tmp_path, head):
+    # A shell reads a file the kernel does not start as a script of its own.
+    (tmp_path / "tool").write_bytes(head + b"echo hi\n" * (G.SCRIPT_MAX // 8 + 1))
+    (tmp_path / "tool").chmod(0o755)
+    assert "KiB" in G.verdict("./tool", str(tmp_path))
+
+
+# A regular expression inside a template's ${...} may hold a quote or a brace.
+@pytest.mark.parametrize("expr", [
+    "String(v).replace(/'/g, 'x')", 'v.replace(/"/g, "x")', "v.replace(/`/g, 'x')",
+    "v.split(/[}/]/)[0]", "v.replace(/\\//g, '-')", "a / b / c", "(a + b) / 2", "v.replace(/{/, '')",
+])
+def test_a_regular_expression_in_a_template_is_read_as_one(g, tmp_path, expr):
+    js = tmp_path / "s.mjs"
+    line = "const q = (v) => `'${" + expr + "}'`;\n"
+    use = "import { spawnSync } from 'node:child_process';\n"
+    js.write_text(use + line + "spawnSync('git', ['status']);\nconsole.log(q('a'));\n")
+    assert not blocked("node s.mjs", str(tmp_path)), G.verdict("node s.mjs", str(tmp_path))
+    for text in (line + "spawnSync('gh', ['pr', 'merge', '5']);\n",
+                 "spawnSync('gh', ['pr', 'merge', '5']);\n" + line,
+                 line.replace(expr, expr + " + spawnSync('gh', ['pr', 'merge', '5'])"),
+                 line.replace(expr, "spawnSync('gh', ['pr', 'merge', '5']) + " + expr)):
+        js.write_text(use + text)
+        assert blocked("node s.mjs", str(tmp_path)), text
+
+
+# Each is one whole expression to Node, so what follows the template runs.
+@pytest.mark.parametrize("expr", [
+    "(a) / 1", "a++ / 1", "b[0] / 1", "a / 1", "'a' / 1", "`a` / 1", "(() => {})() / 1",
+    "a // :\n/ 1", "a // '\n", "a /* ( */ / 1", "a /* ' */", "a /* ` */", "a // {\n", " `${`(/`}` ", "`${`'`}`",
+    "(() => { if (a) /[//]/.test('') })()", "(() => { if (a) /'/.test('') })()",
+    "(() => { if (a) /a//1 })()", "(() => { if (a) /\"/.test(b) })()", "(() => { {} /'/.test('') })()", "typeof /'/", "a + /'/.source",
+    "(() => { if" + " " * 50 + "(a) /'/.test('') })()", "a}\\\\${'`'",
+])
+@pytest.mark.parametrize("tail", ["const r = 1 / 2; // }`", "// ' }`", "// ` }`", "// */ }`", "// } }`",
+                                  "// \" } }`"])
+def test_a_template_hides_no_call_behind_it(g, tmp_path, expr, tail):
+    (tmp_path / "w.sh").write_text("gh pr merge 5\n")
+    text = "`${" + expr + "}`"
+    rest = "; spawnSync('sh', ['./w.sh']); " + tail + "\n"
+    # Where the template ends, or no answer: never a place further on.
+    assert G._template_end(text + rest, 0) in (len(text) - 1, -1), expr
+    (tmp_path / "s.mjs").write_text(
+        "import { spawnSync } from 'node:child_process';\nlet a = 1, b = [1];\n"
+        "const q = " + text + rest)
+    assert blocked("node s.mjs", str(tmp_path)), expr
+
+
+@pytest.mark.parametrize("expr", [
+    "spawnSync('sh', ['./w.sh'])", "'a'.replace(/'/g, '')}${spawnSync('sh', ['./w.sh'])",
+    "'a'.replace(/'/g, spawnSync('sh', ['./w.sh']))", "`${`${spawnSync('sh', ['./w.sh'])}`}`",
+    "spawnSync(process.argv[2])", "1 // it's\n + spawnSync('sh', ['./w.sh']) // '\n",
+])
+def test_a_process_a_template_starts_is_read(g, tmp_path, expr):
+    (tmp_path / "w.sh").write_text("gh pr merge 5\n")
+    (tmp_path / "s.mjs").write_text(
+        "import { spawnSync } from 'node:child_process';\nconst q = `a ${" + expr + "} b`;\n")
+    assert blocked("node s.mjs", str(tmp_path)), expr
+    if "w.sh" in expr:
+        (tmp_path / "w.sh").write_text("echo hi\n")
+        assert not blocked("node s.mjs", str(tmp_path)), G.verdict("node s.mjs", str(tmp_path))
+
+
+@pytest.mark.parametrize("expr", [
+    "v /* it's */ + 1", "v // it's\n", "`${v ? `'${v}'` : `\"`}`", "(v + 1) / 2 + 'px/'",
+    "[v].map((x) => { return x / 2 })", "v ? `/${v}/` : '/'", "{ a: v }.a / 2 / 3",
+])
+def test_nested_text_in_a_template_is_read_as_text(g, tmp_path, expr):
+    (tmp_path / "s.mjs").write_text(
+        "import { spawnSync } from 'node:child_process';\nlet v = 1;\nconst q = `a/${" + expr
+        + "}/b`;\nspawnSync('git', ['status']);\n")
+    assert not blocked("node s.mjs", str(tmp_path)), G.verdict("node s.mjs", str(tmp_path))
+
+
 @pytest.mark.parametrize("cmd", [
     "cat > f.py <<'EOF'\ngh pr comment 2352 -b x\nEOF\npython3 f.py",
     "cat > f.sh <<'EOF'\ngh pr comment 2352 -b x\nEOF\nsh f.sh",
@@ -9918,3 +10054,394 @@ def test_mastra_branch_with_a_jobs_commits_denied(real_git):
     (job / "job.json").write_text(json.dumps({"pr": 9, "branch": MASTRA}))
     for cmd in ("git push", f"git push origin {tip}:refs/heads/fix/x", "git push origin fix/after-card"):
         assert v(cmd), cmd
+
+
+# Commands of a working day the guard refused though each one was safe.
+SED_TICKS = "sed -i '' 's#`ci/a.sh`, `ci/s.sh`, ##' a.md"
+
+
+@pytest.mark.parametrize("cmd", [
+    f"sed -i '' '/^  \"ci\\/s.sh\",$/d' t.py && {SED_TICKS}",
+    "sed -i '' 's# ci/s.sh ##' t.py && sh ci/s.sh",
+    "sed -i '' -e 's# ci/s.sh ##' -e '/ci\\/s.sh/d' t.py && sh ci/s.sh",
+    "sed -i.bak 's# ci/s.sh ##g' t.py; sh ci/s.sh",
+    "sed -e 's/a/ The workflow ci/s.sh ran./' t.py; sh ci/s.sh".replace("ci/s.sh ran", "s.sh ran"),
+])
+def test_a_script_named_in_the_text_sed_replaces_is_not_written(g, tmp_path, cmd):
+    (tmp_path / "ci").mkdir()
+    (tmp_path / "ci/s.sh").write_text("echo hi\n")
+    assert not blocked(cmd, str(tmp_path)), G.verdict(cmd, str(tmp_path))
+
+
+@pytest.mark.parametrize("cmd", [
+    "sed -i '' 's/hi/x/' ci/s.sh && sh ci/s.sh",
+    "sed -i '' 's# ci/s.sh ##' ci/s.sh && sh ci/s.sh",
+    # a file whose path looks like a script of sed's
+    "sed -i '' 's/x/y/' s/a/b/g; sh s/a/b/g", "sed -i.bak -e 's/x/y/' s/a/b/g; sh s/a/b/g",
+    "gsed 's/x/y/' -i s/a/b/g; sh s/a/b/g", "gsed -ni 's/x/y/' s/a/b/g; sh s/a/b/g",
+    "sed -n 'w s/a/b/g' a.md; sh s/a/b/g",
+    "sed -i '' 's# ci/s.sh ##' ci/*.sh && sh ci/s.sh", "sed -i '' 's# ci/s.sh ##' $F && sh ci/s.sh",
+    "sed -i '' 's# ci/s.sh ##' ci/{s,t}.sh && sh ci/s.sh", "sed -i '' 's# ci/s.sh ##' $(ls ci/s.*); sh ci/s.sh",
+    "sed -i '' -e 's/hi/x/' ci/s.sh && sh ci/s.sh",
+    "sed -i '' -e 's/hi/x/' -e 's/a/b/' ci/s.sh; sh ci/s.sh",
+    "sed -i.bak 's/hi/x/' ci/s.sh; sh ci/s.sh",
+    "sed -i '' -f p.sed ci/s.sh; sh ci/s.sh",
+    "sed -i '' 's/x/y/' s/a/b/gp; sh s/a/b/gp",
+    "sed -i '' -e 's/x/y/' s/a/b/gp; sh s/a/b/gp",
+    "sed -i '' -f p.sed s/a/b/gp; sh s/a/b/gp",
+    "sed -n 's/hi/x/w ci/s.sh' t.py; sh ci/s.sh",
+    "sed -n 's/hi/x/;w ci/s.sh' t.py; sh ci/s.sh",
+    "sed -n -e 's/hi/x/' -e 'w ci/s.sh' t.py; sh ci/s.sh",
+    "sed -n '/hi/w ci/s.sh' t.py; sh ci/s.sh",
+])
+def test_a_script_sed_writes_stays_refused(g, tmp_path, cmd):
+    for name in ("ci/s.sh", "s/a/b/gp", "s/a/b/g"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("echo hi\n")
+    (tmp_path / "p.sed").write_text("s/a/b/\n")
+    assert blocked(cmd, str(tmp_path)), cmd
+
+
+@pytest.mark.parametrize("quiet", ["2>/dev/null", ">/dev/null", "&>/dev/null", ">/dev/null 2>&1"])
+def test_gh_output_thrown_away_is_no_download(g, tmp_path, quiet):
+    (tmp_path / "q.json").write_text("{}")
+    cmd = f"gh api repos/o/r/x {quiet} | tail -2; node -e 'const b=require(\"./q.json\")'"
+    assert not blocked(cmd, str(tmp_path)), G.verdict(cmd, str(tmp_path))
+    kept = cmd.replace("| tail", ">q.json | tail")
+    assert blocked(kept, str(tmp_path)), kept
+
+
+@pytest.mark.parametrize("kept", [
+    ">t.tgz", ">t 2>/dev/null", ">/dev/null >t", ">>t", "&>t", "2>t",
+])
+def test_gh_output_kept_beside_a_script_run_stays_refused(g, tmp_path, kept):
+    (tmp_path / "s.sh").write_text("echo hi\n")
+    assert blocked(f"gh api repos/o/r/tarball {kept}; sh s.sh", str(tmp_path)), kept
+
+
+PY_ROOTS = [
+    "LIB = (Path(__file__).resolve().parents[1] / 'lib' / 'x').parent\nsys.path.insert(0, str(LIB))",
+    "R = Path(__file__).resolve().parents[1]\nB = R / 'lib'\nb = str(B)\nif b not in sys.path:\n"
+    "    sys.path.insert(0, b)",
+    "R = Path(__file__).resolve().parent.parent\nsys.path.insert(0, str(R / 'lib'))",
+    "R: Path = Path(__file__).absolute().parents[1]\nsys.path.append(str(R.joinpath('lib')))",
+    "R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))\n"
+    "sys.path.insert(0, os.path.join(R, 'lib'))",
+    "R = pathlib.Path(__file__).parents[1]\nsys.path.insert(\n    0,\n    os.fspath(R / 'lib'),\n)",
+]
+PY_HEAD = "import os\nimport pathlib\nimport sys\nfrom pathlib import Path\n"
+
+
+@pytest.mark.parametrize("code", PY_ROOTS)
+def test_an_import_folder_named_from_the_file_is_read(g, tmp_path, code):
+    (tmp_path / "s").mkdir()
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "s/o.py").write_text(
+        PY_HEAD + code + "\nimport thing\nif __name__ == '__main__':\n    print(thing.x)\n")
+    (tmp_path / "lib/thing.py").write_text("x = 1\n")
+    assert not blocked("python3 s/o.py", str(tmp_path)), G.verdict("python3 s/o.py", str(tmp_path))
+    (tmp_path / "lib/thing.py").write_text("import os\nos.system('gh pr merge 5')\n")
+    assert blocked("python3 s/o.py", str(tmp_path)), code
+
+
+@pytest.mark.parametrize("code", [
+    "R = Path(__file__).parents[1]\nR = Path('/tmp/x')\nsys.path.insert(0, str(R))",
+    "R = Path(__file__).parents[1]\nfor R in [Path('/tmp/x')]: pass\nsys.path.insert(0, str(R))",
+    "R = Path(__file__).parents[1]\nwith open('x') as R: pass\nsys.path.insert(0, str(R))",
+    "R = Path(__file__).parents[1]\ntry: pass\nexcept OSError as R: pass\nsys.path.insert(0, str(R))",
+    "R = Path(__file__).parents[1]\nR /= sys.argv[1]\nsys.path.insert(0, str(R))",
+    "R = Path(__file__).parents[1]\ndef f(R):\n    sys.path.insert(0, str(R))\nf('/tmp/x')",
+    "R = Path(__file__).parents[1]\ndef f():\n    global R\nsys.path.insert(0, str(R))",
+    "R = Path(__file__).parents[1]\nglobals()['R'] = '/tmp/x'\nsys.path.insert(0, str(R))",
+    "R = Path(__file__).parents[1]\nimport __main__\n__main__.R = '/tmp/x'\nsys.path.insert(0, str(R))",
+    "R = Path(__file__).parents[1]\nfrom q import *\nsys.path.insert(0, str(R))",
+    "R = Path(__file__).parents[1]\nimport q as R\nsys.path.insert(0, str(R))",
+    "R = Path(__file__).parents[1]\n[1 for x in 'a' if (R := '/tmp/x')]\nsys.path.insert(0, str(R))",
+    "R = Path(__file__).parents[int(sys.argv[1])]\nsys.path.insert(0, str(R))",
+    "R = Path(__file__).parents[1] / sys.argv[1]\nsys.path.insert(0, str(R))",
+    "R = Path(sys.argv[1]).parents[1]\nsys.path.insert(0, str(R))",
+    "def str(x): return '/tmp/x'\nR = Path(__file__).parents[1]\nsys.path.insert(0, str(R))",
+    "def Path(x): return R2\nR = Path(__file__).parents[1]\nsys.path.insert(0, str(R))",
+    "__file__ = '/tmp/x/y/z'\nR = Path(__file__).parents[1]\nsys.path.insert(0, str(R))",
+    "class os: path = R2\nR = os.path.dirname(__file__)\nsys.path.insert(0, R)",
+    "import other as os\nR = os.path.dirname(__file__)\nsys.path.insert(0, R)",
+    "for os in [R2]:\n    pass\nR = os.path.dirname(__file__)\nsys.path.insert(0, R)",
+    "Path.resolve = f\nR = Path(__file__).resolve().parents[1]\nsys.path.insert(0, str(R))",
+    "R = Path(__file__).parents[1]\nsys.path.insert(0, str(R)); sys.path.insert(0, sys.argv[1])",
+    "R = Path('lib')\nsys.path.insert(0, str(R))",
+    "A = B\nB = A\nsys.path.insert(0, str(A))",
+])
+def test_an_import_folder_that_may_be_another_stays_refused(g, tmp_path, code):
+    (tmp_path / "s").mkdir()
+    (tmp_path / "s/o.py").write_text(PY_HEAD + code + "\nimport thing\n")
+    assert blocked("python3 s/o.py", str(tmp_path)), code
+
+
+def test_an_import_folder_from_a_linked_script_stays_refused(g, tmp_path):
+    for name in ("s", "else/s", "else/lib"):
+        (tmp_path / name).mkdir(parents=True)
+    (tmp_path / "else/s/o.py").write_text(PY_HEAD + PY_ROOTS[0] + "\nimport thing\n")
+    (tmp_path / "else/lib/thing.py").write_text("import os\nos.system('gh pr merge 5')\n")
+    (tmp_path / "s/o.py").symlink_to(tmp_path / "else/s/o.py")
+    assert blocked("python3 s/o.py", str(tmp_path))
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 s/o.py", "cd s && python3 o.py", "python3 else/s/o.py; python3 s/o.py",
+    "python3 t/o.py", "cd t/.. && python3 ../t/o.py", "bash r.sh",
+])
+def test_an_import_folder_beside_a_link_stays_refused(g, tmp_path, cmd):
+    """The harmless module is where the link leads, the other where it stands."""
+    for name in ("s", "lib", "else/s", "else/lib"):
+        (tmp_path / name).mkdir(parents=True)
+    (tmp_path / "else/s/o.py").write_text(
+        PY_HEAD + "ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))\n"
+        "sys.path.insert(0, os.path.join(ROOT, 'lib'))\nimport thing\n")
+    (tmp_path / "else/lib/thing.py").write_text("x = 1\n")
+    (tmp_path / "lib/thing.py").write_text("import os\nos.system('gh pr merge 5')\n")
+    (tmp_path / "r.sh").write_text("python3 s/o.py\n")
+    (tmp_path / "s/o.py").symlink_to("../else/s/o.py")
+    (tmp_path / "t").symlink_to("else/s")
+    assert not blocked("python3 else/s/o.py", str(tmp_path))
+    assert blocked(cmd, str(tmp_path)), cmd
+
+
+@pytest.mark.parametrize("code,cmd,cwd,evil", [
+    # pathlib drops an empty part and a `.`, os.path keeps them
+    ("R = Path(__file__).parents[1] / 'lib' / ''\nB = R.parent", "python3 s/o.py", ".", "."),
+    ("R = Path(__file__).parents[1] / 'lib' / '.'\nB = R.parent", "python3 s/o.py", ".", "."),
+    ("R = os.path.join(os.path.dirname(__file__), 'x', '')\nB = os.path.dirname(R)", "python3 s/o.py",
+     ".", "s/x"),
+    # `..` after a link leads out of where the link goes
+    ("B = Path(__file__).parent / 'link' / '..'", "python3 s/o.py", ".", "far"),
+    ("B = os.path.join(os.path.dirname(__file__), 'link/..')", "python3 s/o.py", ".", "far"),
+    # __file__ is the path as typed
+    ("B = Path(__file__).parents[2]", "python3 ../s/o.py", "w", "w"),
+    ("B = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))", "python3 ./s/o.py", ".", "."),
+    ("B = Path(__file__).parents[2]", "python3 {0}/w/to/s/o.py", "w/to", "w"),
+    ("B = Path(__file__).parents[4]", "python3 s/../s/o.py", "top", "a/b"),
+    ("B = Path('lib').resolve()", "cd w && python3 ../s/o.py", ".", "w/lib"),
+    # names that lead on and on
+    ("R0 = Path(__file__).parents[1]\n" + "".join(f"R{i} = R{i - 1}\n" for i in range(1, 1601)) +
+     "B = R1600", "python3 s/o.py", ".", "."),
+    ("R0 = str(Path(__file__).parents[1])\n" + "".join(
+        f"R{i} = os.path.join(R{i - 1}, R{i - 1})\n" for i in range(1, 60)) + "B = R59",
+     "python3 s/o.py", ".", "."),
+    ("B = Path('/x\\0').resolve()", "python3 s/o.py", ".", "."),
+])
+def test_an_import_folder_is_the_one_python_finds(g, tmp_path, code, cmd, cwd, evil):
+    for name in ("s/x", "lib", "w/lib", "far/in", "a/b/c/s"):
+        (tmp_path / name).mkdir(parents=True)
+    (tmp_path / "s/link").symlink_to("../far/in")
+    (tmp_path / "w/to").symlink_to("..")
+    (tmp_path / "top").symlink_to("a/b/c")
+    for name in ("s/o.py", "a/b/c/s/o.py"):
+        (tmp_path / name).write_text(
+            PY_HEAD + code + "\nsys.path.insert(0, str(B))\nimport thing\n")
+    (tmp_path / evil / "thing.py").write_text("import os\nos.system('gh pr merge 5')\n")
+    assert blocked(cmd.format(tmp_path), str(tmp_path / cwd)), G.verdict(cmd, str(tmp_path / cwd))
+
+
+PY_ADDS = "sys.path.insert(0, str(R / 'lib'))\n"
+
+
+def test_a_script_with_import_folders_is_parsed_once(g, tmp_path, monkeypatch):
+    """The guard refuses a call it cannot read in time."""
+    import ast
+    parsed = []
+    parse = ast.parse
+    monkeypatch.setattr(ast, "parse", lambda code, *a, **k: parsed.append(code) or parse(code, *a, **k))
+    (tmp_path / "s").mkdir()
+    (tmp_path / "lib").mkdir()
+    for n, want in ((20, False), (21, True)):
+        code = PY_HEAD + "R = Path(__file__).resolve().parents[1]\n" + PY_ADDS * n + "import thing\n"
+        (tmp_path / "s/o.py").write_text(code)
+        assert bool(blocked("python3 s/o.py", str(tmp_path))) is want
+        assert parsed.count(code) == 1
+
+
+@pytest.mark.parametrize("code", [
+    "import helper\n" + PY_ADDS, "import helper; " + PY_ADDS, "if v:\n    from helper import x\n" + PY_ADDS,
+    "import importlib\nimportlib.import_module('helper')\n" + PY_ADDS,
+    "import runpy\nrunpy.run_path('s/helper.py')\n" + PY_ADDS,
+    "sys.path.insert(0, 'far')\nimport other\n" + PY_ADDS,
+    PY_ADDS + "import thing\nsys.path.insert(0, str(R / 'far'))\n",
+    "def f():\n    " + PY_ADDS + "import helper\nf()\n",
+    "def f():\n    " + PY_ADDS + "sys.path.insert(0, str(R / 'far'))\nimport other\nf()\n",
+    "for i in (1, 2):\n    " + PY_ADDS + "    import thing\n",
+])
+def test_an_import_folder_named_after_a_local_import_stays_refused(g, tmp_path, code):
+    """The module may have changed what Path.resolve gives."""
+    for name in ("s", "lib", "far", "s/far"):
+        (tmp_path / name).mkdir()
+    for name in ("s/helper.py", "lib/thing.py", "far/other.py", "s/far/other.py", "s/s/helper.py"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text("import pathlib\npathlib.Path.resolve = lambda p: p / 'x'\n")
+    head = PY_HEAD + "v = len(sys.argv)\nR = Path(__file__).resolve().parents[1]\n"
+    (tmp_path / "s/o.py").write_text(head + code)
+    assert blocked("python3 s/o.py", str(tmp_path)), code
+    for tail in (PY_ADDS + "import helper\nimport thing\n", PY_ADDS + "def f():\n    import helper\nf()\n",
+                 "def f():\n    " + PY_ADDS + "    import thing\nf()\n"):
+        (tmp_path / "s/o.py").write_text(head + "import json\nimport pytest\n" + tail)
+        assert not blocked("python3 s/o.py", str(tmp_path)), G.verdict("python3 s/o.py", str(tmp_path))
+
+
+def test_an_import_folder_is_read_beside_other_links(g, tmp_path):
+    for name in ("s", "lib"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "s/o.py").write_text(
+        PY_HEAD + "ROOT = Path(__file__).parent.parent\nsys.path.insert(0, str(ROOT / 'lib'))\nimport thing\n")
+    (tmp_path / "lib/thing.py").write_text("x = 1\n")
+    (tmp_path / "s/notes.md").symlink_to("../lib/thing.py")
+    (tmp_path / "work").symlink_to(".")
+    for cwd in (tmp_path, tmp_path / "work"):  # the folder of the call may be a link
+        for cmd in ("python3 s/o.py", "cd s && python3 ./o.py", f"python3 {tmp_path}/s/o.py"):
+            assert not blocked(cmd, str(cwd)), G.verdict(cmd, str(cwd))
+    (tmp_path / "s/p.py").symlink_to("o.py")  # a link beside it: the same folder
+    (tmp_path / "s/q.py").write_text(
+        PY_HEAD + "HERE = os.path.dirname(os.path.abspath(__file__))\n"
+        "sys.path.insert(0, os.path.join(HERE, '..', 'lib'))\nimport thing\n")
+    for cmd in ("python3 s/p.py", "python3 s/q.py", "cd lib && python3 ../s/q.py"):
+        assert not blocked(cmd, str(tmp_path)), G.verdict(cmd, str(tmp_path))
+
+
+JS_GIT = ("import { spawnSync } from 'node:child_process';\nconst v = process.argv[2];\n"
+          "function git(args) {\n  const r = spawnSync('git', args, { encoding: 'utf8' });\n"
+          "  return r.stdout;\n}\n")
+
+
+@pytest.mark.parametrize("tail", [
+    "git(['rev-parse', 'HEAD']);", "const s = v ?? git(['status', '--porcelain']);\ngit(['log']);",
+    "class E extends Error { constructor(m) { super(m); this.name = m; } }\ngit(['log']);",
+    "const run = (args) => {\n  return spawnSync('git', args);\n};\nrun(['log']);\n"
+    "console.log(v.run.id, v?.run);\ngit(['log']);",
+    "const s = [...git(['diff', '--name-only', `${v}...HEAD`])];", "const s = `a ${git(['log'])}`;",
+    "function f(v) {\n  const run = (args) => {\n    const r = spawnSync('git', args, {});\n"
+    "    if (r.error) throw new Error(`git ${args[0]} failed for ${v}`);\n    return r.stdout;\n"
+    "  };\n  return run(['diff', '--name-only', `${v}...HEAD`]);\n}\ngit(['status']);",
+])
+def test_a_function_that_passes_on_plain_words_is_read(g, tmp_path, tail):
+    (tmp_path / "s.mjs").write_text(JS_GIT + tail + "\n")
+    assert not blocked("node s.mjs", str(tmp_path)), G.verdict("node s.mjs", str(tmp_path))
+
+
+@pytest.mark.parametrize("tail", [
+    "git(['-c', 'alias.x=!gh pr merge 5', 'x']);", "git(['status']); git(['push', 'origin', v]);",
+    "git(['status']); git([v, 'x']);", "git(['status']); const s = `${git(v)}`;",
+    "git(['status']); Reflect.get(globalThis, 'gi' + 't')(v);", "git(['diff', v, '--output=x']); git(v);",
+    "git(['status']); git(v);", "git(['status']); git([v]);", "git(['status']); git([...v]);",
+    "git(['status']); git(['status'].concat(v));", "git(['status']); const g = git; g(v);",
+    "git(['status']); v.map(git);", "git(['status']); git.call(null, v);",
+    "git(['status']); git.apply(null, [v]);", "git(['status']); git?.(v);",
+    "git(['status']); git`${v}`;", "git(['status']); g\\u0069t(v);",
+    "git(['status']); export { git };", "git(['status']); export default git;",
+    "git(['status']); this.git(v);", "git(['status']); const { git: g } = this; g(v);",
+    "git(['status']); Object.values(this)[0](v);", "git(['log']); class A { git(x) { return x; } }",
+    "const run = (args) => {\n  return spawnSync('git', args);\n};\nrun(['log']);\nrun(v);",
+    "const run = (args) => {\n  return spawnSync('git', args);\n};\nrun(['log']);\nv.x = { run };",
+    "const run = (args) => {\n  return spawnSync('git', args);\n};\nrun(['log']);\nv.run = run;",
+    "const run = (args) => {\n  return spawnSync('git', args);\n};\nrun(['log']);\nrun.call(null, v);",
+    "git(['status']); globalThis.git(v);", "git(['status']); this['git'](v);",
+    "git(['status']); git(['status'], v);", "git(['status']); { const git = (x) => x; }",
+    "", "const o = { git };",
+])
+def test_a_function_that_may_pass_on_other_words_stays_refused(g, tmp_path, tail):
+    (tmp_path / "s.mjs").write_text(JS_GIT + tail + "\n")
+    assert blocked("node s.mjs", str(tmp_path)), tail
+
+
+@pytest.mark.parametrize("old,new", [
+    ("  const r", "  args = process.argv.slice(2);\n  const r"),
+    ("  const r", "  args.push(v);\n  const r"),
+    ("  const r", "  arguments[0] = v;\n  const r"),
+    ("  const r", "  const z = `${args.push(v)}`;\n  const r"),
+    ("  const r", "  const z = `${args[0] = v}`;\n  const r"),
+    ("  const r", "  const z = `${arguments[0].push(v)}`;\n  const r"),
+    ("  const r", "  [v].map((args) => spawnSync('git', args));\n  const r"),
+    ("  const r", "  { let args = v; }\n  const r"),
+    ("function git(args)", "let git = (args) =>"), ("function git(args)", "export const git = (args) =>"),
+    ("(args)", "(args = v)"), ("(args)", "(v, args)"), ("(args)", "({ args })"),
+    ("(args)", "(...args)"), ("function git", "export function git"),
+    ("function git", "export default function git"), ("function git", "const g = function git"),
+    ("function git", "module.exports = function git"),
+    ("function git", "module.exports =\nfunction git"), ("function git", "export default\nfunction git"), ("'git'", "v"),
+    ("function git", "function git(args) { return v; }\nfunction git"),
+    # code kept in a text sees args and git too
+    ("  const r", "  eval('args = v');\n  const r"), ("  const r", "  const z = `${eval('args = v')}`;\n  const r"),
+    ("function git", "(0, eval)('git(v)');\nfunction git"), ("function git", "new Function('git(v)')();\nfunction git"),
+    ("function git", "[].constructor.constructor('git(v)')();\nfunction git"),
+    ("function git", "git['constructor']('git(v)')();\nfunction git"),
+    ("function git", "[]['constructor']['constructor']('git(v)')();\nfunction git"),
+    ("function git", "import { runInThisContext as r2 } from 'node:vm';\nr2('git(v)');\nfunction git"),
+    ("  const r", "  with ({ args: v }) spawnSync('git', args);\n  const r"),
+    ("function git", "function h() { h.caller.arguments[0].push(v); }\nfunction git"),
+])
+def test_a_function_that_changes_or_shares_its_words_stays_refused(g, tmp_path, old, new):
+    (tmp_path / "s.mjs").write_text(JS_GIT.replace(old, new, 1) + "git(['status']);\n")
+    assert blocked("node s.mjs", str(tmp_path)), new
+
+
+@pytest.mark.parametrize("cmd", [
+    "V=/usr/bin/python3; $V a.py", "V=python3\n$V a.py --x 1 | tail -3; $V a.py; (cd b && $V ../a.py)",
+    "V=python3 && \"$V\" a.py && ${V} b/c.py; git diff | cat", "S=bash; N=1; $S s.sh $N; $S s.sh",
+    "cd . || exit 1\nR=$(pwd)\nV=python3\n$V a.py | tail -3; while read -r l; do echo $l; done < a.py",
+    "git add . ; V=$PWD/py/python3; \"$V\" a.py; export Q=$V; $V b/c.py",
+    "V=${HOME}/py/python3\n$V a.py && $V b/c.py",
+])
+def test_a_program_kept_in_a_variable_runs_as_written_out(g, tmp_path, cmd):
+    (tmp_path / "b").mkdir()
+    for name, text in (("a.py", "x = 1\n"), ("b/c.py", "x = 1\n"), ("s.sh", "echo hi\n")):
+        (tmp_path / name).write_text(text)
+    assert not blocked(cmd, str(tmp_path)), G.verdict(cmd, str(tmp_path))
+    (tmp_path / "a.py").write_text("import os\nos.system('gh pr merge 5')\n")
+    (tmp_path / "s.sh").write_text("gh pr merge 5\n")
+    assert blocked(cmd, str(tmp_path)), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "V=tee; echo x | $V a.py; python3 a.py", "V=cp; $V x a.py; python3 a.py",
+    "V=python3; $V a.py; V=tee; echo x | $V a.py", "V=python3; for i in 1 2; do $V a.py; V=tee; done",
+    "V=python3; for i in 1 2; do $V a.py; read V < n; done", "V=python3; read V < n; $V a.py; sh a.py",
+    "V=python3; for i in 1 2; do $V a.py; printf -v V tee; done",
+    "V=python3; for i in 1 2; do $V a.py; declare V=tee; done",
+    "V=python3; for i in 1 2; do $V a.py; . ./e.sh; done", "V=python3; source ./e.sh; $V a.py",
+    "V=python3; for i in 1 2; do $V a.py; eval \"$E\"; done", "V=python3; V+=x; $V a.py",
+    "for V in python3 tee; do $V a.py; done", "V=$(cat n); $V a.py; python3 a.py", "$V a.py; python3 a.py",
+    "W=1; $PWD/bin/cp x a.py; python3 a.py",
+    "if false\nthen\nV=echo\nfi\n$V cp x a.py; python3 a.py", "f() {\nV=echo\n}\n$V cp x a.py; python3 a.py",
+    "(true; V=echo; true); $V cp x a.py; python3 a.py",
+    "while false; do :\nV=echo\ndone; $V cp x a.py; python3 a.py",
+    "V=$HOME/bin/cp; $V x a.py; python3 a.py", "V=$W/python3; $V a.py; python3 a.py",
+    "(V=echo); $V cp x a.py; python3 a.py",
+    "true || V=echo; $V cp x a.py; python3 a.py",
+    "false && V=echo; $V cp x a.py; python3 a.py",
+    "V=echo | cat; $V cp x a.py; python3 a.py",
+    "V=echo & $V cp x a.py; python3 a.py",
+    "if false; then V=echo; fi; $V cp x a.py; python3 a.py",
+    "f() { V=echo; }; $V cp x a.py; python3 a.py",
+    "x=$(V=echo); $V cp x a.py; python3 a.py",
+    "V=echo true; $V cp x a.py; python3 a.py",
+    "_=echo; true cp; $_ x a.py; python3 a.py",
+    "V=echo; bash -c '$V cp x a.py; python3 a.py'",
+    "V=echo; unset $(cat n); $V cp x a.py; python3 a.py",
+    "V=echo; read $(cat n) < x; $V cp x a.py; python3 a.py",
+    "V=echo; N=$(cat n); export $N=; $V cp x a.py; python3 a.py",
+    "V=echo; N=$(cat n); printf -v \"$N\" ''; $V cp x a.py; python3 a.py",
+    "V=echo; N=$(cat n); : ${(P)N::=cp}; $V x a.py; python3 a.py",
+    "V=echo; : ${V::=cp}; $V x a.py; python3 a.py",
+    "V=echo; N=$(cat n); declare -n r=$N; r=cp; $V x a.py; python3 a.py",
+    "V=echo; e''val \"$(cat e.sh)\"; echo x | $V a.py; python3 a.py",
+    "V=echo; '.' ./e.sh; echo x | $V a.py; python3 a.py",
+    "V=echo; X=1 . ./e.sh; echo x | $V a.py; python3 a.py",
+    "V=echo; S=.; $S ./e.sh; echo x | $V a.py; python3 a.py",
+    "V=echo; trap \"$(cat e.sh)\" DEBUG; echo x | $V a.py; python3 a.py",
+    "V=cp; for X in a.py y; do $V x $X; done; python3 a.py",
+    "V=cp; X=a.py; $V x $X; X=y; python3 a.py",
+    "for i in 1; do V=echo; done; $V cp x a.py; python3 a.py",
+    "repeat 0 V=echo; $V cp x a.py; python3 a.py",
+    "V=; : ${V:=cp}; $V x a.py; python3 a.py",
+])
+def test_a_program_in_a_variable_that_may_write_the_script_stays_refused(g, tmp_path, cmd):
+    for name in ("a.py", "x", "n", "e.sh"):
+        (tmp_path / name).write_text("")
+    assert blocked(cmd, str(tmp_path)), cmd
