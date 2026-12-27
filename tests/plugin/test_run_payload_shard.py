@@ -1,4 +1,5 @@
 import contextlib
+import fcntl
 import json
 import os
 import re
@@ -146,29 +147,103 @@ def test_the_log_gives_the_command_that_repeats_a_lane(checkout):
     assert logged == received
 
 
-@pytest.mark.parametrize("ignored", ["()", "(signal.SIGINT, signal.SIGTERM)"], ids=["interrupted", "ignores signals"])
-def test_a_failed_start_stops_the_lanes_that_already_run(checkout, tmp_path, ignored):
-    started = tmp_path / "started"
-    # As in run-tests.sh, the tests are a child of the shell, which can end before them.
-    child = "import os, signal, sys, time; " \
-            f"[signal.signal(number, signal.SIG_IGN) for number in {ignored}]; " \
-            "print(os.getpid(), file=open(sys.argv[1], 'w'), flush=True); time.sleep(60)"
-    run = runpy.run_path(str(checkout(f'"{sys.executable}" -c "{child}" "{started}"\nexit $?')))["run"]
+class Lane:
+    """The tests of a lane: a child of its run-tests.sh, as in the real one.
+    They hold a lock, which ends with them. A PID would stay while nothing reaps it."""
+
+    def __init__(self, folder, on_signal):
+        self.started = folder / "started"
+        source = folder / "lane.py"
+        source.write_text("import fcntl, signal, sys, time\n"
+                          f"def clean_up(*_):\n    time.sleep(0.5)\n    open({str(folder / 'cleaned')!r}, 'w')\n    sys.exit()\n"
+                          f"{on_signal}\n"
+                          f"held = open({str(self.started)!r}, 'w')\n"
+                          "fcntl.flock(held, fcntl.LOCK_EX)\n"
+                          "print('ready', file=held, flush=True)\n"
+                          "time.sleep(40)\n", encoding="utf-8")
+        self.command = f'"{sys.executable}" "{source}"'
+
+    def wait(self):
+        deadline = time.monotonic() + 30
+        while not (self.started.exists() and self.started.read_text(encoding="utf-8")):
+            assert time.monotonic() < deadline, "the lane did not start"
+            time.sleep(0.01)
+
+    def ended(self):
+        with self.started.open(encoding="utf-8") as lock:
+            for _ in range(100):
+                with contextlib.suppress(BlockingIOError):
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return True
+                time.sleep(0.01)
+        return False
+
+
+IGNORE = "for number in (signal.SIGINT, signal.SIGTERM): signal.signal(number, signal.SIG_IGN)"
+CLEAN_UP = "signal.signal(signal.SIGINT, clean_up)"
+
+
+@pytest.mark.parametrize("on_signal", ["", IGNORE], ids=["interrupted", "ignores signals"])
+def test_a_failed_start_stops_the_lanes_that_already_run(checkout, tmp_path, on_signal):
+    lane = Lane(tmp_path, on_signal)
+    run = runpy.run_path(str(checkout(f"{lane.command}\nexit $?")))["run"]
 
     def shares():
         yield ["test_a.py"]
-        deadline = time.monotonic() + 30
-        while not (started.exists() and started.read_text().endswith("\n")):
-            assert time.monotonic() < deadline, "the first lane did not start"
-            time.sleep(0.01)
+        lane.wait()
         raise OSError("no process left for the second lane")
 
     with pytest.raises(OSError, match="second lane"):
         run(shares())
-    pid = int(started.read_text())
-    with contextlib.suppress(ProcessLookupError):
-        for _ in range(200):  # init reaps a child that outlived its shell
-            os.kill(pid, 0)
-            time.sleep(0.01)
-        os.kill(pid, signal.SIGKILL)
-        pytest.fail("the first lane's tests still ran")
+    assert lane.ended()
+
+
+@pytest.mark.parametrize("second_lane", [False, True], ids=["one lane", "second lane cannot start"])
+def test_tests_that_outlive_their_shell_can_clean_up_but_not_stay(checkout, tmp_path, second_lane):
+    lane = Lane(tmp_path, CLEAN_UP)
+    run = runpy.run_path(str(checkout(f'{lane.command} &\nuntil [ -s "{lane.started}" ]; do sleep 0.01; done')))["run"]
+
+    def shares():
+        yield ["test_a.py"]
+        lane.wait()
+        if second_lane:
+            time.sleep(0.3)
+            raise OSError("no process left for the second lane")
+
+    with pytest.raises(OSError) if second_lane else contextlib.nullcontext():
+        assert run(shares()) == 0
+    assert lane.ended() and (tmp_path / "cleaned").exists()
+
+
+@pytest.mark.parametrize("sent", [["SIGTERM"], ["SIGHUP"], ["SIGINT", "SIGINT"]], ids=" ".join)
+def test_a_stopped_runner_stops_its_lanes_and_logs_their_command(checkout, tmp_path, sent):
+    lane = Lane(tmp_path, IGNORE if len(sent) > 1 else "")
+    runner = checkout(f'echo ran "$@"\n{lane.command}')
+    with subprocess.Popen([sys.executable, "-I", runner, "--shard", "1/1", "--lanes", "1"],
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
+        lane.wait()
+        for name in sent:
+            process.send_signal(getattr(signal, name))
+            time.sleep(0.3)
+        out, _ = process.communicate(timeout=30)
+    assert lane.ended()
+    assert process.returncode == -getattr(signal, sent[0])
+    logged, = re.findall(r"^===== lane 1: stopped after \d+ s: \./run-tests\.sh (.+)$", out, re.M)
+    assert f"ran -rs --durations=10 {logged}\n" in out
+
+
+def test_ctrl_c_while_a_lane_starts_stops_that_lane(checkout, tmp_path, monkeypatch):
+    lane = Lane(tmp_path, "")
+    run = runpy.run_path(str(checkout(lane.command)))["run"]
+    start = subprocess.Popen
+
+    def interrupted(*args, **kwargs):
+        process = start(*args, **kwargs)
+        lane.wait()
+        signal.raise_signal(signal.SIGINT)
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        run([["test_a.py"], ["test_b.py"]])
+    assert lane.ended()

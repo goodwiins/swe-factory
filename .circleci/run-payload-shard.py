@@ -62,54 +62,83 @@ def arguments(share):
     return [f"--part={name}={','.join(indexes)}/{total}" for (name, total), indexes in parts.items()] + files
 
 
-def stop(lanes):
-    """End the lanes that still run, as Ctrl-C would. Each is a process group,
-    because the tests are a child of its run-tests.sh. Some tests catch a signal
-    and go on, even after that shell ended, so every group gets all three."""
+def is_left(process):
+    """Whether anything of a lane still runs. A lane is a process group: its
+    tests are a child of its run-tests.sh and can outlive that shell."""
+    process.poll()  # reaps the shell, which would keep the group
+    try:
+        os.killpg(process.pid, 0)
+    except (ProcessLookupError, PermissionError):  # macOS refuses a group of zombies
+        return False
+    return True
+
+
+def stop(processes):
+    """End what is left of these lanes, as Ctrl-C would. Some tests catch a
+    signal and go on, so what is left after 5 seconds gets the next one."""
     for number in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
-        for process, _, _ in lanes.values():
-            with contextlib.suppress(ProcessLookupError, PermissionError):  # nothing of it is left
+        processes = [process for process in processes if is_left(process)]
+        for process in processes:
+            with contextlib.suppress(ProcessLookupError, PermissionError):  # it ended just now
                 os.killpg(process.pid, number)
         deadline = time.monotonic() + 5
-        for process, _, _ in lanes.values():
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                process.wait(timeout=max(0, deadline - time.monotonic()))
-    for _, log, _ in lanes.values():
-        log.close()
+        while any([is_left(process) for process in processes]) and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+
+def report(number, outcome, share, log):
+    log.seek(0)
+    print(f"===== lane {number}: {outcome} s: ./run-tests.sh {shlex.join(arguments(share))}")
+    print(log.read(), flush=True)
+    log.close()
 
 
 def run(shares):
     """Run every lane at once and print each log when its lane ends. Python
-    starts them, not a shell's &, which would make them ignore SIGINT."""
-    failed = []
-    with tempfile.TemporaryDirectory() as scratch:
-        lanes = {}
-        try:
-            for number, share in enumerate(shares, 1):
-                log = open(Path(scratch) / f"{number}.log", "w+", encoding="utf-8", errors="replace")
-                command = [str(ROOT / "run-tests.sh"), "-rs", "--durations=10", *arguments(share)]
-                lanes[number] = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,
-                                                 start_new_session=True), log, share
+    starts them, not a shell's &, which would make them ignore SIGINT.
+
+    Lanes have their own process groups, so a signal to this one does not reach
+    them. It is only noted, so that it cannot interrupt a start or a stop. The
+    lanes are stopped first, then it takes its usual effect."""
+    failed, received = [], []
+    handlers = {number: signal.signal(number, lambda number, _: received.append(number))
+                for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+                if signal.getsignal(number) != signal.SIG_IGN}
+    try:
+        with tempfile.TemporaryDirectory() as scratch:
+            lanes = {}
             start = time.monotonic()
-            while lanes:
-                time.sleep(0.2)
-                for number, (process, log, share) in list(lanes.items()):
-                    if process.poll() is None:
-                        continue
-                    del lanes[number]
-                    log.seek(0)
-                    took = time.monotonic() - start
-                    print(f"===== lane {number}: exit {process.returncode} after {took:.0f} s: "
-                          f"./run-tests.sh {shlex.join(arguments(share))}")
-                    print(log.read(), flush=True)
-                    log.close()
-                    if process.returncode:
-                        failed.append(number)
-        finally:  # a lane that could not start, or Ctrl-C, leaves the others running
-            stop(lanes)
+            try:
+                for number, share in enumerate(shares, 1):
+                    if received:
+                        break
+                    log = open(Path(scratch) / f"{number}.log", "w+", encoding="utf-8", errors="replace")
+                    command = [str(ROOT / "run-tests.sh"), "-rs", "--durations=10", *arguments(share)]
+                    lanes[number] = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,
+                                                     start_new_session=True), share, log
+                while lanes and not received:
+                    time.sleep(0.2)
+                    for number, (process, share, log) in list(lanes.items()):
+                        if process.poll() is None:
+                            continue
+                        took = time.monotonic() - start
+                        stop([process])
+                        del lanes[number]
+                        report(number, f"exit {process.returncode} after {took:.0f}", share, log)
+                        if process.returncode:
+                            failed.append(number)
+            finally:
+                stop([process for process, _, _ in lanes.values()])
+                for number, (_, share, log) in lanes.items():
+                    report(number, f"stopped after {time.monotonic() - start:.0f}", share, log)
+    finally:
+        for number, handler in handlers.items():
+            signal.signal(number, handler)
+    if received:
+        signal.raise_signal(received[0])
     if failed:
         print(f"Failed lanes: {', '.join(map(str, sorted(failed)))}")
-    return 1 if failed else 0
+    return 1 if failed or received else 0
 
 
 def main():

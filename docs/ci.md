@@ -39,7 +39,8 @@ is a separate `run-tests.sh` with its own temporary home. The seconds in
 `.circleci/payload-test-seconds.json` set the lanes, and a long file is dealt
 out by test: `test_guard.py#2/8` is its second of eight parts. A file without an
 entry counts as 10 seconds and still runs. Update the numbers when the lanes
-drift apart. To repeat one lane, copy its command from the log, for example
+drift apart. To repeat one lane, copy its command from the log and run it from
+the checkout root, for example
 `./run-tests.sh --part=test_guard.py=2/8 test_guard.py`. Add `--plan` to
 print the lanes without running them. The packaging and dashboard jobs
 use every core through `pytest-xdist` with one file per worker.
