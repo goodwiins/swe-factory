@@ -11,8 +11,12 @@ The plan comes only from the checked-out files, so all jobs of a commit agree.
 """
 
 import argparse
+import contextlib
 import math
+import os
 import runpy
+import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -31,6 +35,8 @@ def plan(names, lanes, seconds):
     """The share of every lane, as file names and FILE#I/N parts."""
     default = float(SPLIT["TIME_DEFAULT"].rstrip("s"))
     cost = {name: seconds.get(name, default) for name in names}
+    if not any(cost.values()):  # no timing says anything, so weigh all files alike
+        cost = dict.fromkeys(names, default)
     fair = sum(cost.values()) / lanes
     units = {}
     for name in names:
@@ -56,30 +62,51 @@ def arguments(share):
     return [f"--part={name}={','.join(indexes)}/{total}" for (name, total), indexes in parts.items()] + files
 
 
+def stop(lanes):
+    """End the lanes that still run, as Ctrl-C would. Each is a process group,
+    because the tests are a child of its run-tests.sh. Some tests catch a signal
+    and go on, even after that shell ended, so every group gets all three."""
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
+        for process, _, _ in lanes.values():
+            with contextlib.suppress(ProcessLookupError, PermissionError):  # nothing of it is left
+                os.killpg(process.pid, number)
+        deadline = time.monotonic() + 5
+        for process, _, _ in lanes.values():
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=max(0, deadline - time.monotonic()))
+    for _, log, _ in lanes.values():
+        log.close()
+
+
 def run(shares):
     """Run every lane at once and print each log when its lane ends. Python
     starts them, not a shell's &, which would make them ignore SIGINT."""
     failed = []
     with tempfile.TemporaryDirectory() as scratch:
         lanes = {}
-        for number, share in enumerate(shares, 1):
-            log = open(Path(scratch) / f"{number}.log", "w+", encoding="utf-8", errors="replace")
-            command = [str(ROOT / "run-tests.sh"), "-rs", "--durations=10", *arguments(share)]
-            lanes[number] = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT), log, share
-        start = time.monotonic()
-        while lanes:
-            time.sleep(0.2)
-            for number, (process, log, share) in list(lanes.items()):
-                if process.poll() is None:
-                    continue
-                del lanes[number]
-                log.seek(0)
-                took = time.monotonic() - start
-                print(f"===== lane {number}: exit {process.returncode} after {took:.0f} s: {' '.join(share)}")
-                print(log.read(), flush=True)
-                log.close()
-                if process.returncode:
-                    failed.append(number)
+        try:
+            for number, share in enumerate(shares, 1):
+                log = open(Path(scratch) / f"{number}.log", "w+", encoding="utf-8", errors="replace")
+                command = [str(ROOT / "run-tests.sh"), "-rs", "--durations=10", *arguments(share)]
+                lanes[number] = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,
+                                                 start_new_session=True), log, share
+            start = time.monotonic()
+            while lanes:
+                time.sleep(0.2)
+                for number, (process, log, share) in list(lanes.items()):
+                    if process.poll() is None:
+                        continue
+                    del lanes[number]
+                    log.seek(0)
+                    took = time.monotonic() - start
+                    print(f"===== lane {number}: exit {process.returncode} after {took:.0f} s: "
+                          f"./run-tests.sh {shlex.join(arguments(share))}")
+                    print(log.read(), flush=True)
+                    log.close()
+                    if process.returncode:
+                        failed.append(number)
+        finally:  # a lane that could not start, or Ctrl-C, leaves the others running
+            stop(lanes)
     if failed:
         print(f"Failed lanes: {', '.join(map(str, sorted(failed)))}")
     return 1 if failed else 0
