@@ -10286,6 +10286,37 @@ def test_an_import_folder_named_after_a_local_import_stays_refused(g, tmp_path, 
         assert not blocked("python3 s/o.py", str(tmp_path)), G.verdict("python3 s/o.py", str(tmp_path))
 
 
+@pytest.mark.parametrize("line", [
+    "import \\\n  helper", "import helper\r", "import\fhelper", "import pkg . mod", "from pkg import mod",
+    "from pkg import (\n  mod)", "from pkg import x, mod", "import \uff48elper", "import helper as \\\n h",
+    "from importlib import import_module as im\nim('helper')",
+    "import runpy\nrunpy.run_path(str(R / 'lib/helper.py'))",
+    "import importlib.util as u\ns = u.spec_from_file_location('h', str(R / 'lib/helper.py'))\n"
+    "s.loader.exec_module(u.module_from_spec(s))",
+])
+def test_an_import_from_a_named_folder_is_read_however_it_is_written(g, tmp_path, line):
+    (tmp_path / "s").mkdir()
+    (tmp_path / "lib/pkg").mkdir(parents=True)
+    (tmp_path / "s/o.py").write_text(
+        PY_HEAD + "R = Path(__file__).resolve().parents[1]\n" + PY_ADDS + line + "\n", newline="")
+    for name in ("lib/helper.py", "lib/pkg/mod.py"):
+        (tmp_path / name).write_text("import os\nos.system('gh pr merge 5')\n")
+    assert blocked("python3 s/o.py", str(tmp_path)), line
+    if "importlib" in line or "runpy" in line:
+        return  # these are never read
+    for name in ("lib/helper.py", "lib/pkg/mod.py"):
+        (tmp_path / name).write_text("x = 1\n")
+    assert not blocked("python3 s/o.py", str(tmp_path)), line
+
+
+def test_an_import_folder_that_is_a_zip_file_stays_refused(g, tmp_path):
+    (tmp_path / "s").mkdir()
+    (tmp_path / "s/o.py").write_text(
+        PY_HEAD + "R = Path(__file__).resolve().parents[1]\n" + PY_ADDS + "import helper\n")
+    (tmp_path / "lib").write_bytes(b"PK")
+    assert blocked("python3 s/o.py", str(tmp_path))
+
+
 def test_an_import_folder_is_read_beside_other_links(g, tmp_path):
     for name in ("s", "lib"):
         (tmp_path / name).mkdir()
@@ -10381,12 +10412,116 @@ def test_a_function_that_changes_or_shares_its_words_stays_refused(g, tmp_path, 
     assert blocked("node s.mjs", str(tmp_path)), new
 
 
+@pytest.mark.parametrize("text", [
+    "echo $(( #X ))", "echo $(( ##a ))", "echo $(( 1 + #X ))", "(( Y = #X ))", "echo $[ #X ]",
+    "echo $(( 1 + `echo 1 #c` ))", "for ((i=0;i<1; #X)) do i=1; done",
+    "echo ${X:-a #b}", "echo ${X/ #a/b}", "echo ${(s: #:)X}", "echo ${(#)X}", 'echo "${X:- #}"',
+    "echo ${X:-\\} #}", "echo a\\ #b", "echo $'a\\' #b'", "echo $(echo a)#c",
+    'echo "$(echo "a #b")"', "echo `echo a #b`", 'echo "`echo "a #b"`"', "echo `echo \\`echo a #b\\``",
+    "[[ a = ( #i)A ]]", "[[ a = (b|#i) ]]", 'case "#a" in (#a) ;; esac', "case a in a) ;; ( #b) ;; esac",
+    "case a in\n( #b) ;; esac", "echo *(b| #a)(N)", "echo a( #b)(N)",
+    # two lines: the comment, or what only looks like one, ends with its line
+    "echo a # b \\\n:", "echo a # <<E\n:", "(#<<E\n:)", 'echo "<<E"\n:', "echo \\<<E\n:",
+    "echo $(( 1 <<E ))\n:", "echo $'a\\' <<E'\n:", 'cat <<E "\n"', "echo $(cat <<E)\n:",
+])
+def test_a_hash_that_starts_no_comment_hides_nothing(g, tmp_path, text):
+    cmd = f"X=ab; {text}; gh pr merge 2352\nE"
+    assert blocked(cmd), cmd
+    (tmp_path / "a.sh").write_text(cmd + "\n")
+    assert blocked("zsh a.sh", str(tmp_path)), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "echo a # C", "echo a;# C", "# don't C\necho a", "echo $# # C", "echo a \\\n# C", "echo $X # C",
+    "( # C\n echo a )", "f() { # C\n echo a; }", "f() ( # don't C\n echo a )", "A=( a # C\n b )",
+    "echo $(( 1 + 2 )) # C", "echo ${X:-a} # C", "echo `echo a # C`", "echo $(echo a # C\n)",
+    "echo $((echo a) # C\n)", "[[ a = b ]] # C", "[[ a = b && # C\n b = b ]]",
+    "case a in a) echo b;; esac # C", "case a in # C\n a) echo b;; # don't C\n esac",
+    "echo \"$(case a in a) echo ')';; esac)\" # C", "if true; then # C\n echo a; fi",
+    "for x in a b # C\ndo echo $x; done", "cat <<E # C\na\nE\n# C\necho b",
+    "cat > n.md <<'E'\n# don't C\nE\necho a # don't", "echo '<<E' # C\necho a", "echo a > b # C",
+])
+def test_a_comment_is_not_a_command(g, tmp_path, cmd):
+    cmd = cmd.replace("C", "gh pr merge 2352")
+    assert not blocked(cmd), G.verdict(cmd, "/repo")
+
+
+@pytest.mark.parametrize("text, comment", [
+    ("echo $(( #X ))", ""), ("echo $(( (1) + #X )); echo b", ""), ("(( Y = #X ))", ""), ("echo $[ [#X] #X ]", ""),
+    ("for ((i=0;i<1; #X)) do i=1; done", ""), ("echo ${X:-a #b}", ""), ('echo "${X:-{}}" #b', "#b"), ('echo "${X:- #}"', ""),
+    ("echo a\\ #b", ""), ("echo \\ #b", ""), ("echo a\\\n#b", ""), ("echo $'a\\' #b'", ""), ("echo $(echo a)#c", ""),
+    ('echo "$(echo "a #b")"', ""), ("echo a#b", ""), ("echo $#", ""), ("cat <<E\na #b\nE\n", ""),
+    ("echo `echo a #b`", "#b"), ('echo "`echo "a #b"`"', ""), ("echo `echo \\`echo a #b\\``", "#b"),
+    ("echo $(( 1 + `echo 1 #c` ))", "#c"), ("echo $((echo a) #))\n)", "#))"), ("((echo a); #))\n)", "#))"),
+    ("echo a #b \\\nls", "#b \\"), ("echo a \\\n#b", "#b"), ("(a)#b", "#b"), ("f() ( #b\n a )", "#b"),
+    ("case a in a) echo b;; esac #c", "#c"), ("A=( a #x\n)", "#x"), ("[[ a = b && #c\n b = b ]]", "#c"),
+    ("cat <<E #a\n#b\nE\necho c", "#a"),
+])
+def test_a_comment_starts_and_ends_where_a_shell_says(g, text, comment):
+    t = g.shell_text(text)
+    assert t.sure and [text[a:b] for a, b in t.comments] == ([comment] if comment else [])
+
+
+@pytest.mark.parametrize("text", [
+    "[[ a = ( #i)A ]]", "case a in (#a) ;; esac", "case a in b) ;; ( #a\n) ;; esac", "ls (#i)a*", "ls a( #b\n)",
+    "A=(a)#b", "for x ( #a\n b ) echo $x", "echo $(( ##' )) #'", "echo $(cat <<E)\na\nE", 'cat <<E "\n"\nE',
+    "echo ${X:-{a} #b}", "echo ${X/{/ #}", "echo ${X:- # 'a", "echo a) #b", "echo ( #b",
+])
+def test_a_comment_the_guard_cannot_place_is_not_guessed(g, text):
+    assert not g.shell_text(text).sure
+
+
+def test_a_hash_the_guard_cannot_place_is_refused_with_a_gh_write(g):
+    for text in ("ls a( #b\n)", "ls (#i)a*", "echo ${X:- # 'a", "A=(a)#b"):
+        assert blocked(f"{text}\ngh pr merge 2352"), text
+        assert not blocked(f"{text}\nls"), text
+
+
+@pytest.mark.parametrize("run", ["docker exec c bash -c '{}'", "find . -exec sh -c '{}' \\;", "echo '{}' | sh"])
+def test_a_heredoc_in_a_quoted_shell_command_is_read(g, run):
+    assert blocked(run.format("bash <<E\ngh pr merge 2352\nE\n"))
+    assert not blocked(run.format("bash <<E\ngh pr view 2352\nE\n"))
+
+
+@pytest.mark.parametrize("cmd, code, closed", [
+    ("ruby -e 'puts <<A\nx\nA\nputs 1'", "ruby -e 'puts <<A\nputs 1'", True),
+    ("p\\erl -e 'print <<A;\nx\nA'", "p\\erl -e 'print <<A;", False),
+    ('ruby -e "puts <<A\nx\n"; ls\nA', 'ruby -e "puts <<A', False),
+    ("ruby -e 'puts 1'; echo 'a <<A\nx\nA'", "ruby -e 'puts 1'; echo 'a <<A", False),
+])
+def test_ruby_and_perl_code_in_quotes_has_heredocs_of_its_own(g, cmd, code, closed):
+    out, [(_, _, body, _, _, ended, _)] = G._heredoc_split(cmd)
+    assert ("\n".join(out), ended) == (code, closed) and body in cmd and body.startswith("x")
+    assert G._heredoc_split(cmd.replace("ruby", "node").replace("p\\erl", "node")) == (cmd.replace(
+        "ruby", "node").replace("p\\erl", "node").split("\n"), [])
+
+
+@pytest.mark.parametrize("cmd", [
+    "ruby -e 'puts <<A\nx'; gh pr merge 2352", "ruby -e 'puts <<A'\ngh pr merge 2352\nA",
+    "bash -c 'ruby -e \"puts <<A\nx\nA\n\"; gh pr merge 2352'",
+])
+def test_a_command_after_ruby_code_with_a_heredoc_is_read(g, cmd):
+    assert G.verdict(cmd, "/repo")
+
+
+def test_a_script_keeps_its_lines_that_only_look_like_comments(g, tmp_path):
+    for text in ('echo "a\n# b"; gh pr merge 2352\n', "echo $((\n#X )); gh pr merge 2352\n"):
+        (tmp_path / "a.sh").write_text(text)
+        assert blocked("bash a.sh", str(tmp_path)), text
+    (tmp_path / "a.sh").write_text("#!/bin/sh\n# don't gh pr merge 2352\necho a  # it's\n")
+    assert not blocked("bash a.sh", str(tmp_path))
+
+
 @pytest.mark.parametrize("cmd", [
     "V=/usr/bin/python3; $V a.py", "V=python3\n$V a.py --x 1 | tail -3; $V a.py; (cd b && $V ../a.py)",
     "V=python3 && \"$V\" a.py && ${V} b/c.py; git diff | cat", "S=bash; N=1; $S s.sh $N; $S s.sh",
     "cd . || exit 1\nR=$(pwd)\nV=python3\n$V a.py | tail -3; while read -r l; do echo $l; done < a.py",
     "git add . ; V=$PWD/py/python3; \"$V\" a.py; export Q=$V; $V b/c.py",
-    "V=${HOME}/py/python3\n$V a.py && $V b/c.py",
+    "V=${HOME}/py/python3\n$V a.py && $V b/c.py", "V=~/py/python3; $V a.py --note 'python3 a.py' && $V b/c.py",
+    "V=python3; $V a.py | awk '{print $1}'; printf '%s\\n' \"$HOME\"; $V b/c.py",
+    "V=python3; set -euo pipefail; if [[ -f a.py ]]; then $V a.py; fi; set -- $1; echo ${1:-none}",
+    "V=python3; case $1 in a) $V a.py;; *) $V b/c.py;; esac; echo \"$1: $?\"",
+    "V=python3; D=b; i=$((i+1)); $V a.py; $V $D/c.py; $D/x \"$i\"",
 ])
 def test_a_program_kept_in_a_variable_runs_as_written_out(g, tmp_path, cmd):
     (tmp_path / "b").mkdir()
@@ -10398,9 +10533,24 @@ def test_a_program_kept_in_a_variable_runs_as_written_out(g, tmp_path, cmd):
     assert blocked(cmd, str(tmp_path)), cmd
 
 
+def test_a_variable_is_trusted_only_with_a_value_and_a_call_the_guard_can_read(g):
+    assert G.one_value("V", "V=~/b/python3; $V a.py") == "/b/python3" and G.set_once("V", "V=a; $V b")
+    assert G.one_value("V", "V=/bin/c[p]; $V a.py") is None and G.one_value("V", "V=a~b; $V") is None
+    assert not G.set_once("V", "V=a; $V b; echo 'c")
+
+
 @pytest.mark.parametrize("cmd", [
     "V=tee; echo x | $V a.py; python3 a.py", "V=cp; $V x a.py; python3 a.py",
     "V=python3; $V a.py; V=tee; echo x | $V a.py", "V=python3; for i in 1 2; do $V a.py; V=tee; done",
+    # a name glued to its flag, quoted or not, or put together from pieces
+    "V=echo; printf -vV %s cp; $V x a.py; python3 a.py", "V=echo; printf -v'V' cp; $V x a.py; python3 a.py",
+    "V=echo; printf -vV[0] cp; $V x a.py; python3 a.py", "V=echo; print -rvV cp; $V x a.py; python3 a.py",
+    "V=echo; read -raV <<< cp; $V x a.py; python3 a.py", "V=echo; mapfile -tV <<< cp; $V x a.py; python3 a.py",
+    "V=echo; X=V; printf -v$X cp; $V x a.py; python3 a.py",
+    "HOME=$(cat n); V=echo; printf -v $HOME cp; $V x a.py; python3 a.py",
+    "V=/bin/; $V$(cat n) x a.py; python3 a.py", "V=/bin/; $V$C x a.py; python3 a.py",
+    "V=echo; P=print; X=V; ${P}f -v$X cp; $V x a.py; python3 a.py",
+    "V=echo; P=print; X=V; $P\"f\" -v$X cp; $V x a.py; python3 a.py",
     "V=python3; for i in 1 2; do $V a.py; read V < n; done", "V=python3; read V < n; $V a.py; sh a.py",
     "V=python3; for i in 1 2; do $V a.py; printf -v V tee; done",
     "V=python3; for i in 1 2; do $V a.py; declare V=tee; done",
@@ -10440,6 +10590,17 @@ def test_a_program_kept_in_a_variable_runs_as_written_out(g, tmp_path, cmd):
     "for i in 1; do V=echo; done; $V cp x a.py; python3 a.py",
     "repeat 0 V=echo; $V cp x a.py; python3 a.py",
     "V=; : ${V:=cp}; $V x a.py; python3 a.py",
+    # the setter, its flag or the name is one the guard cannot read
+    *(f"V=echo; X=$(cat n); {c}; $V x a.py; python3 a.py" for c in (
+        "F=-v; printf $F $X cp", "P=printf; $P -v $X cp", "R=read; $R $X < n", "$(echo read) $X < n",
+        "D=declare; $D $X=cp", "print -rv $X cp", "set -A $X cp", "integer $X=1", "Q=re; ${Q}ad $X < n",
+        ": ${(P)X::=cp}", ": ${(P)X:=cp}", ": ${!X:=cp}", "touch V; read ? < n", "alias q=read\nq $X < n",
+        "S=.; $S ./e.sh", "\\. ./e.sh", "emulate zsh -c \"$(cat e.sh)\"", "mapfile -C eval -c 1 < n",
+        "if [[ a ]] read $X < n", "if true { read $X < n }", "time -p read $X < n", "- read $X < n",
+        "noglob read $X < n", "repeat 1 read $X < n", "while true; do read $X < n; break; done",
+        "function q { read $1 < n; }; q $X", "for $X in cp; do :; done", "functions[q]=$(cat e.sh); q",
+        "HOME=$X; $HOME/x -v V cp", "D=$(cat n); $D/x V cp", "PS4=$X; setopt promptsubst; set -x",
+        "\"$(cat n) x\" V", "zstyle -e a b $X", "export $X=cp", "declare -n r=$X; r=cp")),
 ])
 def test_a_program_in_a_variable_that_may_write_the_script_stays_refused(g, tmp_path, cmd):
     for name in ("a.py", "x", "n", "e.sh"):

@@ -220,11 +220,13 @@ import time
 # the exit stay outside it: the hook's timeout leaves them room (see DEADLINE).
 START = time.monotonic()
 
+import bisect
 import codecs
 import fnmatch
 import functools
 import glob as _glob
 import io
+import itertools
 import json
 import os
 import pwd
@@ -390,6 +392,13 @@ SUBST = re.compile(r"\$\(([^()]*)\)|`([^`]*)`|[<>]\(([^()]*)\)")
 # `$((1<<2))` holds no heredoc. Any quoted part makes the body plain text.
 HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*((?:[A-Za-z_]|'[^'\n]*'|\"[^\"\n]*\"|\\.)"
                      r"(?:[^\s;&|()<>'\"\\]|'[^'\n]*'|\"[^\"\n]*\"|\\.)*)")
+
+
+def heredoc_end(word: str) -> str:
+    """The delimiter line of a heredoc whose operator names it as word."""
+    return re.sub(r"\\(.)|['\"]", lambda q: q.group(1) or "", word)
+
+
 NOT_A_PR = re.compile(r"Could not resolve to a PullRequest|no pull requests? found", re.I)
 
 # The variables the helper's owner_terminal() and session_id() read.
@@ -2385,30 +2394,375 @@ def split(seg: str) -> list[str]:
         return seg.split()
 
 
-def strip_comments(s: str) -> str:
-    """Drop `# ...` shell comments outside quotes, keeping the newline."""
-    out, i, q, n = [], 0, None, len(s)
-    while i < n:
-        c = s[i]
-        if q == "'":
-            if c == "'":
-                q = None
-        elif c == "\\":
-            out.append(s[i:i + 2])
-            i += 2
-            continue
-        elif q == '"':
+# Words after which a shell still waits for a command, so a `(` there opens
+# a subshell and not a pattern.
+STILL_COMMAND = frozenset("then do else elif if while until ! { time coproc always".split())
+SHELL_PLAIN = re.compile(r"[^\s\\'\"$`()<>;&|#}\[\]]+")
+SHELL_ASSIGN = re.compile(r"[A-Za-z_]\w*(?:\[[^\]\n]*\])?\+?=")
+SHELL_DQ = re.compile(r"[^\\\"`$]+")
+SHELL_OP = re.compile(r";;?&|;[;|]?|&[&|!>]?|\|[|&]?")
+SHELL_CALL = re.compile(r"\([ \t]*\)")
+# These have heredocs of their own, in code the shell sees as one quoted word.
+HEREDOC_CODE = re.compile(r"(?<![\w.-])(?:ruby|perl)[\d.]*(?![\w.-])")
+
+
+class ShellText:
+    """Where the comments and heredocs of a shell command are, read as a
+    shell reads them: a `#` starts a comment only at the start of a word
+    where a command or an array is read. In `$((..))`, `((..))`, `$[..]`,
+    `${..}` and quotes it is text, and a comment in `..` ends at the closing
+    backtick. comments: the (start, end) of each; docs: the offset of each
+    `<<` that starts a heredoc; texts: the (start, end) of each quoted text of
+    more than one line; sure: False where the reader lost its way or
+    only the shell can tell a comment from a pattern (zsh's `(#i)`). bodies:
+    False for a command without its heredoc bodies (heredocs())."""
+
+    def __init__(self, s: str, bodies: bool = True):
+        self.comments: list = []
+        self.docs: set = set()
+        self.texts: list = []
+        self.sure = True
+        self.bodies = bodies
+        self.read(s, None)
+
+    def at(self, idx, i: int) -> int:
+        """The offset in the whole command of offset i in a `..` body."""
+        return i if idx is None else idx[i]
+
+    def note_text(self, s: str, idx, i: int, j: int) -> None:
+        if s.find("\n", i, j) >= 0:
+            self.texts.append((self.at(idx, i), self.at(idx, j)))
+
+    def code_end(self, i: int, s: str) -> int | None:
+        """Where the quoted text around offset i ends, when it may be the
+        code of `ruby -e '..'` or `perl -e '..'`: a `<<` there is a heredoc
+        of that code. None for any other text."""
+        end = max((b for a, b in self.texts if a < i < b), default=None)
+        return end if end and HEREDOC_CODE.search(re.sub(r"[\\'\"]", "", s[:i])) else None
+
+    def read(self, s: str, idx) -> None:
+        n, i = len(s), 0
+        # A frame is [kind, command, cases, count, start]. Kinds: cmd, array,
+        # pat (a `(` of a pattern), cond ([[ ]]), brace (${ }), math, index
+        # ($[ ]) and dq. command: 1 where a command's first word comes next, 2
+        # where it may. cases: what each open `case` waits for. count: open
+        # brackets, in a cmd frame the word before (end_word), in a brace
+        # whether it is in double quotes. start: "$" for a part of a word.
+        # space: whether a `#` here starts a word (None: may start one).
+        stack = [["cmd", 1, [], 0, 0]]
+        space, word, plain = True, "", True
+        pending: list = []  # delimiters of the heredocs of this line
+        tries: list = []  # where `((` was read as arithmetic, to read again
+        failed: set = set()  # `((` that open two subshells
+
+        def end_word() -> None:
+            nonlocal word, plain
+            f = stack[-1]
+            w, bare, word, plain = word, plain, "", True
+            if not w or f[0] not in ("cmd", "cond"):
+                return
+            if f[0] == "cond":
+                if bare and w == "]]":
+                    stack.pop()
+                return
+            cases = f[2]
+            if cases and cases[-1] == "word":
+                cases[-1] = "in"
+                return
+            if cases and cases[-1] == "in":
+                cases[-1] = "pattern"
+                self.sure = self.sure and bare and w == "in"  # zsh: `case x {`
+                return
+            if cases and cases[-1] == "pattern":
+                if bare and w == "esac":
+                    cases.pop()
+                    f[1] = 0
+                return
+            if not f[1]:
+                f[1] = 1 if f[3] == 1 else 2 if bare and w in ("{", "do", "then") else 0
+                f[3] = 0  # 1: the name after `function`; 2: zsh's `for x (a b) {`
+                return
+            if bare and w in STILL_COMMAND or SHELL_ASSIGN.match(w):
+                return
+            was, f[1] = f[1], 0
+            if not bare:
+                return
+            if w == "case":
+                self.sure = self.sure and was == 1
+                cases.append("word")
+            elif w == "esac" and cases:
+                cases.pop()
+            elif w == "[[":
+                stack.append(["cond", 0, [], 0, i])
+            elif w in ("function", "for"):
+                f[3] = 1 if w == "function" else 2
+
+        while True:
+            if i >= n:
+                if tries:
+                    i = self.again(tries, failed, stack, pending)
+                    space, word, plain = True, "", True
+                    continue
+                break
+            c, f = s[i], stack[-1]
+            kind = f[0]
+            if c == "\\":
+                if s[i + 1:i + 2] != "\n":  # a line continuation joins two lines
+                    space, word, plain = False, word + "\\", False
+                i += 2
+                continue
+            quoted = kind == "brace" and f[3]
             if c == '"':
-                q = None
-        elif c in "'\"":
-            q = c
-        elif c == "#" and (i == 0 or s[i - 1] in " \t\n;&|()"):
-            j = s.find("\n", i)
-            i = n if j < 0 else j
-            continue
-        out.append(c)
-        i += 1
-    return "".join(out)
+                if kind == "dq":
+                    stack.pop()
+                    self.note_text(s, idx, f[4], i)
+                else:
+                    if kind == "math" and s[i - 1] == "#":
+                        self.sure = False  # zsh: `##"` is a character's number
+                    stack.append(["dq", 0, [], 0, i])
+                space, word, plain = False, word + '"', False
+                i += 1
+                continue
+            if c == "'" and kind != "dq":
+                j = s.find("'", i + 1)
+                if quoted:  # `"${X:-'}"`: zsh and bash differ on it
+                    self.sure = self.sure and "'" not in s[i + 1:s.find("}", i)]
+                    i += 1
+                    continue
+                if kind == "math" and s[i - 1] in "#\\":
+                    self.sure = False
+                if j < 0:
+                    self.sure, j = False, n
+                else:
+                    self.note_text(s, idx, i, j)
+                space, word, plain = False, word + "'", False
+                i = j + 1
+                continue
+            if c == "`":
+                j = i + 1
+                while j < n and s[j] != "`":
+                    j += 2 if s[j] == "\\" else 1
+                if j >= n:
+                    self.sure, j = False, n
+                self.ticks(s, idx, i + 1, j, kind == "dq")
+                space, word, plain = False, word + "`", False
+                i = j + 1
+                continue
+            if c == "$":
+                two, three = s[i + 1:i + 2], s[i + 1:i + 3]
+                space, word, plain = False, word + "$", False
+                if two == "'" and kind != "dq" and not quoted:
+                    j = i + 2
+                    while j < n and s[j] != "'":
+                        j += 2 if s[j] == "\\" else 1
+                    self.sure = self.sure and j < n
+                    i = j + 1
+                elif three == "((" and i + 1 not in failed:
+                    tries.append(self.kept(i + 1, stack, pending))
+                    stack.append(["math", 0, [], 0, "$"])
+                    i += 3
+                elif two == "(":
+                    stack.append(["cmd", 1, [], 0, "$"])
+                    space, word, plain = True, "", True
+                    i += 2
+                elif two == "{":
+                    if s[i + 2:i + 3] in (" ", "\t", "\n", "|"):
+                        self.sure = False  # newer shells run a command there
+                    stack.append(["brace", 0, [], kind == "dq" or quoted, i])
+                    i += 2
+                elif two == "[":
+                    stack.append(["index", 0, [], 0, i])
+                    i += 2
+                else:
+                    i += 2 if two in ("#", "$") and two else 1
+                continue
+            if kind == "dq":
+                m = SHELL_DQ.match(s, i)
+                i = m.end() if m else i + 1
+                continue
+            if kind == "brace":
+                if c == "}":
+                    stack.pop()
+                m = SHELL_PLAIN.match(s, i)
+                if m and not f[3] and "{" in m.group():
+                    self.sure = False  # zsh ends `${X:-{a} #b}` at the last `}`, bash at the first
+                i = m.end() if m else i + 1
+                continue
+            if kind == "index":
+                f[3] += (c == "[") - (c == "]")
+                if f[3] < 0:
+                    stack.pop()
+                i += 1
+                continue
+            if kind == "math":
+                if c == ")" and not f[3]:
+                    if s[i + 1:i + 2] == ")":
+                        stack.pop()
+                        tries.pop()
+                        space = f[4] != "$"
+                        word = "" if space else word
+                        i += 2
+                    else:
+                        i = self.again(tries, failed, stack, pending)
+                        space, word, plain = True, "", True
+                    continue
+                f[3] += (c == "(") - (c == ")")
+                i += 1
+                continue
+            # cmd, array, pat, cond: words, blanks and operators
+            if c == "#":
+                if space is False:
+                    word += c
+                    i += 1
+                    continue
+                j = s.find("\n", i)
+                j = n if j < 0 else j
+                if kind == "pat" or space is None:
+                    self.sure = False
+                    i += 1
+                    continue
+                self.comments.append((self.at(idx, i), self.at(idx, j)))
+                i = j
+                continue
+            if c in " \t\n;&|<>()":
+                glued = word
+                end_word()
+                f = stack[-1]
+                kind = f[0]
+                space = True
+            if c in " \t":
+                i += 1
+            elif c == "\n":
+                i += 1
+                f[1] = 1
+                for delim, level, start in pending:
+                    if len(stack) != level or s.find("\n", start, i - 1) >= 0:
+                        self.sure = False  # `$(cat <<E)`, or a string of two
+                        # lines after the `<<E`: not where the guard looks
+                    while i < n:
+                        j = s.find("\n", i)
+                        j = n if j < 0 else j
+                        line = s[i:j]
+                        i = j + 1
+                        if line.strip() == delim:
+                            break
+                pending.clear()
+            elif c in ";&|":
+                m = SHELL_OP.match(s, i)
+                i = m.end()
+                f[1] = 1
+                if m[0] in (";;", ";&", ";;&", ";|") and f[2] and f[2][-1] == "body":
+                    f[2][-1] = "pattern"
+            elif c in "<>":
+                if s.startswith("<<<", i):
+                    i += 3
+                elif s.startswith("<<", i):
+                    m = HEREDOC.match(s, i)
+                    if m and kind != "pat":
+                        self.docs.add(self.at(idx, i))
+                        if self.bodies:
+                            pending.append((heredoc_end(m[1]), len(stack), i))
+                        space = False
+                        i = m.end()
+                    else:
+                        i += 2
+                elif s[i + 1:i + 2] == "(":
+                    stack.append(["cmd", 1, [], 0, "$"])
+                    i += 2
+                else:
+                    i += 1
+            elif c == "(":
+                nxt = s[i + 1:i + 2]
+                if kind == "cmd" and SHELL_CALL.match(s, i) and (
+                        glued or f[1] or f[3]):
+                    i = s.index(")", i) + 1  # a function's `()`
+                    f[1], f[3] = 1, 0
+                elif kind == "cmd" and nxt == "(" and (f[1] and not glued or f[3] == 2) \
+                        and i not in failed:
+                    tries.append(self.kept(i, stack, pending))
+                    stack.append(["math", 0, [], 0, i])
+                    f[1] = f[3] = 0
+                    i += 2
+                elif kind == "cmd" and glued.endswith("=") and SHELL_ASSIGN.fullmatch(glued):
+                    stack.append(["array", 0, [], 0, i])
+                    i += 1
+                elif kind == "cmd" and (
+                        glued == "=" or f[1] == 1 and (not glued or glued in STILL_COMMAND)) and not (
+                        f[2] and f[2][-1] != "body"):
+                    stack.append(["cmd", 1, [], 0, "$" if glued == "=" else i])
+                    f[1] = 0
+                    i += 1
+                else:
+                    stack.append(["pat", 0, [], 0, i])
+                    i += 1
+            elif c == ")":
+                i += 1
+                if kind == "cmd" and f[2] and f[2][-1] == "pattern":
+                    f[2][-1], f[1] = "body", 1
+                elif len(stack) == 1 or kind == "cond":
+                    self.sure = False
+                else:
+                    stack.pop()
+                    space = {"cmd": f[4] != "$", "array": None}.get(kind, False)
+                    word, plain = "" if space else "x", False
+                    up = stack[-1]
+                    if kind == "pat" and up[2] and up[2][-1] == "pattern" and s[i:i + 1] in ("", " ", "\t", "\n", ";"):
+                        # zsh: `(a)` is the whole pattern of a case
+                        up[2][-1], up[1], space, word, plain = "body", 1, True, "", True
+            else:
+                m = SHELL_PLAIN.match(s, i)
+                j = m.end() if m else i + 1
+                word += s[i:j]
+                space = False
+                i = j
+        end_word()
+        self.sure = self.sure and not any("\n" in s[start:] for *_, start in pending)
+        self.sure = self.sure and len(stack) == 1 and not stack[0][2]
+
+    def kept(self, i: int, stack: list, pending: list) -> tuple:
+        return (i, [[*f[:2], f[2][:], *f[3:]] for f in stack], pending[:], len(self.comments),
+                set(self.docs), self.sure)
+
+    def again(self, tries: list, failed: set, stack: list, pending: list) -> int:
+        """Back to the last `((`, which does not close with `))`: there it
+        opens a subshell in a subshell (or in `$(`)."""
+        start = next(f[4] for f in reversed(stack) if f[0] == "math")
+        i, stack[:], pending[:], k, self.docs, self.sure = tries.pop()
+        del self.comments[k:]
+        failed.add(i)
+        stack.append(["cmd", 1, [], 0, start])
+        return i + 1
+
+    def ticks(self, s: str, idx, i: int, j: int, quoted: bool) -> None:
+        """Read the body of `..`, s[i:j], without the backslashes the shell
+        takes off first."""
+        text, where = [], []
+        drop = "\\`$" + '"' * quoted
+        while i < j:
+            where.append(self.at(idx, i))
+            if s[i] == "\\" and i + 1 < j and s[i + 1] in drop:
+                i += 1
+            text.append(s[i])
+            i += 1
+        self.read("".join(text), [*where, self.at(idx, j)])
+
+
+@functools.lru_cache(maxsize=64)
+def shell_text(s: str, bodies: bool = True) -> ShellText:
+    """ShellText(s, bodies), remembered: a call is read several times."""
+    return ShellText(s, bodies)
+
+
+def strip_comments(s: str) -> str:
+    """Drop the `# ...` comments of a shell command without its heredoc
+    bodies, keeping the newlines (ShellText)."""
+    if "#" not in s:
+        return s
+    out, i = [], 0
+    for a, b in shell_text(s, bodies=False).comments:
+        out.append(s[i:a])
+        i = b
+    return "".join([*out, s[i:]])
 
 
 # PR #58 review: an operator character inside quotes or after a backslash is
@@ -4748,7 +5102,8 @@ JS_WORKER_ANY = re.compile(r"\b(?:Worker|setupPrimary|setupMaster|SharedWorker)\
 
 
 PY_REBINDS = re.compile(r"\b(?:globals|locals|vars|setattr|__dict__|builtins|__builtins__|exec|"
-                        r"eval|_getframe|modules|__main__)\b")
+                        r"eval|_getframe|modules|__main__|meta_path|path_hooks|"
+                        r"importlib|import_module|__import__|runpy|pkgutil|zipimport)\b")
 PY_FOLDER_STEPS = {"resolve", "absolute", "parent", "parents", "joinpath", "as_posix", "join",
                    "dirname", "abspath", "realpath", "normpath", "fspath", "path", "Path"}
 
@@ -4756,8 +5111,9 @@ PY_FOLDER_STEPS = {"resolve", "absolute", "parent", "parents", "joinpath", "as_p
 @functools.lru_cache(maxsize=None)
 def py_names(code: str) -> tuple | None:
     """For py_named_folder(), once per code: its nodes, how often it gives each
-    name a value, the values, and what it imports. None when a name may
-    hold something else than the code shows."""
+    name a value, the values, what it imports, and each import's line and
+    module. None when a name may hold something else than the code shows, or
+    a module is loaded by another way than an import."""
     import ast
     if PY_REBINDS.search(re.sub(r"""__name__\s*==\s*(['"])__main__\1""", "", code)):
         return None
@@ -4769,6 +5125,7 @@ def py_names(code: str) -> tuple | None:
     sets: dict = {}
     imported = set()
     modules: dict = {}  # how often `import os` or `import os.path` binds os
+    lines: list = []
     for n in nodes:
         if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
             bound[n.id] = bound.get(n.id, 0) + 1
@@ -4777,6 +5134,12 @@ def py_names(code: str) -> tuple | None:
             return None
         elif isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names):
             return None
+        if isinstance(n, ast.ImportFrom):  # `from pkg import mod` may load pkg/mod.py
+            start = "." * n.level + (n.module or "")
+            lines += [(n.lineno, start), *((n.lineno, f"{start}.{a.name}" if n.module else
+                                            start + a.name) for a in n.names)]
+        elif isinstance(n, ast.Import):
+            lines += [(n.lineno, a.name) for a in n.names]
         if isinstance(n, ast.ImportFrom) and n.module == "pathlib" and not n.level:
             imported |= {a.name for a in n.names if not a.asname}
         elif isinstance(n, ast.Import):
@@ -4795,7 +5158,7 @@ def py_names(code: str) -> tuple | None:
                     if isinstance(text, str):
                         top = text.split(".")[0]
                         bound[top] = bound.get(top, 0) + 1
-    return nodes, bound, sets, imported, modules
+    return nodes, bound, sets, imported, modules, lines
 
 
 def py_named_folder(code: str, file: str, line: int) -> tuple[str | None, str]:
@@ -4808,7 +5171,7 @@ def py_named_folder(code: str, file: str, line: int) -> tuple[str | None, str]:
     names = py_names(code)
     if names is None:
         return None, ""
-    nodes, bound, sets, imported, modules = names
+    nodes, bound, sets, imported, modules, _ = names
 
     def is_name(n, name: str, times: int) -> bool:
         return isinstance(n, ast.Name) and n.id == name and bound.get(name, 0) == times
@@ -4888,21 +5251,22 @@ def py_named_folder(code: str, file: str, line: int) -> tuple[str | None, str]:
                         for n in around) else ""
     try:  # the folder itself: Python opens it through each link and `..`
         got = value(adds[0].args[-1])
-        return os.path.realpath(got) if got and os.path.isabs(got) else None, runs
+        got = os.path.realpath(got) if got and os.path.isabs(got) else None
+        return None if got and os.path.isfile(got) else got, runs  # a zip file: not read
     except (OSError, ValueError):
         return None, ""
 
 
-def py_path_bases(code: str, folder: str, files: tuple = ()) -> tuple[list[str], bool]:
+def py_path_bases(code: str, folder: str, files: tuple = ()) -> tuple[list[str], bool, bool]:
     """Review round 3: the folders Python code adds to its import path (a
     literal; one built from __file__: the code's folder, its parent and the
-    literal parts joined to it), and whether it adds one the guard cannot read.
-    files: how __file__ may spell the code's own file; a folder must be the
+    literal parts joined to it), whether it adds one the guard cannot read,
+    and whether it names one by names (py_named_folder). files: how __file__ may spell the code's own file; a folder must be the
     same from each."""
     bases, unknown = [], False
     named = []  # per folder named by names: line, how it runs, itself, how many came before
     if not PY_PATH_ANY.search(code):
-        return bases, False
+        return bases, False, False
     for m in PY_PATH_ANY.finditer(code):
         line = code[code.rfind("\n", 0, m.start()) + 1:code.find("\n", m.end()) % (len(code) + 1)
                     if code.find("\n", m.end()) >= 0 else len(code)]
@@ -4923,28 +5287,24 @@ def py_path_bases(code: str, folder: str, files: tuple = ()) -> tuple[list[str],
             bases += [got] if got else []
             unknown = unknown or not got
             if len(named) > 20:  # each takes a look at the whole code
-                return bases, True
+                return bases, True, True
     # A local module imported before that line may change what Path or os.path
     # gives. In a function, the rest of the code may run first, but not what it
     # imports from the folder itself.
-    for line_no, runs, got, n in named:
-        files = py_module_files(code, [folder, *bases]) if runs == "again" else py_module_files(
-            "\n".join(code.split("\n")[:line_no]), [folder, *bases[:n]])
+    for line_no, runs, got, n in named if not unknown else ():
+        lines = py_names(code)[-1]
+        files = py_module_files([mod for _, mod in lines], [folder, *bases]) if runs == "again" \
+            else py_module_files([mod for at, mod in lines if at <= line_no], [folder, *bases[:n]])
         if runs == "called":
-            files += py_module_files(code, [folder, *(b for b in bases if b != got)])
+            files += py_module_files([mod for _, mod in lines],
+                                     [folder, *(b for b in bases if b != got)])
         unknown = unknown or any(os.path.lexists(f) for f in files)
-    return list(dict.fromkeys(os.path.normpath(b) for b in bases)), unknown
+    return list(dict.fromkeys(os.path.normpath(b) for b in bases)), unknown, bool(named)
 
 
-def py_module_files(code: str, bases: list[str]) -> list[str]:
-    """module_candidates() of Python code that imports from these folders,
-    its own first."""
+def py_module_files(mods: list[str], bases: list[str]) -> list[str]:
+    """The files these Python modules may be in, from these folders."""
     out: list = []
-    mods: list = []
-    for m in PY_IMPORT.finditer(code):
-        mods += [x.split()[0] for x in (m.group(1) or "").split(",") if x.split()] if \
-            m.group(1) else [m.group(2)]
-    mods += [m.group(2) for m in PY_DYN_MOD.finditer(code)]
     for mod, base0 in ((m, b) for m in mods for b in bases):
         dots = len(mod) - len(mod.lstrip("."))
         base = base0
@@ -4956,8 +5316,7 @@ def py_module_files(code: str, bases: list[str]) -> list[str]:
             out += [stem + ".py", os.path.join(stem, "__init__.py")]
         if dots and not parts:
             out.append(os.path.join(base, "__init__.py"))
-    return out + [os.path.join(bases[0], os.path.expanduser(m.group(2)))
-                  for m in PY_DYN_PATH.finditer(code)]
+    return out
 
 
 def module_candidates(code: str, lang: str, folder: str | None) -> list[str]:
@@ -4969,9 +5328,19 @@ def module_candidates(code: str, lang: str, folder: str | None) -> list[str]:
         return []
     out: list = []
     if lang == "py":
+        mods: list = []
+        for m in PY_IMPORT.finditer(code):
+            mods += [x.split()[0] for x in (m.group(1) or "").split(",") if x.split()] if \
+                m.group(1) else [m.group(2)]
+        mods += [m.group(2) for m in PY_DYN_MOD.finditer(code)]
         # review round 3: a folder the code puts on sys.path (sys.path.insert(0, 'd'),
         # site.addsitedir('d')): its modules are imported as the folder's are
-        out = py_module_files(code, [folder, *py_path_bases(code, folder)[0]])
+        bases, _, named = py_path_bases(code, folder)
+        if named and py_names(code):
+            mods += [mod for _, mod in py_names(code)[-1]]
+        out = py_module_files(mods, [folder, *bases])
+        out += [os.path.join(folder, os.path.expanduser(m.group(2)))
+                for m in PY_DYN_PATH.finditer(code)]
     elif lang == "js":
         for m in [*JS_IMPORT.finditer(code), *JS_WORKER.finditer(code)]:
             stem = os.path.join(folder, m.group(2))
@@ -6654,18 +7023,29 @@ def _heredoc_split(command: str) -> tuple[list[str], list]:
     text before the `<<`, bodies left out. Shared by heredocs() and
     _heredoc_bodies()."""
     lines, out, found, i = command.split("\n"), [], [], 0
+    t = shell_text(command) if "<<" in command else None
+    starts = [0, *itertools.accumulate(len(line) + 1 for line in lines)]
     while i < len(lines):
-        line = lines[i]
+        line, start = lines[i], starts[i]
         out.append(line)
         i += 1
         for m in HEREDOC.finditer(line):
+            stop = len(lines)
+            if t.sure and start + m.start() not in t.docs:
+                end = t.code_end(start + m.start(), command)
+                if end is None:
+                    continue  # text: in quotes, a comment or arithmetic
+                stop = bisect.bisect_left(starts, end)
             word = m.group(1)
-            delim = re.sub(r"\\(.)|['\"]", lambda q: q.group(1) or "", word)
+            delim = heredoc_end(word)
             body = []
-            while i < len(lines) and lines[i].strip() != delim:
+            while i < stop and lines[i].strip() != delim:
                 body.append(lines[i])
                 i += 1
-            closed = i < len(lines)
+            closed = i < stop
+            if not closed:
+                body += lines[i:]
+                i = len(lines)
             i += 1  # the delimiter line
             found.append((line, m, "\n".join(body), delim, delim != word, closed,
                           "\n".join([*out[:-1], line[:m.start()]])))
@@ -7878,8 +8258,8 @@ def chat_verdict(command: str, cwd: str, bodies: list, raw: str | None = None,
         plain = False  # an escaped backslash at a line's end: the join below misreads it
     command = chat_resolve_claude(command)  # fix round 4.1
     try:
-        segs = chat_segments(strip_comments(CHAT_ANSI.sub(_ansi_quoted, command)
-                                            .replace("\\\n", "")))
+        segs = chat_segments(strip_comments(CHAT_ANSI.sub(_ansi_quoted, command))
+                             .replace("\\\n", ""))
     except ValueError:
         if mention or re.search(r"\.jsonl", raw, re.I):
             return deny("a command the guard cannot parse that names owner-chat or a transcript",
@@ -11055,20 +11435,12 @@ def read_script_file(real: str, st, data: bytes, kind: str, here: str | None, de
 def comment_lines_dropped(text: str) -> str:
     """A shell script's text with its whole-line comments (and #! line)
     blanked, heredoc bodies kept as they are: a comment is words only."""
-    lines, out, i = text.split("\n"), [], 0
-    while i < len(lines):
-        line = lines[i]
-        out.append("" if line.lstrip().startswith("#") else line)
-        i += 1
-        for m in HEREDOC.finditer(line if not line.lstrip().startswith("#") else ""):
-            delim = re.sub(r"\\(.)|['\"]", lambda q: q.group(1) or "", m.group(1))
-            while i < len(lines) and lines[i].strip() != delim:
-                out.append(lines[i])
-                i += 1
-            if i < len(lines):  # the delimiter line
-                out.append(lines[i])
-                i += 1
-    return "\n".join(out)
+    out, i = [], 0
+    for a, b in shell_text(text).comments if shell_text(text).sure else ():
+        if not text[text.rfind("\n", 0, a) + 1:a].strip(" \t"):
+            out.append(text[i:a])
+            i = b
+    return "".join([*out, text[i:]])
 
 
 # GOO-1073 review round 1: the folder of the script being read, as a script
@@ -11585,28 +11957,74 @@ def pwd_value(val: str, env: dict, cur: str | None) -> str:
 
 
 HOME_PROGRAM = re.compile(r"\$(?:HOME|PWD|\{HOME\}|\{PWD\})/[^\s$`]+")
-SETS_UNSEEN = re.compile(  # what may give a variable a value without writing `NAME=`
-    r"(?<![\w/.-])(?:source|eval|trap)(?![\w.-])|::=|\$'"
-    r"|(?:^|[;&|(){}!\n]|\b(?:then|do|else|elif|if|while|until|time|builtin|command)\b|=\S*)"
-    r"\s*\.(?:\s|;|$)"
-    r"|(?<![\w/.-])(?:(?:export|declare|typeset|local|readonly|read|mapfile|readarray|getopts|let"
-    r"|vared|unset|printf\s+-v)\b[^=;|&\n]*[$`]|(?:declare|typeset|local)\s+-\w*n)")
+# These run text as code in this shell, or change what a command's name means.
+RUNS_TEXT = {".", "source", "eval", "trap", "emulate", "alias", "autoload", "zmodload", "enable",
+             "fc", "r", "zstyle", "zregexparse", "sched", "zle", "bindkey", "complete", "compgen",
+             "noglob", "nocorrect", "repeat", "coproc", "function"}
+SETS_NAMES = {"read", "mapfile", "readarray", "getopts", "let", "vared", "unset", "set", "getln",
+              "zparseopts", "zformat", "compadd", "integer", "float", "private", "print",
+              "printf", "strftime", "sysread", "sysopen", "syswrite", "syserror", "zsystem", "zstat",
+              "zselect", "zpty", *CHAT_DECLARE}
+PLAIN_WORD = re.compile(r"[\w./@%+:,=][\w./@%+:,=-]*")
+SETS_UNSEEN = re.compile(  # an expansion or an array's part that sets a variable; PS4 is run as code
+    r"::=|\$'|\]\+?=|\$\{(?:[^\w#]|#?\w+(?:\[[^\]]*\])?:?=)|\bPS4\b")
 MAY_NOT_RUN = re.compile(r"[(){}`]|\b(?:if|then|else|elif|for|foreach|while|until|do|case|select"
                          r"|repeat|function|coproc)\b")
 
 
+def one_value(name: str, call: str) -> str | None:
+    """What $name holds from its `name=value` on. None unless that is a
+    statement of its own that always runs in this shell, with a value the
+    guard can read, and nothing else names it (`printf -vNAME`)."""
+    if name in ("HOME", "PWD"):
+        return None if re.search(rf"(?:(?<![\w$])|-\w*){name}(?!\w)", call) else "/"
+    if name.upper() in SHELL_NAMES or SHELL_NAME.fullmatch(name.upper()):
+        return None
+    m = re.search(rf"(?:^|[;\n])[ \t]*{name}=([^\s;&|()`<>]+)[ \t]*(?:;(?!;)|\n|&&|$)", call)
+    if not m or MAY_NOT_RUN.search(call[:m.start()]) or len(
+            re.findall(rf"(?:(?<![\w$])|-\w*){name}(?!\w)", call)) != 1:
+        return None
+    value = re.sub(r"^(?:~|\$(?:HOME|PWD)\0?)/", "/", m.group(1))
+    return value if PLAIN_WORD.fullmatch(value) else None
+
+
+def sets_unseen(argv: list[str], call: str) -> bool:
+    """May this command give a variable a value, in this shell, under a name
+    the guard cannot read? A command it cannot read may (`$R $X`)."""
+    while argv and argv[0] in LEADING:
+        argv = argv[1:]
+    c = command_word(argv)
+    if c >= len(argv):
+        return False
+    word, *rest = (CHAT_VAR.sub(lambda m: one_value(m.group(1) or m.group(2), call) or "$", a)
+                   for a in argv[c:])
+    name = base_name(word) or word  # `.`
+    if "{" in rest or "}" in rest or "]]" in rest[:-1]:  # zsh: `if [[ a ]] read $X`
+        return True
+    if word in ("[", "[["):
+        return False
+    if name in ("for", "foreach", "select"):
+        return any(unreadable(a) for a in rest[:rest.index("in") if "in" in rest else 1])
+    if name in ("print", "printf") and rest and not rest[0].startswith("-") and not unreadable(rest[0]) \
+            or name == "set" and rest[:1] == ["--"]:
+        return False
+    return not PLAIN_WORD.fullmatch(word) or name in RUNS_TEXT or name in SETS_NAMES and any(
+        unreadable(a) or a.startswith("-C") for a in rest)
+
+
+@functools.lru_cache(maxsize=64)
 def set_once(name: str, call: str) -> bool:
     """Does $name hold one value from its `name=value` on, whatever the
-    shell does? Only when that is a statement of its own that always runs
-    in this shell, nothing else names it, and nothing in the call may set
-    a variable whose name the guard cannot read."""
-    if name.upper() in SHELL_NAMES or SHELL_NAME.fullmatch(name.upper()):
+    shell does? Only when nothing else in the call can set it."""
+    try:
+        parts = segments(call)
+    except ValueError:
         return False
-    call = re.sub(r"\$\([^()'\"]*\)|\$\{\w+\}", "$", call.replace("\\\n", ""))
-    call = re.sub(r"[\"'\\]", "", call.replace("$'", "::="))
-    m = re.search(rf"(?:^|[;\n])[ \t]*{name}=[^\s;&|()`<>]+[ \t]*(?:;(?!;)|\n|&&|$)", call)
-    return bool(m) and not MAY_NOT_RUN.search(call[:m.start()]) and not SETS_UNSEEN.search(
-        call) and len(re.findall(rf"(?<![\w$]){name}(?!\w)", call)) == 1
+    bare = call.replace("\\\n", "").replace("$'", "::=")
+    bare = re.sub(r"[\"'\\]", "", re.sub(r"\$\([^()'\"]*\)", "$", bare))
+    bare = re.sub(r"\$\{(\w+)\}", "$\\1\0", bare)
+    return one_value(name, bare) is not None and not SETS_UNSEEN.search(bare) and not any(
+        sets_unseen(list(argv), bare) for argv in parts)
 
 
 def words_verdict(argv: list[str], env: dict, call_text: str, cur: str | None, depth: int,
@@ -12654,6 +13072,8 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
     if depth > 4:
         return deny("a command nested too deeply for the guard to read",
                     GENERIC_HINT) if risky(command) else None
+    if ("#" in command or "<<" in command) and not shell_text(command).sure and risky(command):
+        return deny("a command whose comments the guard cannot tell from its text", GENERIC_HINT)
     whole = command
     if depth == 0 or TARGETS.get("factory") != FACTORY:  # GOO-872: once per hook call
         TARGETS.update(factory=FACTORY, targets=factory_targets())
@@ -12714,8 +13134,8 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
             GUESS[0] -= runner == "sh?"
         if why:
             return why
+    command = strip_comments(command)  # first: a comment ends at a `\` too
     command = command.replace("\\\n", "")  # line continuations join the words
-    command = strip_comments(command)
     allowed: set = set()
     substs: list = []  # GOO-897: each substitution's text, to read again after a cd
     marks: dict = {}  # GOO-897: each substitution's placeholder (SUBST_MARK) and its text
