@@ -1,10 +1,13 @@
+import contextlib
 import json
 import os
 import re
 import runpy
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -63,6 +66,11 @@ def test_parts_of_one_file_in_a_lane_become_one_option():
     assert MODULE["arguments"](["g.py#1/5", "a.py", "g.py#4/5"]) == ["--part=g.py=1,4/5", "g.py", "a.py"]
 
 
+def test_files_that_all_took_no_time_are_planned_like_new_files():
+    names = ["a.py", "b.py", "c.py"]
+    assert MODULE["plan"](names, 2, dict.fromkeys(names, 0)) == MODULE["plan"](names, 2, {})
+
+
 @pytest.fixture
 def suite(tmp_path):
     """The payload's conftest over a small test file."""
@@ -94,7 +102,9 @@ def test_a_part_of_an_absent_file_fails(suite):
     assert code != 0
 
 
-def test_a_failed_lane_fails_the_job(tmp_path):
+@pytest.fixture
+def checkout(tmp_path):
+    """The lane runner in a small checkout whose run-tests.sh is the given script."""
     ci = tmp_path / ".circleci"
     tests = tmp_path / "payload/factory/tests"
     tests.mkdir(parents=True)
@@ -105,12 +115,60 @@ def test_a_failed_lane_fails_the_job(tmp_path):
     for name in ("test_a.py", "test_b.py"):
         (tests / name).write_text("", encoding="utf-8")
     (ci / "payload-test-seconds.json").write_text('{"test_a.py": 1, "test_b.py": 1}', encoding="utf-8")
-    runner = tmp_path / "run-tests.sh"
-    command = [sys.executable, "-I", ci / "run-payload-shard.py", "--shard", "1/1", "--lanes", "2"]
-    for script, code in (('case "$*" in *test_a.py=1*) exit 3 ;; esac', 1), ("exit 0", 0)):
-        runner.write_text(f"#!/bin/bash\necho ran \"$@\"\n{script}\n", encoding="utf-8")
+
+    def write(script):
+        runner = tmp_path / "run-tests.sh"
+        runner.write_text(f"#!/bin/bash\n{script}\n", encoding="utf-8")
         runner.chmod(0o755)
-        ran = subprocess.run(command, capture_output=True, text=True, timeout=60)
+        return ci / "run-payload-shard.py"
+
+    return write
+
+
+def run_two_lanes(runner):
+    return subprocess.run([sys.executable, "-I", runner, "--shard", "1/1", "--lanes", "2"],
+                          capture_output=True, text=True, timeout=60)
+
+
+def test_a_failed_lane_fails_the_job(checkout):
+    for script, code in (('case "$*" in *test_a.py=1*) exit 3 ;; esac', 1), ("exit 0", 0)):
+        ran = run_two_lanes(checkout(f'echo ran "$@"\n{script}'))
         assert ran.returncode == code, ran.stdout + ran.stderr
         assert "test_a.py" in ran.stdout and "test_b.py" in ran.stdout
         assert ("Failed lanes: " in ran.stdout) is bool(code)
+
+
+def test_the_log_gives_the_command_that_repeats_a_lane(checkout):
+    ran = run_two_lanes(checkout('echo ran "$@"'))
+    logged = re.findall(r"^===== lane \d+: exit 0 after \d+ s: \./run-tests\.sh (.+)$", ran.stdout, re.M)
+    received = re.findall(r"^ran -rs --durations=10 (.+)$", ran.stdout, re.M)
+    assert len(received) == 2 and all("--part=" in line for line in received)
+    assert logged == received
+
+
+@pytest.mark.parametrize("ignored", ["()", "(signal.SIGINT, signal.SIGTERM)"], ids=["interrupted", "ignores signals"])
+def test_a_failed_start_stops_the_lanes_that_already_run(checkout, tmp_path, ignored):
+    started = tmp_path / "started"
+    # As in run-tests.sh, the tests are a child of the shell, which can end before them.
+    child = "import os, signal, sys, time; " \
+            f"[signal.signal(number, signal.SIG_IGN) for number in {ignored}]; " \
+            "print(os.getpid(), file=open(sys.argv[1], 'w'), flush=True); time.sleep(60)"
+    run = runpy.run_path(str(checkout(f'"{sys.executable}" -c "{child}" "{started}"\nexit $?')))["run"]
+
+    def shares():
+        yield ["test_a.py"]
+        deadline = time.monotonic() + 30
+        while not (started.exists() and started.read_text().endswith("\n")):
+            assert time.monotonic() < deadline, "the first lane did not start"
+            time.sleep(0.01)
+        raise OSError("no process left for the second lane")
+
+    with pytest.raises(OSError, match="second lane"):
+        run(shares())
+    pid = int(started.read_text())
+    with contextlib.suppress(ProcessLookupError):
+        for _ in range(200):  # init reaps a child that outlived its shell
+            os.kill(pid, 0)
+            time.sleep(0.01)
+        os.kill(pid, signal.SIGKILL)
+        pytest.fail("the first lane's tests still ran")
