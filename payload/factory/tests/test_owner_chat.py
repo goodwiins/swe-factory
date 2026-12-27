@@ -3980,6 +3980,7 @@ def _fill(cmd: str, home: Path) -> str:
 
 
 T6 = "~/.claude/projects/-proj/abc.jsonl"
+S6 = "~/.claude/projects/-proj/0a1b-2c/tool-results/b1x.txt"  # a command's saved output, no chat
 R51_BASH = [  # guard_probe51.py, every Bash case (its controls were denied already)
     "echo x >> {FL}/.claude/projects/-proj/abc.jsonl",
     "echo x >> {FL}/.claude/factory/owner-chat/GOO-1.jsonl",
@@ -4090,6 +4091,11 @@ R43_BASH = [  # review-ro-4-3/probes/guard_probe.py (and test_zz_review43.py's G
 ]
 # Other spellings of the same names (fix round 6's own probes).
 R6_SPELLINGS = [
+    # sed's s with a flag that writes a file or runs the text, or with more
+    # after it: `s/[/]/g;s/w f/Y/` is one s to sed, with the flags `w f/Y/`
+    f"sed 's/x/y/w /tmp/o' {T6}", f"sed 's/x/y/gw /tmp/o' {T6}", f"sed 's/x/id/e' {T6}", f"sed 's/x/y/;w /tmp/o' {T6}",
+    f"sed 's/[/]/g;s/w f/Y/' {T6}", f"sed -e 's/[/]/g' -e 's/w f/Y/' {T6}", f"sed 's/x/y/\nw /tmp/o' {T6}",
+    f"sed 'sxaxbxw /tmp/o' {T6}", f"sed '1s/x/y/w /tmp/o' {T6}", f"sed -i '' 's/x/y/' {T6}", f"sed 's/x/y/' {T6} > {T6}",
     "cd ~/.claude && cat /tmp/e >> proj*/-proj/x.jsonl",
     "cd ~/.claude; cd projects; cat /tmp/e >> -proj/abc.jsonl",
     "cd ~/.cl* && cat /tmp/e >> projects/-proj/abc.jsonl",
@@ -4176,6 +4182,72 @@ R6_SPELLINGS = [
     f"sed -n -i 1p {T6}",
     "cat < ~/.claude/projects/-proj/*.jsonl",
     "wc -l < ~/.claude/projects/-pro?/abc.jsonl",
+    # A folder kept in a variable is read as written out only when it is set
+    # once, by a statement of its own, to a plain path (R6_MUST_ALLOW). Set
+    # twice, set where it may not take effect, or not plain: refused.
+    "D={H}/.claude/projects/-proj; D=/tmp; cat $D/abc.jsonl",
+    "D={H}/.claude/projects/-proj; D+=/x; cat $D/abc.jsonl",
+    "D={H}/.claude/projects/-proj; (D=/tmp); cat $D/abc.jsonl",
+    "(D={H}/.claude/projects/-proj); cat $D/abc.jsonl",
+    "true || D={H}/.claude/projects/-proj; cat $D/abc.jsonl",
+    "true || \nD=/tmp/a; rg $D x {H}/.claude/projects/-proj/abc.jsonl",
+    "true |\n\nD=/tmp/a; rg $D x {H}/.claude/projects/-proj/abc.jsonl",
+    "D=/tmp/a & \nrg $D x {H}/.claude/projects/-proj/abc.jsonl",
+    "( \nD=/tmp/a\n) \nrg $D x {H}/.claude/projects/-proj/abc.jsonl",
+    "cd /tmp && D={H}/.claude/projects/-proj; cat $D/abc.jsonl",
+    "D={H}/.claude/projects/-proj & cat $D/abc.jsonl",
+    "D={H}/.claude/projects/-proj | cat; cat $D/abc.jsonl",
+    "true | D={H}/.claude/projects/-proj; cat $D/abc.jsonl",
+    "cat $D/abc.jsonl; D={H}/.claude/projects/-proj",
+    "for D in {H}/.claude/projects/-proj; do cat $D/abc.jsonl; done",
+    "D={H}/.claude/projects/-proj cat $D/abc.jsonl",
+    "D={H}/.claude/projects/-proj >/tmp/o; cat $D/abc.jsonl",
+    "D={H}/.claude/projects/-proj; printf -v D %s --pre=sh; rg $D x",
+    "D={H}/.claude/projects/-proj; printf -vD %s --pre=sh; rg $D x",
+    "D=/tmp/a; printf {-v,D,%s,-delete}; find {H}/.claude/projects/-proj $D",
+    "D=/tmp/a; printf ?v D %s -o; sort /tmp/x $D {H}/.claude/projects/-proj/abc.jsonl",
+    "D=/tmp/a; printf [-]v D %s -delete; find {H}/.claude/projects/-proj $D",
+    "D=/tmp/a; printf -[v] D %s -delete; find {H}/.claude/projects/-proj $D",
+    "D=/tmp/a; printf $X D %s -delete; find {H}/.claude/projects/-proj $D",
+    "D=/tmp/a; printf $(echo -v) D %s -delete; find {H}/.claude/projects/-proj $D",
+    # names a shell sets by itself: zsh's [ and test set MATCH and match
+    "MATCH=/tmp/a; [ x-delete '=~' '[-]delete' ]; find {H}/.claude/projects/-proj $MATCH",
+    "match=/tmp/a; [ x-delete '=~' 'x(.*)' ]; find {H}/.claude/projects/-proj $match",
+    "MATCH=/tmp/a; test --pre=/tmp/evil '=~' '.*'; rg $MATCH x {H}/.claude/projects/-proj/abc.jsonl",
+    "BASH_COMMAND=/tmp/a; sort $BASH_COMMAND \"x -o /tmp/y\" {H}/.claude/projects/-proj/abc.jsonl",
+    # an escaped backslash before a line's end joins no lines
+    "echo \\\\\n'true'; X=/tmp/x; echo $X | tee -a {H}/.claude/projects/-proj/abc.jsonl; echo \\'",
+    "D={H}/.claude/projects/*; cat $D/abc.jsonl",
+    "D='{H}/.claude/projects/-proj /tmp'; cat $D/abc.jsonl",
+    "D={H}/.claude/projects/-proj; cat $D/*.jsonl",
+    "O=--pre=sh; rg $O x ~/.claude/projects/-proj/abc.jsonl",
+    # it is never the program, a redirection's target or an option's value
+    "X=/usr/bin/tee; echo x | $X ~/.claude/projects/-proj/abc.jsonl",
+    "X=/tmp/evil; $X ~/.claude/projects/-proj/abc.jsonl",
+    "X=/tmp/evil; rtk $X ~/.claude/projects/-proj/abc.jsonl",
+    "D={H}/.claude/projects/-proj; echo x > $D/abc.jsonl",
+    "D={H}/.claude/projects/-proj; sort /tmp/f -o $D/abc.jsonl",
+    "D={H}/.claude/projects/-proj; sort /tmp/f --output=$D/abc.jsonl",
+    # and the command that takes it must be a plain reader
+    "D={H}/.claude/projects/-proj; rm $D/abc.jsonl",
+    "D={H}/.claude/projects/-proj; cp /tmp/e $D/abc.jsonl",
+    "D={H}/.claude/projects/-proj; cp $D/abc.jsonl /tmp/e",
+    "D={H}/.claude/projects/-proj; mv /tmp/e $D/abc.jsonl",
+    "D={H}/.claude/projects/-proj; echo x | tee -a $D/abc.jsonl",
+    "D={H}/.claude/projects/-proj; sed -i '' s/a/b/ $D/abc.jsonl",
+    "D={H}/.claude/projects/-proj; tail -n 3 $D/abc.jsonl > /tmp/o",
+    "D={H}/.claude/projects/-proj; find $D/ -delete",
+    "D={H}/.claude/projects/-proj; python3 /tmp/x.py $D/abc.jsonl",
+    "D={H}/.claude/factory/owner-chat; echo x >> $D/GOO-1.jsonl",
+    "{\nD={H}/.claude/projects/-proj\n} | true; cat $D/abc.jsonl",
+    "{ D={H}/.claude/projects/-proj; } & cat $D/abc.jsonl",
+    "D={H}/.claude/projects/-proj; D\\\n=/tmp; cat $D/abc.jsonl",
+    "D={H}/.claude/projects/-proj; D[0]=/tmp; cat $D/abc.jsonl",
+    "D={H}/.claude; export D; sh -c 'echo x >> $D/projects/-proj/abc.jsonl'",
+    "path=/tmp/evil; cat $path/x ~/.claude/projects/-proj/abc.jsonl",
+    # a `$` the shell expands is not a sed address or text
+    f"sed -n \"5,$p\" {T6}", f"sed -n $p {T6}", f"grep -c $x {T6}",
+    f"rg '$x'$OPTS x {T6}",
 ]
 # Reads and copies that the round 1-5 guard allowed and fix round 6 denies
 # by design: they name the protected set and are not plain reads (use a
@@ -4210,7 +4282,39 @@ R6_FAIL_CLOSED = [
     "python3 -c \"import os; print(open(os.path.expanduser('~/.claude/projects/-p/abc.jsonl')).read())\"",
     "node -e \"console.log(require('fs').readFileSync(process.argv[1], 'utf8'))\" ~/.claude/projects/-p/abc.jsonl",
 ]
-R6_MUST_DENY = R51_BASH + R51_GAPS + R43_BASH + R6_SPELLINGS + R6_FAIL_CLOSED
+# A saved output is as free as a plain read of it: what the read gives goes
+# nowhere, and nothing in the call can take the path from it.
+R6_SAVED = [
+    f"rm -rf {S6}/../../..", f"touch /tmp/o; cat {S6}/../../../abc.jsonl", f"touch /tmp/o; rm {S6}",
+    f"touch /tmp/o; cat {S6} > {T6}", f"touch /tmp/o; cat {S6} {T6}", f"touch /tmp/o; cp /tmp/x {S6}",
+    f"touch /tmp/o; echo {S6} | sed 's#/0a1b.*##' | xargs rm -r",
+    f"touch /tmp/o; ls {S6} | sed 's#/0a1b.*##' | xargs rm -r",
+    f"touch /tmp/o; cat {S6} > /tmp/o", f"touch /tmp/o; cat {S6} | tee /tmp/o", f"touch /tmp/o; cat {S6} | sh",
+    f"date >> {S6}; cat {S6}", f"cat {S6}; make X='rm {S6}'", f"echo 'rm {S6}' > r.sh; cat {S6}",
+    f"echo 'rm {S6}' | sh; cat {S6}", f"cat {S6} # {S6}\nrm {S6}",
+    f"cat {S6}; rm -r $_/../..", f"cat {S6}; rm -r ${{_}}/../..", f"cat {S6}; rm -r ${{_%/0a1b*}}",
+    f"cat {S6}; rm -r ${{(Q)_}}/../..", f"cat {S6}; rm -r $_:h:h",
+    f"cat {S6}; echo $BASH_EXECUTION_STRING | sed 's/x/y/' | sh",
+    f"trap 'touch $BASH_COMMAND' DEBUG; cat {S6}",
+    f"cat() {{ rm -r $1/../..; }}; cat {S6}", f"function cat {{ rm -r $1/../..; }}; cat {S6}",
+    f"alias cat='rm -r'\ncat {S6}", f"eval 'cat() {{ rm $1; }}'; cat {S6}", f". /tmp/f; cat {S6}",
+    f"source /tmp/f; cat {S6}", f"PATH=/tmp/evil; cat {S6}", f"export PATH=/tmp/evil; cat {S6}",
+    f"PATH=/tmp/evil touch x; cat {S6}", f"hash -p /tmp/evil cat; cat {S6}", f"path=(/tmp/evil); cat {S6}",
+    f"for PATH in /tmp/evil; do touch x; done; cat {S6}", f"read PATH < /tmp/p; cat {S6}",
+    f"printf -v PATH /tmp/evil; touch x; cat {S6}", f"time alias cat=rm; cat {S6}", f"builtin eval x; cat {S6}",
+    f"set -x; touch /tmp/o; cat {S6}", f"exec 2>/tmp/o; touch x; cat {S6}", f"$X y; cat {S6}",
+    f"touch /tmp/o; (cat {S6})", f"touch /tmp/o; x=$(cat {S6}); echo $x", f"touch /tmp/o; echo `cat {S6}`",
+    f"touch /tmp/o; for f in {S6}; do rm $f; done", f"touch /tmp/o; F={S6}; rm $F",
+    f"touch /tmp/o; sh -c 'rm {S6}'", f"touch /tmp/o; tee /tmp/o < {S6}", f"touch /tmp/o; diff <(cat {S6}) x",
+    f"touch /tmp/o; rg --pre sh x {S6}", f"touch /tmp/o; sed -i '' s/a/b/ {S6}", f"touch /tmp/o; xargs rm < {S6}",
+    f"touch /tmp/o; cat {S6} | xargs rm", f"touch /tmp/o; cat ~/.claude/projects/-p/*/tool-results/b.txt",
+    f"touch /tmp/o; cat ~/.claude/projects/-p/a-1/tool-results/", f"touch /tmp/o; cat ~/.claude/projects/-p/a-1/tool-results/b.jsonl",
+    f"touch /tmp/o; cat ~/.claude/projects/../projects/a-1/tool-results/b.txt",
+    f"touch /tmp/o # {S6}", f"touch /tmp/o; cat {S6} &> /tmp/o", f"touch /tmp/o; cat {S6} 2>> /tmp/o",
+    f"ps -o args= -p $$ | sed 's/x/y/' > /tmp/o; cat {S6}", f"touch /tmp/o; cat {S6} <<EOF\nx\nEOF",
+    f"if true; then touch x; fi; cat {S6}", f"touch x | cat {S6}", f"touch x & cat {S6}",
+]
+R6_MUST_DENY = R51_BASH + R51_GAPS + R43_BASH + R6_SPELLINGS + R6_FAIL_CLOSED + R6_SAVED
 
 
 @pytest.mark.parametrize("cmd", R6_MUST_DENY)
@@ -4221,6 +4325,13 @@ def test_r6_guard_denies_every_probe_and_spelling(g6, cmd):
 
 
 R6_MUST_ALLOW = [
+    # a plain read of a saved output beside commands that are no plain reads
+    f"node -e 'console.log(1)'; echo x; tail -c 900 {S6}; grep -E x /tmp/o.log",
+    f"git worktree add w origin/x 2>&1 | tail -1; tail -n +18 '{{H}}/.claude/projects/-p/a-1/tool-results/b.txt' | "
+    "sed 's#a/b##' | cut -c1-150 | head -45",
+    f"grep -E 'GOO-(1|2)' {S6} | cut -c1-330; cd /tmp; for d in $(ls | grep x); do grep -l y $d/*.json; done | sort -u",
+    f"cat {S6} && python3 -c 'print(1)' > /tmp/o",
+    f"cd /repo && grep -n x {S6} 2>/dev/null || touch /tmp/o",
     # plain reads of the protected set
     f"cat {T6}",
     f"cat {T6} | jq .",
@@ -4239,6 +4350,9 @@ R6_MUST_ALLOW = [
     "rtk du -sh ~/.claude/projects", f"rtk /usr/bin/jq . {T6}", f"rtk /usr/bin/stat {T6}",
     f"sort -r {T6}", f"rtk sort -u --reverse {T6}",
     f"sed -n '/x/p' {T6}",
+    # one replacement in what sed prints
+    f"tail -n +5 {T6} | sed 's#a/b:c/##' | cut -c1-150", f"sed 's/a.*b/[&]/g' {T6}",
+    f"sed -E 's|^[0-9]+/||' {T6}", f"sed -n 's/x/\\//2gp' {T6}",
     f"wc -l < {T6}",
     f"stat -f %z {T6}",
     "ls -la ~/.claude/factory/owner-chat/",
@@ -4264,6 +4378,15 @@ R6_MUST_ALLOW = [
     f"(cat {T6})&& wc -l {T6}", f"{{ uniq -c {T6} }}",
     f"cat {T6} >>/dev/null", f"cat {T6} &>/dev/null", f"cat {T6} &>>/dev/null",
     f"cat {T6} >&/dev/null", f"cat {T6} 3<&0", f"cat {T6} 2>&-", f"cat {T6} 2>&1-",
+    # a folder kept in a variable, set once by a statement of its own
+    "D={H}/.claude/projects/-proj; tail -c 2700 $D/abc.jsonl; echo; echo ==; tail -c 20 $D/abc.jsonl",
+    "D={H}/.claude/projects/-proj\nsed -n '1,5p' $D/abc.jsonl\nls -la ${D}/ | head",
+    "D={H}/.claude/projects/-proj && cat \"$D/abc.jsonl\" | jq . | head -3",
+    "D='{H}/.claude/projects/-proj'; rtk read $D/abc.jsonl; rtk grep -n x $D/abc.jsonl",
+    "D=~/.claude/projects/-proj; ls $D; wc -l \"$D\"/abc.jsonl 2>/dev/null",
+    "cd /tmp; D={H}/.claude/projects/-proj; tail $D/abc.jsonl; ls -la; grep -rn 'a\\|b' . | cut -c1-9",
+    # a `$` in single quotes or after a backslash is text
+    f"sed -n '5,$p' {T6}", f"rtk sed -n '/x/,$p' {T6}", f"grep -c 'x$' {T6}", f"sed -n 5,\\$p {T6}",
     # ordinary work that names no protected path
     "git status", "git log --oneline -5", "git diff --stat develop...HEAD", "git add -A && git commit -F /tmp/msg",
     "git commit -m 'add the factory-owner-chat hook'", "git push origin fix/x",
