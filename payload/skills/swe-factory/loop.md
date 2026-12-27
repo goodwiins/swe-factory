@@ -73,8 +73,9 @@ A1. **Resume first.** `F active [--slot K]` (it hands you the job's lease;
    1. `~/.claude/factory/bin/factory-job-session open <id>`, as its own Bash
       call, while this session holds the job's lease (never `F release` it
       first). It opens a workspace with a Claude agent for the job in the
-      job's repo, or uses the job's agent when it still exists, hands the
-      lease over (`F handoff <id>`) and sends the agent
+      job's worktree (in the job's repo when it has no usable worktree),
+      or uses the job's agent when it still exists, hands the lease over
+      (`F handoff <id>`) and sends the agent
       `/swe-factory resume <id> --unattended`. That session takes the lease
       with `F claim <id>` and drives the job. It prints one JSON line
       (`agent`, `action`, `why`):

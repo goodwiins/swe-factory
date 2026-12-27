@@ -3,10 +3,11 @@
 
 The loop (`/swe-factory next`) no longer drives a job itself. When it holds a
 job's lease it runs `factory-job-session open <job>`. That opens a herdr
-workspace with a Claude agent for the job, or reuses the job's agent when it
-still exists, hands the job's lease over (`F handoff <job>`: the job stays
-held, and keeps its parallel slot, until the job's session claims it) and
-sends the agent the one fixed prompt `/swe-factory resume <job> --unattended`.
+workspace with a Claude agent for the job, in the job's worktree (or its repo's
+checkout when it has no usable one), or reuses the job's agent when it still
+exists, hands the job's lease over (`F handoff <job>`: the job stays held, and
+keeps its parallel slot, until the job's session claims it) and sends the
+agent the one fixed prompt `/swe-factory resume <job> --unattended`.
 The job's session takes the lease (`F claim`), drives the job until it parks
 and then stays open, so the owner can read it, for PARKED_GRACE (24 hours)
 after the watchdog first sees the job parked. When the job comes back
@@ -431,14 +432,37 @@ def shown(path) -> str:
     return repr(text if len(text) <= PATH_SHOWN else text[:PATH_SHOWN - 3] + "...")
 
 
+def job_worktree(job: str, repo: Path):
+    """The job's recorded worktree, or None when it has no usable one: `show`
+    fails, or the path is not a folder inside `repo`'s own worktrees folder,
+    links resolved (GOO-899: never another repo's checkout)."""
+    rc, out = helper("--read-only", "show", job)
+    if rc != 0:
+        return None
+    try:
+        path = json.loads(out).get("worktree")
+    except (ValueError, AttributeError):
+        return None
+    if not (isinstance(path, str) and path.startswith("/") and ".." not in path.split("/")):
+        return None
+    got = Path(path)
+    try:
+        root = (repo / ".claude" / "worktrees").resolve(strict=True)
+        usable = got.is_dir() and root in got.resolve(strict=True).parents
+    except (OSError, RuntimeError, ValueError):   # Python 3.9: a link loop is a RuntimeError
+        return None
+    return got if usable else None
+
+
 def job_cwd(job: str):
-    """A new session's working folder: (the job's repo checkout, from its
-    profile's `path`, 0, ""), or (None, exit code, why). GOO-899: there is
-    no fallback. A profile that does not load (the helper's exit 2), or a
-    `path` that names no folder on this Mac, is exit 2: a session opened in
-    another repo's checkout (it used to be NOUS's) would drive the job
-    there. The helper not answering (Linear down, a timeout) or failing in
-    any other way (a crash) is exit 4, as for its other calls."""
+    """A new session's working folder: (the job's worktree, or its repo
+    checkout when it has no usable one, 0, ""), or (None, exit code, why).
+    The checkout is the `path` of the job's profile. GOO-899: there is no
+    fallback to another repo. A profile that does not load (the helper's
+    exit 2), or a `path` that names no folder on this Mac, is exit 2: a
+    session opened in another repo's checkout (it used to be NOUS's) would
+    drive the job there. The helper not answering (Linear down, a timeout)
+    or failing in any other way (a crash) is exit 4, as for its other calls."""
     rc, out = helper("--read-only", "profile", job)
     if rc is None:
         return None, 4, f"factory profile failed: {out}"
@@ -463,7 +487,7 @@ def job_cwd(job: str):
                          f"({e.strerror or type(e).__name__})")
     if not there:
         return None, 2, f"job {job}: its repo folder {shown(path)} is not on this Mac"
-    return got, 0, ""
+    return (job_worktree(job, got) or got), 0, ""
 
 
 def hand_over(job: str):

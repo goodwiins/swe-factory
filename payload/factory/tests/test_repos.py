@@ -1356,6 +1356,54 @@ def test_gc_keeps_worktrees_outside_the_job_profile(fx, monkeypatch, apply):
         assert any(a.startswith(f"remove worktree {wt.name}") for a in acts), acts
 
 
+def gc_two_merged_jobs(fx, monkeypatch, apply):
+    """gc over merged jobs `open` and `plain`: (names removed, its lines)."""
+    root = F.profile_values("swe-factory")["WORKTREES"]
+    for name in ("open", "plain"):
+        (root / name).mkdir(parents=True, exist_ok=True)
+        put_job(fx, name, "swe-factory", phase="merged")
+        F.local_path(name).write_text(json.dumps({"worktree": str(root / name)}))
+    removed = []
+
+    def run(argv, **kwargs):
+        assert argv[:3] == ["git", "worktree", "remove"]
+        removed.append(Path(argv[-1]).name)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(F.subprocess, "run", run)
+    monkeypatch.setattr(F, "gc_verify", lambda by_id, apply: [])
+    jobs, acts = F.all_jobs(), []
+    with F.gc_git_soft():
+        F.gc_worktrees(jobs, {d["id"]: d for d in jobs}, apply, acts)
+    return sorted(removed), acts
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_gc_keeps_the_worktree_of_a_job_with_a_recorded_session(fx, monkeypatch, apply):
+    """GOO-1067: the watchdog runs gc before close-finished, so a finished
+    job's session may still be open in its worktree."""
+    record = fx / "job-sessions.json"
+    record.write_text(json.dumps({"version": 1, "jobs": {"open": {"agent": "fjob-open"}}}))
+    removed, acts = gc_two_merged_jobs(fx, monkeypatch, apply)
+    assert removed == (["plain"] if apply else [])
+    assert "keep worktree open: its session is still open" in acts
+    assert any(a.startswith("remove worktree plain") for a in acts), acts
+    # close-finished closed the session and dropped its record.
+    record.write_text(json.dumps({"version": 1, "jobs": {}}))
+    removed, acts = gc_two_merged_jobs(fx, monkeypatch, apply)
+    assert removed == (["open", "plain"] if apply else [])
+    assert any(a.startswith("remove worktree open") for a in acts), acts
+
+
+@pytest.mark.parametrize("text", [
+    None, "{", "[]", '{"jobs": [1]}', '{"jobs": {"open": 1}}', '{"jobs": {"open": {}}}',
+    '{"jobs": {"open": {"agent": 1}}}'])
+def test_gc_with_no_readable_session_record_removes_as_before(fx, monkeypatch, text):
+    if text is not None:
+        (fx / "job-sessions.json").write_text(text)
+    assert gc_two_merged_jobs(fx, monkeypatch, True)[0] == ["open", "plain"]
+
+
 # -------------------------------------------------------------- lenses --
 
 def test_swe_factory_jobs_get_no_ui_ux_or_verify_lens(fx):

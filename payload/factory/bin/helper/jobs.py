@@ -2343,15 +2343,35 @@ def gc_verify(by_id: dict, apply: bool) -> list[str]:
     return acts
 
 
+def recorded_sessions() -> set[str]:
+    """The ids of the jobs with a session that factory-job-session recorded
+    and has not closed yet. A record that cannot be read counts as none, as
+    in its read_state()."""
+    try:
+        got = json.loads((FACTORY / "job-sessions.json").read_text())
+    except (OSError, ValueError):
+        return set()
+    jobs = got.get("jobs") if isinstance(got, dict) else None
+    if not isinstance(jobs, dict):
+        return set()
+    return {k for k, v in jobs.items() if isinstance(v, dict) and isinstance(v.get("agent"), str)}
+
+
 def gc_worktrees(jobs: list[dict], by_id: dict, apply: bool, acts: list[str]) -> None:
     """gc's worktree part: finished jobs' worktrees, old canary and review
     worktrees, then the verifier's leftovers. Runs inside gc_git_soft(): in
     modes shadow and on a busy git.lock keeps a worktree for the next run
     (a `keep ...: lock busy` line), never an exit 5, and only the first
-    busy lock is waited for."""
+    busy lock is waited for. GOO-1067: a finished job's session may still be
+    open in its worktree, because the watchdog closes sessions after gc; the
+    worktree stays until the session's record is gone."""
+    open_sessions = recorded_sessions()
     for d in jobs:
         wt = Path(d.get("worktree") or "/nonexistent")
         if d.get("phase") in DONE and wt.is_dir():
+            if d.get("id") in open_sessions:
+                acts.append(f"keep worktree {wt.name}: its session is still open")
+                continue
             _gc_job_worktree(d, wt, apply, acts)
     for name in profile_names():
         try:

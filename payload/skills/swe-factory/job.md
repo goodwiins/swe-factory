@@ -805,8 +805,8 @@ or head, or a finding count greater than at the first authorized repair.
 6. Report: `Factory job <id>: draft PR #<n> <url>. Rounds: <N>. Hand to
    /nous-merge-loop when ready.`
 
-`F gc` (run by the watchdog) removes the worktree and venv after the PR
-merges or closes.
+`F gc` (run by the watchdog) removes the venv after the PR merges or
+closes, and the worktree once the job's session has closed too.
 
 ### Escalating: step 7 is in `reference.md`
 

@@ -63,6 +63,8 @@ class World:
         self.profile = profile        # `factory profile <job>`'s `path`, or None: exit 2
         self.profile_rc = 2           # `factory profile <job>`'s exit when `profile` is None
         self.profile_err = "factory: no repo profile 'gone' (/x/repos/gone.json)"
+        self.show_out = json.dumps({"worktree": None})   # `factory show <job>`; None: a timeout
+        self.show_rc = 0
         self.calls: list[list[str]] = []
         self.timeouts: list = []      # each call's timeout, in `calls` order
         self.n = 0
@@ -104,6 +106,10 @@ class World:
             if self.profile is None:
                 return subprocess.CompletedProcess(argv, self.profile_rc, "", self.profile_err + "\n")
             return subprocess.CompletedProcess(argv, 0, json.dumps({"path": self.profile}), "")
+        if argv[1:3] == ["--read-only", "show"] and len(argv) == 4:
+            if self.show_out is None:
+                raise subprocess.TimeoutExpired(argv, kw["timeout"])
+            return subprocess.CompletedProcess(argv, self.show_rc, self.show_out, "")
         if argv[1:] == ["--read-only", "list", "--json"]:
             # GOO-891: the JSON form, as cmd_list prints it.
             out = json.dumps({"offline": "test" if self.list_rc == 4 else None, "jobs": [
@@ -367,7 +373,8 @@ def test_open_hands_the_lease_over_just_before_the_prompt(js, monkeypatch, capsy
     w = World()
     opened(js, w, monkeypatch, capsys)
     assert w.helper_calls() == [["parallel"], ["--read-only", "list", "--json"],
-                                ["--read-only", "profile", JOB], ["handoff", JOB]]
+                                ["--read-only", "profile", JOB],
+                                ["--read-only", "show", JOB], ["handoff", JOB]]
     i = next(i for i, c in enumerate(w.calls) if c[1:2] == ["handoff"])
     later = [c[1:] for c in w.calls[i + 1:] if c[0] == "herdr"]
     assert later == [["agent", "prompt", name_of(js), PROMPT],
@@ -418,6 +425,42 @@ def test_a_new_session_opens_in_the_jobs_repo(js, monkeypatch, capsys):
     assert code == 0 and w.acts()[0][5] == nous_dir(js) == str(js.HOME / "development" / "RAG_system")
 
 
+def test_a_new_session_opens_in_the_jobs_worktree(js, monkeypatch, capsys):
+    """GOO-1067: herdr's branch row then shows the job's branch."""
+    wt = Path(nous_dir(js)) / ".claude" / "worktrees" / f"factory-{JOB}"
+    wt.mkdir(parents=True)
+    w = World()
+    w.show_out = json.dumps({"worktree": str(wt)})
+    code, got = opened(js, w, monkeypatch, capsys)
+    assert code == 0 and got["action"] == "started"
+    assert w.acts()[0][:6] == ["workspace", "create", "--label", name_of(js), "--cwd", str(wt)]
+
+
+@pytest.mark.parametrize("case", [
+    "null", "missing", "relative", "dots", "number", "root", "other repo", "link", "too long",
+    "bad json", "not an object", "exit 4", "timeout"])
+def test_no_usable_worktree_opens_in_the_jobs_repo(js, monkeypatch, capsys, case):
+    """GOO-1067: a worktree that is not a folder inside the repo's own
+    worktrees folder is never used (GOO-899: no other repo's checkout), and
+    a failed `show` does not stop the session."""
+    root = Path(nous_dir(js)) / ".claude" / "worktrees"
+    good, other = root / "good", js.HOME / "development" / "other"
+    good.mkdir(parents=True)
+    other.mkdir()
+    (root / "link").symlink_to(other)
+    w = World()
+    path = {"null": None, "missing": str(root / "gone"), "relative": "good",
+            "dots": f"{root}/x/../good", "number": 7, "root": str(root), "other repo": str(other),
+            "link": str(root / "link"), "too long": str(root / ("x" * 300))}.get(case, str(good))
+    w.show_out = {"bad json": "{", "not an object": "[]", "timeout": None}.get(
+        case, json.dumps({"worktree": path}))
+    w.show_rc = 4 if case == "exit 4" else 0
+    code, got = opened(js, w, monkeypatch, capsys)
+    assert code == 0 and got["action"] == "started"
+    assert ["--read-only", "show", JOB] in w.helper_calls()
+    assert w.acts()[0][5] == nous_dir(js)
+
+
 @pytest.mark.parametrize("profile, why", [
     (None, "its repo profile does not load (no repo profile 'gone' (/x/repos/gone.json))"),
     ("~/development/gone", "its repo folder '~/development/gone' is not on this Mac"),
@@ -437,6 +480,7 @@ def test_a_job_whose_profile_does_not_load_gets_no_session(js, monkeypatch, caps
                                      "why": f"job {JOB}: {why}"}, dry
         assert w.acts() == [] and not js.STATE.exists()
         assert ["handoff", JOB] not in w.helper_calls()
+        assert ["--read-only", "show", JOB] not in w.helper_calls()
         assert ["workspace", "create"] not in [c[:2] for c in w.herdr_calls()]
 
 
@@ -495,6 +539,7 @@ def test_an_existing_workspace_needs_no_profile(js, monkeypatch, capsys):
     code, got = opened(js, w, monkeypatch, capsys)
     assert code == 0 and got["action"] == "started"
     assert ["--read-only", "profile", JOB] not in w.helper_calls()
+    assert ["--read-only", "show", JOB] not in w.helper_calls()
 
 
 def test_open_never_makes_a_second_agent_for_a_job(js, monkeypatch, capsys):
@@ -688,7 +733,8 @@ def test_mode_on_leaves_the_count_to_the_helper(js, monkeypatch, capsys):
     w = World(mode="on", jobs={JOB: ("build", "free"), JOB2: ("review", "other")})
     code, got = opened(js, w, monkeypatch, capsys)
     assert code == 0 and got["action"] == "started"
-    assert w.helper_calls() == [["parallel"], ["--read-only", "profile", JOB], ["handoff", JOB]]
+    assert w.helper_calls() == [["parallel"], ["--read-only", "profile", JOB],
+                                ["--read-only", "show", JOB], ["handoff", JOB]]
 
 
 def test_a_failed_list_sends_nothing(js, monkeypatch, capsys):
