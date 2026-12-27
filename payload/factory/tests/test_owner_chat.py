@@ -4414,6 +4414,33 @@ def test_r6_guard_allows_plain_reads_and_ordinary_work(g6, cmd):
     assert G.verdict(_fill(cmd, g6), str(g6 / "development" / "RAG_system")) is None, cmd
 
 
+@pytest.mark.parametrize("cmd", [
+    "cd {0}; rm abc.jsonl", "pushd {0}; rm abc.jsonl", "ls {0}; cd {0} && rm abc.jsonl",
+    "touch /tmp/o; cat {0}",
+])
+@pytest.mark.parametrize("link", ["file", "folder", "chat"])
+def test_r6_a_linked_saved_output_is_no_saved_output(g6, cmd, link):
+    """The name of a saved output may be a link to the chats' folder, or to
+    a chat, or lie in a linked folder."""
+    chats = g6 / ".claude/projects/-proj"
+    out = chats / "0a1b-2c/tool-results/b1x.txt"
+    if link == "folder":
+        out.parent.parent.mkdir()
+        (chats / "far").mkdir()
+        (chats / "far/b1x.txt").symlink_to(chats)
+        out.parent.symlink_to(chats / "far")
+    else:
+        out.parent.mkdir(parents=True)
+        out.symlink_to(chats if link == "file" else chats / "abc.jsonl")
+    assert G.verdict(cmd.format(S6), "/tmp"), cmd
+
+
+def test_r6_no_cd_into_a_saved_output(g6):
+    assert G.verdict(f"cd {S6}; rm abc.jsonl", "/tmp")
+    assert G.verdict(f"pushd {S6}; rm abc.jsonl", "/tmp")
+    assert G.verdict(f"touch /tmp/o; cat {S6}", "/tmp") is None
+
+
 def test_r6_hook_cwd_inside_the_protected_set(g6):
     """A session whose folder is a project folder: a relative write is a
     mention; a plain relative read is not denied."""

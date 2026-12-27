@@ -238,7 +238,7 @@ import sys
 import threading
 import unicodedata
 import urllib.parse
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 FACTORY = Path.home() / ".claude" / "factory"
 LOG = FACTORY / "logs" / "gh-guard.log"  # tests patch this
@@ -4753,11 +4753,11 @@ PY_FOLDER_STEPS = {"resolve", "absolute", "parent", "parents", "joinpath", "as_p
                    "dirname", "abspath", "realpath", "normpath", "fspath", "path", "Path"}
 
 
-def py_named_folder(code: str, folder: str, line: int) -> str | None:
-    """The folder the one sys.path.insert or append on this line adds, when
-    names the code sets once lead to it from __file__ (`ROOT =
-    Path(__file__).resolve().parents[2]`, then `str(ROOT / "src")`); None
-    when a step is another, or a name may hold something else."""
+@functools.lru_cache(maxsize=None)
+def py_names(code: str) -> tuple | None:
+    """For py_named_folder(), once per code: its nodes, how often it gives each
+    name a value, the values, and what it imports. None when a name may
+    hold something else than the code shows."""
     import ast
     if PY_REBINDS.search(re.sub(r"""__name__\s*==\s*(['"])__main__\1""", "", code)):
         return None
@@ -4768,6 +4768,7 @@ def py_named_folder(code: str, folder: str, line: int) -> str | None:
     bound: dict = {}  # how often the code gives each name a value
     sets: dict = {}
     imported = set()
+    modules: dict = {}  # how often `import os` or `import os.path` binds os
     for n in nodes:
         if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
             bound[n.id] = bound.get(n.id, 0) + 1
@@ -4780,6 +4781,8 @@ def py_named_folder(code: str, folder: str, line: int) -> str | None:
             imported |= {a.name for a in n.names if not a.asname}
         elif isinstance(n, ast.Import):
             imported |= {a.name.split(".")[0] for a in n.names if not a.asname}
+            for top in (a.name.split(".")[0] for a in n.names):
+                modules[top] = modules.get(top, 0) + 1
         if isinstance(n, ast.Assign) and len(n.targets) == 1:
             sets[getattr(n.targets[0], "id", None)] = n.value
         elif isinstance(n, ast.AnnAssign) and n.value:
@@ -4792,93 +4795,112 @@ def py_named_folder(code: str, folder: str, line: int) -> str | None:
                     if isinstance(text, str):
                         top = text.split(".")[0]
                         bound[top] = bound.get(top, 0) + 1
+    return nodes, bound, sets, imported, modules
+
+
+def py_named_folder(code: str, file: str, line: int) -> tuple[str | None, str]:
+    """The folder the one sys.path.insert or append on this line adds, when
+    names the code sets once lead to it from __file__, here file (`ROOT =
+    Path(__file__).resolve().parents[2]`, then `str(ROOT / "src")`); None
+    when a step is another, or a name may hold something else. With it, how
+    the line runs: in order, "called" (in a function) or "again" (in a loop)."""
+    import ast
+    names = py_names(code)
+    if names is None:
+        return None, ""
+    nodes, bound, sets, imported, modules = names
 
     def is_name(n, name: str, times: int) -> bool:
         return isinstance(n, ast.Name) and n.id == name and bound.get(name, 0) == times
 
-    def is_module(n, name: str) -> bool:  # `import os` and `import os.path` both bind os
+    def is_module(n, name: str) -> bool:
         return isinstance(n, ast.Name) and n.id == name and name in imported and \
-            bound.get(name) == sum(
-                a.name.split(".")[0] == name for i in nodes if isinstance(i, ast.Import)
-                for a in i.names)
+            bound.get(name) == modules.get(name)
 
-    def value(n, seen: tuple = ()) -> str | None:
+    left = [100]  # steps: names may lead round, or to each other many times over
+
+    def value(n) -> str | PurePosixPath | None:  # as Python: text, or a Path
+        left[0] -= 1
+        if left[0] < 0:
+            return None
         if is_name(n, "__file__", 0):
-            return os.path.join(folder, "__file__")
+            return file
         if isinstance(n, ast.Name):
-            return value(sets[n.id], (*seen, n.id)) if n.id in sets and n.id not in (
-                "__file__", *seen) and bound[n.id] == 1 else None
+            return value(sets[n.id]) if n.id in sets and n.id != "__file__" and \
+                bound[n.id] == 1 else None
         if isinstance(n, ast.Constant):
             return n.value if isinstance(n.value, str) else None
         if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Div):
-            return joined([n.left, n.right], seen)
+            return joined(PurePosixPath, [n.left, n.right])
         if isinstance(n, ast.Attribute) and n.attr == "parent":
-            return up(value(n.value, seen), 1)
+            got = value(n.value)
+            return got.parent if isinstance(got, PurePosixPath) else None
         if isinstance(n, ast.Subscript) and isinstance(n.value, ast.Attribute) and \
                 n.value.attr == "parents":
-            k = getattr(n.slice, "value", None)
-            return up(value(n.value.value, seen), k + 1) if type(k) is int else None
+            got, k = value(n.value.value), getattr(n.slice, "value", None)
+            return got.parents[k] if isinstance(got, PurePosixPath) and type(k) is int and \
+                k < len(got.parents) else None
         if not isinstance(n, ast.Call) or n.keywords:
             return None
         f, args = n.func, n.args
         if is_name(f, "Path", 1) and "Path" in imported or isinstance(f, ast.Attribute) and \
                 f.attr == "Path" and is_module(f.value, "pathlib"):
-            return joined(args, seen)
+            return joined(PurePosixPath, args)
         if is_name(f, "str", 0) and len(args) == 1:
-            return value(args[0], seen)
+            return joined(os.path.join, args)
         if not isinstance(f, ast.Attribute):
             return None
         if f.attr == "fspath" and is_module(f.value, "os") and len(args) == 1:
-            return value(args[0], seen)
+            return joined(os.path.join, args)
         if isinstance(f.value, ast.Attribute) and f.value.attr == "path" and \
                 is_module(f.value.value, "os"):
             if f.attr == "join":
-                return joined(args, seen)
-            got = value(args[0], seen) if len(args) == 1 else None
-            return up(got, 1) if f.attr == "dirname" else real(got) if f.attr == "realpath" \
-                else got if f.attr in ("abspath", "normpath") else None
-        got = value(f.value, seen)
+                return joined(os.path.join, args)
+            got = value(args[0]) if len(args) == 1 else None
+            if f.attr == "dirname":
+                return got and os.path.dirname(got)
+            return None if not got or not os.path.isabs(got) else os.path.realpath(got) if \
+                f.attr == "realpath" else os.path.normpath(got) if \
+                f.attr in ("abspath", "normpath") else None
+        got = value(f.value)
+        if not isinstance(got, PurePosixPath) or not got.is_absolute():
+            return None  # text, or from the folder of the call
         if f.attr == "joinpath":
-            return joined([f.value, *args], seen)
-        return None if args else real(got) if f.attr == "resolve" else got if f.attr in (
-            "absolute", "as_posix") else None
+            return joined(PurePosixPath, [f.value, *args])
+        return None if args else PurePosixPath(os.path.realpath(got)) if f.attr == "resolve" \
+            else got if f.attr == "absolute" else str(got) if f.attr == "as_posix" else None
 
-    def joined(parts: list, seen: tuple) -> str | None:
-        got = [value(p, seen) for p in parts]
-        return os.path.join(*got) if got and None not in got else None
-
-    def up(path: str | None, times: int) -> str | None:
-        for _ in range(min(times, 64)):
-            path = path and os.path.dirname(path)
-        return path
-
-    def real(path: str | None) -> str | None:
-        return path and os.path.realpath(path)
+    def joined(how, parts: list):
+        got = [value(p) for p in parts]
+        return how(*got) if got and None not in got else None
 
     adds = [n for n in nodes if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
             and n.func.attr in ("insert", "append") and isinstance(n.func.value, ast.Attribute)
             and n.func.value.attr == "path" and n.lineno == line]
     if len(adds) != 1 or adds[0].keywords or len(adds[0].args) != (
             2 if adds[0].func.attr == "insert" else 1):
-        return None
-    got = value(adds[0].args[-1])
-    return got if got and os.path.isabs(got) else None
+        return None, ""
+    around = [n for n in nodes if isinstance(n, (ast.stmt, ast.expr)) and
+              n.lineno <= line <= n.end_lineno]
+    runs = "again" if any(isinstance(n, (ast.For, ast.AsyncFor, ast.While, ast.ListComp, ast.SetComp,
+                                         ast.DictComp, ast.GeneratorExp)) for n in around) else \
+        "called" if any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
+                        for n in around) else ""
+    try:  # the folder itself: Python opens it through each link and `..`
+        got = value(adds[0].args[-1])
+        return os.path.realpath(got) if got and os.path.isabs(got) else None, runs
+    except (OSError, ValueError):
+        return None, ""
 
 
-def through_link(path: str, real: str, here: str | None) -> bool:
-    """Does path lead over a link to real, below the folder the call runs in?
-    Then __file__ and resolve() name two places."""
-    path, here = os.path.normpath(path), os.path.normpath(here or "/")
-    if path.startswith(here.rstrip("/") + "/"):
-        path = os.path.join(os.path.realpath(here), os.path.relpath(path, here))
-    return real not in (path, "/private" + path)  # macOS: /tmp, /var
-
-
-def py_path_bases(code: str, folder: str, linked: bool = False) -> tuple[list[str], bool]:
+def py_path_bases(code: str, folder: str, files: tuple = ()) -> tuple[list[str], bool]:
     """Review round 3: the folders Python code adds to its import path (a
     literal; one built from __file__: the code's folder, its parent and the
-    literal parts joined to it), and whether it adds one the guard cannot read."""
+    literal parts joined to it), and whether it adds one the guard cannot read.
+    files: how __file__ may spell the code's own file; a folder must be the
+    same from each."""
     bases, unknown = [], False
+    named = []  # per folder named by names: line, how it runs, itself, how many came before
     if not PY_PATH_ANY.search(code):
         return bases, False
     for m in PY_PATH_ANY.finditer(code):
@@ -4893,11 +4915,49 @@ def py_path_bases(code: str, folder: str, linked: bool = False) -> tuple[list[st
                       *(os.path.join(folder, q[1]) for q in parts if q[1]),
                       *(os.path.join(os.path.dirname(folder), q[1]) for q in parts if q[1])]
         else:
-            named = None if linked else py_named_folder(
-                code, folder, code.count("\n", 0, m.start()) + 1)
-            bases += [named] if named else []
-            unknown = unknown or not named
+            line_no = code.count("\n", 0, m.start()) + 1
+            (got, runs), *others = [py_named_folder(code, f, line_no)
+                                    for f in (os.path.join(folder, "__file__"), *files)]
+            got = got if all(o[0] == got for o in others) else None
+            named.append((line_no, runs, got, len(bases)))
+            bases += [got] if got else []
+            unknown = unknown or not got
+            if len(named) > 20:  # each takes a look at the whole code
+                return bases, True
+    # A local module imported before that line may change what Path or os.path
+    # gives. In a function, the rest of the code may run first, but not what it
+    # imports from the folder itself.
+    for line_no, runs, got, n in named:
+        files = py_module_files(code, [folder, *bases]) if runs == "again" else py_module_files(
+            "\n".join(code.split("\n")[:line_no]), [folder, *bases[:n]])
+        if runs == "called":
+            files += py_module_files(code, [folder, *(b for b in bases if b != got)])
+        unknown = unknown or any(os.path.lexists(f) for f in files)
     return list(dict.fromkeys(os.path.normpath(b) for b in bases)), unknown
+
+
+def py_module_files(code: str, bases: list[str]) -> list[str]:
+    """module_candidates() of Python code that imports from these folders,
+    its own first."""
+    out: list = []
+    mods: list = []
+    for m in PY_IMPORT.finditer(code):
+        mods += [x.split()[0] for x in (m.group(1) or "").split(",") if x.split()] if \
+            m.group(1) else [m.group(2)]
+    mods += [m.group(2) for m in PY_DYN_MOD.finditer(code)]
+    for mod, base0 in ((m, b) for m in mods for b in bases):
+        dots = len(mod) - len(mod.lstrip("."))
+        base = base0
+        for _ in range(max(dots - 1, 0)):
+            base = os.path.dirname(base)
+        parts = [p for p in mod.lstrip(".").split(".") if p]
+        for n in range(len(parts), 0, -1):
+            stem = os.path.join(base, *parts[:n])
+            out += [stem + ".py", os.path.join(stem, "__init__.py")]
+        if dots and not parts:
+            out.append(os.path.join(base, "__init__.py"))
+    return out + [os.path.join(bases[0], os.path.expanduser(m.group(2)))
+                  for m in PY_DYN_PATH.finditer(code)]
 
 
 def module_candidates(code: str, lang: str, folder: str | None) -> list[str]:
@@ -4909,27 +4969,9 @@ def module_candidates(code: str, lang: str, folder: str | None) -> list[str]:
         return []
     out: list = []
     if lang == "py":
-        mods: list = []
-        for m in PY_IMPORT.finditer(code):
-            mods += [x.split()[0] for x in (m.group(1) or "").split(",") if x.split()] if \
-                m.group(1) else [m.group(2)]
-        mods += [m.group(2) for m in PY_DYN_MOD.finditer(code)]
         # review round 3: a folder the code puts on sys.path (sys.path.insert(0, 'd'),
         # site.addsitedir('d')): its modules are imported as the folder's are
-        bases = [folder, *py_path_bases(code, folder)[0]]
-        for mod, base0 in ((m, b) for m in mods for b in bases):
-            dots = len(mod) - len(mod.lstrip("."))
-            base = base0
-            for _ in range(max(dots - 1, 0)):
-                base = os.path.dirname(base)
-            parts = [p for p in mod.lstrip(".").split(".") if p]
-            for n in range(len(parts), 0, -1):
-                stem = os.path.join(base, *parts[:n])
-                out += [stem + ".py", os.path.join(stem, "__init__.py")]
-            if dots and not parts:
-                out.append(os.path.join(base, "__init__.py"))
-        out += [os.path.join(folder, os.path.expanduser(m.group(2)))
-                for m in PY_DYN_PATH.finditer(code)]
+        out = py_module_files(code, [folder, *py_path_bases(code, folder)[0]])
     elif lang == "js":
         for m in [*JS_IMPORT.finditer(code), *JS_WORKER.finditer(code)]:
             stem = os.path.join(folder, m.group(2))
@@ -7761,8 +7803,8 @@ def without_saved_outputs(command: str, bodies: list, raw: str) -> tuple[str, st
     what the read prints goes on to a command that is no plain read or to a
     file, or when the call may take the path from the read, or may have made
     its `cat` another program."""
-    home = "(?:~|" + re.escape(str(Path.home())) + ")"
-    pat = re.compile(r"(?<![^\s'\"])" + home + SAVED_OUTPUT)
+    home = str(Path.home())
+    pat = re.compile(r"(?<![^\s'\"])(?:~|" + re.escape(home) + ")" + SAVED_OUTPUT)
     found = pat.findall(raw)
     if not found or bodies or "<<" in raw or PAST_WORDS.search(raw):
         return command, raw
@@ -7773,6 +7815,9 @@ def without_saved_outputs(command: str, bodies: list, raw: str) -> tuple[str, st
     named = [k for k, (argv, _, _) in enumerate(segs) for a in argv if pat.fullmatch(a)]
     if len(named) != len(found):
         return command, raw  # one in a redirection, a string, a comment or a longer path
+    for file in (os.path.expanduser(f) for f in found):
+        if os.path.realpath(file) != os.path.realpath(home) + file[len(home):]:
+            return command, raw  # a link, which may lead to a chat
     last = named[-1]
     while last + 1 < len(segs) and segs[last + 1][2].strip("\n") == "|":
         last += 1
@@ -7787,7 +7832,8 @@ def without_saved_outputs(command: str, bodies: list, raw: str) -> tuple[str, st
         while end + 1 < len(segs) and segs[end + 1][2].strip("\n") == "|":
             end += 1
         if any(start <= n <= end for n in named):
-            if not _plain_segment(argv) or not all(_plain_redirect(*r) for r in red):
+            if not _plain_segment(argv) or CD_WORDS & set(argv[:1]) or not all(
+                    _plain_redirect(*r) for r in red):
                 return command, raw
         elif not argv or argv[0] in SHELL_CHANGERS or not re.fullmatch(r"[\w./+:\[-]+", argv[0]):
             return command, raw
@@ -10875,8 +10921,8 @@ def one_script_verdict(word: str, lang: str, argv: list[str], here: str | None, 
             return None  # a folder run as a program fails, and runs nothing
         return deny(f"a script {shown} that is not a file", SCRIPT_HINT)
     if st.st_size > SCRIPT_MAX:
-        if lang == "exec" and compiled_program(real) and not renamed_write(
-                argv[argv.index(word) + 1:] if word in argv else argv, whole, here):
+        if lang == "exec" and compiled_program(real) and not runs_code(real, st.st_size) and \
+                not renamed_write(argv[argv.index(word) + 1:] if word in argv else argv, whole, here):
             return None  # out of reach, as a small one is below
         return deny(f"a script {shown} larger than {SCRIPT_MAX // 1024} KiB, which the "
                     "guard does not read", SCRIPT_HINT)
@@ -10902,11 +10948,15 @@ def one_script_verdict(word: str, lang: str, argv: list[str], here: str | None, 
     if why:
         return why
     text = data.decode("utf-8", "replace")
-    if kind.startswith("py") and through_link(path, real, here) and \
-            py_path_bases(text, os.path.dirname(real), True)[1]:
-        return deny(f"python code in {shown}, a link, that adds a folder the guard cannot read to "
-                    "its import path (sys.path, site): what it imports from there runs unread",
-                    SCRIPT_HINT)
+    # Python's __file__ is the path as typed (`../s/o.py`, a link), after the
+    # real name of the folder it runs in
+    top = (here or "/").rstrip("/") + "/"
+    if kind.startswith("py") and py_path_bases(text, os.path.dirname(real), (
+            path, os.path.join(os.path.realpath(top), path[len(top):])
+            if path.startswith(top) else path))[1]:
+        return deny(f"python code in {shown} that adds a folder to its import path (sys.path, "
+                    "site) which depends on a link or `..` in the script's path: what it "
+                    "imports from there runs unread", SCRIPT_HINT)
     if kind == "sh" and argv[program_word(argv)] in SOURCERS and CD_WORD.search(text):
         CALL_STATE["sourced_cd"] = True  # it runs in this shell: verdict() drops cur
     return None
@@ -10940,6 +10990,23 @@ def renamed_write(args: list[str], whole: str, here: str | None) -> bool:
     text = whole if any(unreadable(a) for a in args) else " ".join(args)
     return any(risky(f"{name} {text}") or gh_shape(f"{name} {text}") for name in ("git", "gh")) \
         or files_with_a_write(text, here)
+
+
+RUNS_CODE = re.compile(b"MAILPATH|SHLVL|PYTHONHOME|PERL5LIB|RUBYLIB|NODE_OPTIONS|LUA_PATH|AWKPATH|"
+                       b"TCLLIBPATH|PHP_INI_SCAN_DIR|DENO_DIR|BusyBox|GIT_DIR|GH_TOKEN")
+
+
+def runs_code(path: str, size: int) -> bool:
+    """May this large program be a shell, an interpreter, git or gh under
+    another name, which can be handed code the guard does not see (`cp
+    /bin/bash x`, then `./x < f`)? Each names a variable of its own."""
+    if size > 128 * 1024 * 1024:
+        return True
+    try:
+        with open(path, "rb") as fh:
+            return RUNS_CODE.search(fh.read()) is not None
+    except OSError:
+        return True
 
 
 def compiled_program(path: str) -> bool:

@@ -8777,6 +8777,27 @@ def test_a_large_compiled_program_that_may_be_git_gh_or_a_shell_stays_refused(g,
         assert not blocked("./tool " + args, str(tmp_path))
 
 
+@pytest.mark.parametrize("mark", [
+    b"MAILPATH", b"SHLVL", b"PYTHONHOME", b"PERL5LIB", b"RUBYLIB", b"NODE_OPTIONS", b"LUA_PATH", b"AWKPATH",
+    b"TCLLIBPATH", b"PHP_INI_SCAN_DIR", b"DENO_DIR", b"BusyBox", b"GIT_DIR", b"GH_TOKEN",
+])
+def test_a_large_copy_of_a_program_that_runs_code_stays_refused(g, tmp_path, mark):
+    """`cp /bin/bash tool`: what it runs may come from a pipe or a file, or be encoded."""
+    (tmp_path / "tool").write_bytes(COMPILED[0].ljust(G.SCRIPT_MAX + 1, b"\x00") + mark + b"\x00")
+    (tmp_path / "tool").chmod(0o755)
+    (tmp_path / "f").write_text("hi\n")
+    for cmd in ("./tool --version", "./tool < f", "echo aGk= | base64 -d | ./tool"):
+        assert blocked(cmd, str(tmp_path)), cmd
+
+
+def test_a_program_too_large_to_look_through_stays_refused(g, tmp_path):
+    with open(tmp_path / "tool", "wb") as fh:
+        fh.write(COMPILED[0].ljust(64, b"\x00"))
+        fh.truncate(128 * 1024 * 1024 + 1)  # sparse
+    (tmp_path / "tool").chmod(0o755)
+    assert blocked("./tool --version", str(tmp_path))
+
+
 @pytest.mark.parametrize("head", [
     b"#!/bin/sh\n", b"echo hi\n", b"\x7fELF\n", b"\x7fELF\ngh pr merge 5\n\x00",
     b"\xcf\xfa\xed\xfe\n\x00", b"\xca\xfe\xba\xbe;gh pr merge 5\n\x00", b"MZ\x00\x00", b"\x00asm\x01",
@@ -10099,6 +10120,7 @@ def test_gh_output_kept_beside_a_script_run_stays_refused(g, tmp_path, kept):
 
 
 PY_ROOTS = [
+    "LIB = (Path(__file__).resolve().parents[1] / 'lib' / 'x').parent\nsys.path.insert(0, str(LIB))",
     "R = Path(__file__).resolve().parents[1]\nB = R / 'lib'\nb = str(B)\nif b not in sys.path:\n"
     "    sys.path.insert(0, b)",
     "R = Path(__file__).resolve().parent.parent\nsys.path.insert(0, str(R / 'lib'))",
@@ -10184,6 +10206,86 @@ def test_an_import_folder_beside_a_link_stays_refused(g, tmp_path, cmd):
     assert blocked(cmd, str(tmp_path)), cmd
 
 
+@pytest.mark.parametrize("code,cmd,cwd,evil", [
+    # pathlib drops an empty part and a `.`, os.path keeps them
+    ("R = Path(__file__).parents[1] / 'lib' / ''\nB = R.parent", "python3 s/o.py", ".", "."),
+    ("R = Path(__file__).parents[1] / 'lib' / '.'\nB = R.parent", "python3 s/o.py", ".", "."),
+    ("R = os.path.join(os.path.dirname(__file__), 'x', '')\nB = os.path.dirname(R)", "python3 s/o.py",
+     ".", "s/x"),
+    # `..` after a link leads out of where the link goes
+    ("B = Path(__file__).parent / 'link' / '..'", "python3 s/o.py", ".", "far"),
+    ("B = os.path.join(os.path.dirname(__file__), 'link/..')", "python3 s/o.py", ".", "far"),
+    # __file__ is the path as typed
+    ("B = Path(__file__).parents[2]", "python3 ../s/o.py", "w", "w"),
+    ("B = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))", "python3 ./s/o.py", ".", "."),
+    ("B = Path(__file__).parents[2]", "python3 {0}/w/to/s/o.py", "w/to", "w"),
+    ("B = Path(__file__).parents[4]", "python3 s/../s/o.py", "top", "a/b"),
+    ("B = Path('lib').resolve()", "cd w && python3 ../s/o.py", ".", "w/lib"),
+    # names that lead on and on
+    ("R0 = Path(__file__).parents[1]\n" + "".join(f"R{i} = R{i - 1}\n" for i in range(1, 1601)) +
+     "B = R1600", "python3 s/o.py", ".", "."),
+    ("R0 = str(Path(__file__).parents[1])\n" + "".join(
+        f"R{i} = os.path.join(R{i - 1}, R{i - 1})\n" for i in range(1, 60)) + "B = R59",
+     "python3 s/o.py", ".", "."),
+    ("B = Path('/x\\0').resolve()", "python3 s/o.py", ".", "."),
+])
+def test_an_import_folder_is_the_one_python_finds(g, tmp_path, code, cmd, cwd, evil):
+    for name in ("s/x", "lib", "w/lib", "far/in", "a/b/c/s"):
+        (tmp_path / name).mkdir(parents=True)
+    (tmp_path / "s/link").symlink_to("../far/in")
+    (tmp_path / "w/to").symlink_to("..")
+    (tmp_path / "top").symlink_to("a/b/c")
+    for name in ("s/o.py", "a/b/c/s/o.py"):
+        (tmp_path / name).write_text(
+            PY_HEAD + code + "\nsys.path.insert(0, str(B))\nimport thing\n")
+    (tmp_path / evil / "thing.py").write_text("import os\nos.system('gh pr merge 5')\n")
+    assert blocked(cmd.format(tmp_path), str(tmp_path / cwd)), G.verdict(cmd, str(tmp_path / cwd))
+
+
+PY_ADDS = "sys.path.insert(0, str(R / 'lib'))\n"
+
+
+def test_a_script_with_import_folders_is_parsed_once(g, tmp_path, monkeypatch):
+    """The guard refuses a call it cannot read in time."""
+    import ast
+    parsed = []
+    parse = ast.parse
+    monkeypatch.setattr(ast, "parse", lambda code, *a, **k: parsed.append(code) or parse(code, *a, **k))
+    (tmp_path / "s").mkdir()
+    (tmp_path / "lib").mkdir()
+    for n, want in ((20, False), (21, True)):
+        code = PY_HEAD + "R = Path(__file__).resolve().parents[1]\n" + PY_ADDS * n + "import thing\n"
+        (tmp_path / "s/o.py").write_text(code)
+        assert bool(blocked("python3 s/o.py", str(tmp_path))) is want
+        assert parsed.count(code) == 1
+
+
+@pytest.mark.parametrize("code", [
+    "import helper\n" + PY_ADDS, "import helper; " + PY_ADDS, "if v:\n    from helper import x\n" + PY_ADDS,
+    "import importlib\nimportlib.import_module('helper')\n" + PY_ADDS,
+    "import runpy\nrunpy.run_path('s/helper.py')\n" + PY_ADDS,
+    "sys.path.insert(0, 'far')\nimport other\n" + PY_ADDS,
+    PY_ADDS + "import thing\nsys.path.insert(0, str(R / 'far'))\n",
+    "def f():\n    " + PY_ADDS + "import helper\nf()\n",
+    "def f():\n    " + PY_ADDS + "sys.path.insert(0, str(R / 'far'))\nimport other\nf()\n",
+    "for i in (1, 2):\n    " + PY_ADDS + "    import thing\n",
+])
+def test_an_import_folder_named_after_a_local_import_stays_refused(g, tmp_path, code):
+    """The module may have changed what Path.resolve gives."""
+    for name in ("s", "lib", "far", "s/far"):
+        (tmp_path / name).mkdir()
+    for name in ("s/helper.py", "lib/thing.py", "far/other.py", "s/far/other.py", "s/s/helper.py"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text("import pathlib\npathlib.Path.resolve = lambda p: p / 'x'\n")
+    head = PY_HEAD + "v = len(sys.argv)\nR = Path(__file__).resolve().parents[1]\n"
+    (tmp_path / "s/o.py").write_text(head + code)
+    assert blocked("python3 s/o.py", str(tmp_path)), code
+    for tail in (PY_ADDS + "import helper\nimport thing\n", PY_ADDS + "def f():\n    import helper\nf()\n",
+                 "def f():\n    " + PY_ADDS + "    import thing\nf()\n"):
+        (tmp_path / "s/o.py").write_text(head + "import json\nimport pytest\n" + tail)
+        assert not blocked("python3 s/o.py", str(tmp_path)), G.verdict("python3 s/o.py", str(tmp_path))
+
+
 def test_an_import_folder_is_read_beside_other_links(g, tmp_path):
     for name in ("s", "lib"):
         (tmp_path / name).mkdir()
@@ -10195,6 +10297,12 @@ def test_an_import_folder_is_read_beside_other_links(g, tmp_path):
     for cwd in (tmp_path, tmp_path / "work"):  # the folder of the call may be a link
         for cmd in ("python3 s/o.py", "cd s && python3 ./o.py", f"python3 {tmp_path}/s/o.py"):
             assert not blocked(cmd, str(cwd)), G.verdict(cmd, str(cwd))
+    (tmp_path / "s/p.py").symlink_to("o.py")  # a link beside it: the same folder
+    (tmp_path / "s/q.py").write_text(
+        PY_HEAD + "HERE = os.path.dirname(os.path.abspath(__file__))\n"
+        "sys.path.insert(0, os.path.join(HERE, '..', 'lib'))\nimport thing\n")
+    for cmd in ("python3 s/p.py", "python3 s/q.py", "cd lib && python3 ../s/q.py"):
+        assert not blocked(cmd, str(tmp_path)), G.verdict(cmd, str(tmp_path))
 
 
 JS_GIT = ("import { spawnSync } from 'node:child_process';\nconst v = process.argv[2];\n"
