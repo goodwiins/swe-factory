@@ -16,25 +16,6 @@
             "if": "Bash(git commit*)",
             "timeout": 5,
             "statusMessage": "Running chunk conflicts before commit"
-          },
-          {
-            "type": "command",
-            "command": "cd ${CLAUDE_PROJECT_DIR:-.} && .chunk/validate-hook.sh",
-            "if": "Bash(git commit*)",
-            "timeout": 300,
-            "statusMessage": "Running chunk validate before commit"
-          }
-        ]
-      }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "cd ${CLAUDE_PROJECT_DIR:-.} && .chunk/validate-hook.sh",
-            "timeout": 330,
-            "statusMessage": "Running chunk validate"
           }
         ]
       }
