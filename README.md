@@ -987,3 +987,5 @@ the collected list, including any skip for a missing LAN address. Check for
 leftover worktrees and processes. The runner removes its temporary home.
 The external scratch directories can retain venvs and test output. Record
 cleanup and discard the disposable environment after saving the results.
+
+Side session test
