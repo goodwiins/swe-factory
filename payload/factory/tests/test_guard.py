@@ -10477,6 +10477,74 @@ def test_a_hash_the_guard_cannot_place_is_refused_with_a_gh_write(g):
         assert not blocked(f"{text}\nls"), text
 
 
+@pytest.mark.parametrize("cmd", [
+    # quoted text that looks like the start of a substitution, and one like its end
+    "echo '$('; C; echo ')'", "echo '`'; C; echo '`'", "echo '<('; C; echo ')'", "echo '>('; C; echo ')'",
+    'echo "<("; C; echo ")"', 'echo "\\$("; C; echo ")"', 'echo "\\`"; C; echo "\\`"', "echo \\`; C; echo \\`",
+    "echo $'$('; C; echo $')'", "echo $'\\'$('; C; echo ')'", "echo '$('; C; echo \\)", "echo '$('\nC\necho ')'",
+    "echo '$('; echo $(pwd); C; echo ')'", "echo '$('; C; echo ${X:-)}", "echo ${X:-'$('}; C; echo ')'",
+    "echo \"$(echo '$(')\"; C; echo ')'", "echo '$( ('; C; echo ') )'", "echo '() $('; C; echo ')'",
+    "echo '$(' $((1)); C; echo \"$((2))\" ')'", "[[ a = '$(' ]]; C; echo ')'",
+    # a real one that ends after a quoted `)`
+    "echo $(echo ')'; C; echo \\')", "echo $(echo `echo ')'`; C; echo \\')", "echo $(echo \")\"; C; echo '\"')",
+    "echo <(echo ')'; C; echo \\')", "echo `echo \\`C\\``",
+    # one that holds other parentheses, in double quotes
+    'echo "$( (ls); C )"', 'echo "$(echo $((1)); C)"', "echo \"$(echo '()'; C)\"", 'echo "$(find . \\( -name a \\); C)"',
+    'echo "$(case a in a) C;; esac)"', 'echo "$(f() { ls; }; C)"', 'echo "$(A=(a b); C)"',
+    # a backtick inside backticks, and a quote in backticks in double quotes
+    "echo $(echo `echo \\`C\\``)", 'echo "`echo \\"\'\\"; C; echo \\"\'\\"`"',
+    # and in a heredoc's body, where the quotes outside a substitution are text
+    "cat <<E\n$(echo ')'; C)\nE", "cat <<E\n$( (ls); C )\nE", "cat <<E\n$(echo '$('; C; echo ')')\nE",
+    "cat <<E\n'$(C)'\nE", "cat <<E\n\" $(echo ')'; C)\nE", "cat <<E\n`echo ')'; C`\nE",
+    "echo `cat <<E\n\\$(C)\nE\n`", "echo \"`cat <<E\n\\$(echo \\\"'\\\"; C; echo \\\"'\\\")\nE\n`\"",
+])
+def test_quoted_text_like_a_substitution_hides_nothing(g, tmp_path, cmd):
+    bad = cmd.replace("C", "gh pr merge 2352")
+    assert blocked(bad), bad
+    assert blocked(f"bash -c {shlex.quote(bad)}"), bad
+    (tmp_path / "a.sh").write_text(bad + "\n")
+    assert blocked("bash a.sh", str(tmp_path)), bad
+    ok = cmd.replace("C", "gh pr view 2352")
+    assert not blocked(ok), G.verdict(ok, "/repo")
+
+
+@pytest.mark.parametrize("cmd", [
+    "({ case a in a) echo b;; esac; }; C)", "(if true; then case a in a) echo b;; esac; fi; C)",
+    "(for x in 1; do case a in a) echo b;; esac; done; C)", "(if true; then case a in a) C;; esac; fi)",
+    "A=(')' b); C; echo \\'", "A=(\"(\" ')'); C", "($'\\')' ); C; echo \\'", "echo 'a$'; C; echo 'b'",
+    "echo 'a$'; echo \"\\'\"; C; echo 'b'", "(echo ${X:-)}; C)", "(case a in a) echo ${X:-)};; esac; C)", "f() { case a in a) echo b;; esac; }; (f; C)",
+])
+def test_a_parenthesis_that_closes_no_group_drops_nothing(g, cmd):
+    assert blocked(cmd.replace("C", "gh pr merge 2352")), cmd
+    ok = cmd.replace("C", "gh pr view 2352")
+    assert not blocked(ok), G.verdict(ok, "/repo")
+
+
+@pytest.mark.parametrize("text", ["if true; then case a in a) echo b;; esac; fi", "echo ${X:-)}"])
+def test_a_parenthesis_that_closes_no_group_keeps_the_group(g, text):
+    """The folder a `cd` in ( ) sets lasts until the group's own `)`."""
+    *_, inside, after = G.segments(f"(cd /wt; {text}; ls a); ls b")
+    assert (inside, inside.subshells, after, after.subshells) == (["ls", "a"], (), ["ls", "b"], (")",))
+
+
+def test_a_parenthesis_in_quotes_in_arithmetic_is_not_guessed(g):
+    """zsh counts it, finds no `))` and runs the text as a command."""
+    for text in ("echo \"$((C '('''))\"", "echo $((C \"(\" ))", "echo \"$((C \\( ))\""):
+        assert blocked(text.replace("C", "gh pr merge 2352")), text
+        assert not blocked(text.replace("C", "1 +")), text
+
+
+@pytest.mark.parametrize("cmd", [
+    "echo '$(C)'", "echo '`C`'", "echo $(echo 'C')", "echo '$(' 'C' ')'", "echo '$(' \"C\" \\)",
+    "cat <<'E'\n$(echo ')'; C)\nE", "cat <<E\n\\$(C)\nE", "cat <<E\ndon't C $(date)\nE", "cat <<E\n\" C $(date)\nE",
+])
+def test_a_command_in_quoted_text_is_read_as_before(g, cmd):
+    """Only text that would hide a command is read in a new way."""
+    want = cmd in ("echo '$(C)'", "echo '`C`'")
+    cmd = cmd.replace("C", "gh pr merge 2352")
+    assert blocked(cmd) == want, G.verdict(cmd, "/repo")
+
+
 @pytest.mark.parametrize("run", ["docker exec c bash -c '{}'", "find . -exec sh -c '{}' \\;", "echo '{}' | sh"])
 def test_a_heredoc_in_a_quoted_shell_command_is_read(g, run):
     assert blocked(run.format("bash <<E\ngh pr merge 2352\nE\n"))

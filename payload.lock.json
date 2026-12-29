@@ -1,5 +1,5 @@
 {
-  "version": "0.2.213",
+  "version": "0.2.214",
   "files": [
     {
       "src": "payload/agents/factory-approver.md",
@@ -154,7 +154,7 @@
     {
       "src": "payload/factory/bin/gh-guard",
       "dst": ".claude/factory/bin/gh-guard",
-      "sha256": "acd527f269e4fdf40c50870a01b934b6fe16be5f0dec99be6fe46e00efb0e82c",
+      "sha256": "7abeeedb22ca79d93666ed934c992870247f45efb9e92ca9f789fc2b5fca4671",
       "mode": 493
     },
     {

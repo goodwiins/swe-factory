@@ -2415,14 +2415,23 @@ class ShellText:
     `<<` that starts a heredoc; texts: the (start, end) of each quoted text of
     more than one line; sure: False where the reader lost its way or
     only the shell can tell a comment from a pattern (zsh's `(#i)`). bodies:
-    False for a command without its heredoc bodies (heredocs())."""
+    False for a command without its heredoc bodies (heredocs()). doc: s is a
+    heredoc's body, where the shell expands as in double quotes and a `"` is
+    text. For placed_substs(), outside `..`: substs: the offsets of the two
+    parentheses of each `$(..)`, `<(..)` and `>(..)`; ticked: the (start, end,
+    in double quotes) of each `..`; quotes: (where the quotes or the `${`
+    open, start, end) of each piece of text the shell runs nothing of."""
 
-    def __init__(self, s: str, bodies: bool = True):
+    def __init__(self, s: str, bodies: bool = True, doc: bool = False):
         self.comments: list = []
         self.docs: set = set()
         self.texts: list = []
+        self.substs: list = []
+        self.ticked: list = []
+        self.quotes: list = []
         self.sure = True
         self.bodies = bodies
+        self.doc = doc
         self.read(s, None)
 
     def at(self, idx, i: int) -> int:
@@ -2448,12 +2457,21 @@ class ShellText:
         # where it may. cases: what each open `case` waits for. count: open
         # brackets, in a cmd frame the word before (end_word), in a brace
         # whether it is in double quotes. start: "$" for a part of a word.
+        # A substitution's frame ends with the offset of its `(`.
         # space: whether a `#` here starts a word (None: may start one).
-        stack = [["cmd", 1, [], 0, 0]]
+        doc = self.doc and idx is None
+        stack = [["dq", 0, [], 0, -1] if doc else ["cmd", 1, [], 0, 0]]
         space, word, plain = True, "", True
         pending: list = []  # delimiters of the heredocs of this line
         tries: list = []  # where `((` was read as arithmetic, to read again
         failed: set = set()  # `((` that open two subshells
+
+        def note_quote(at: int, a: int, b: int) -> None:
+            if PARENS.search(s, a, b) and next((f[0] for f in reversed(stack) if f[0] in (
+                    "math", "cmd", "array", "pat", "cond")), "") == "math":
+                self.sure = False  # zsh counts it when it looks for the `))`
+            if idx is None:
+                self.quotes.append((at, a, b))
 
         def end_word() -> None:
             nonlocal word, plain
@@ -2509,9 +2527,13 @@ class ShellText:
             if c == "\\":
                 if s[i + 1:i + 2] != "\n":  # a line continuation joins two lines
                     space, word, plain = False, word + "\\", False
+                note_quote(f[4] if kind in ("dq", "brace") else i, i + 1, i + 2)
                 i += 2
                 continue
             quoted = kind == "brace" and f[3]
+            if c == '"' and doc and len(stack) == 1:
+                i += 1
+                continue
             if c == '"':
                 if kind == "dq":
                     stack.pop()
@@ -2535,6 +2557,7 @@ class ShellText:
                     self.sure, j = False, n
                 else:
                     self.note_text(s, idx, i, j)
+                note_quote(i, i + 1, j)
                 space, word, plain = False, word + "'", False
                 i = j + 1
                 continue
@@ -2544,6 +2567,8 @@ class ShellText:
                     j += 2 if s[j] == "\\" else 1
                 if j >= n:
                     self.sure, j = False, n
+                if idx is None:
+                    self.ticked.append((i, j, kind == "dq" and not (doc and len(stack) == 1)))
                 self.ticks(s, idx, i + 1, j, kind == "dq")
                 space, word, plain = False, word + "`", False
                 i = j + 1
@@ -2556,13 +2581,14 @@ class ShellText:
                     while j < n and s[j] != "'":
                         j += 2 if s[j] == "\\" else 1
                     self.sure = self.sure and j < n
+                    note_quote(i, i + 2, j)
                     i = j + 1
                 elif three == "((" and i + 1 not in failed:
                     tries.append(self.kept(i + 1, stack, pending))
                     stack.append(["math", 0, [], 0, "$"])
                     i += 3
                 elif two == "(":
-                    stack.append(["cmd", 1, [], 0, "$"])
+                    stack.append(["cmd", 1, [], 0, "$", i + 1])
                     space, word, plain = True, "", True
                     i += 2
                 elif two == "{":
@@ -2578,11 +2604,14 @@ class ShellText:
                 continue
             if kind == "dq":
                 m = SHELL_DQ.match(s, i)
-                i = m.end() if m else i + 1
+                j = m.end() if m else i + 1
+                note_quote(f[4], i, j)
+                i = j
                 continue
             if kind == "brace":
                 if c == "}":
                     stack.pop()
+                note_quote(f[4], i, i + 1)  # SHELL_PLAIN holds no parenthesis
                 m = SHELL_PLAIN.match(s, i)
                 if m and not f[3] and "{" in m.group():
                     self.sure = False  # zsh ends `${X:-{a} #b}` at the last `}`, bash at the first
@@ -2667,7 +2696,7 @@ class ShellText:
                     else:
                         i += 2
                 elif s[i + 1:i + 2] == "(":
-                    stack.append(["cmd", 1, [], 0, "$"])
+                    stack.append(["cmd", 1, [], 0, "$", i + 1])
                     i += 2
                 else:
                     i += 1
@@ -2703,6 +2732,8 @@ class ShellText:
                     self.sure = False
                 else:
                     stack.pop()
+                    if len(f) == 6 and idx is None:
+                        self.substs.append((f[5], i - 1))
                     space = {"cmd": f[4] != "$", "array": None}.get(kind, False)
                     word, plain = "" if space else "x", False
                     up = stack[-1]
@@ -2720,17 +2751,19 @@ class ShellText:
         self.sure = self.sure and len(stack) == 1 and not stack[0][2]
 
     def kept(self, i: int, stack: list, pending: list) -> tuple:
-        return (i, [[*f[:2], f[2][:], *f[3:]] for f in stack], pending[:], len(self.comments),
+        return (i, [[*f[:2], f[2][:], *f[3:]] for f in stack], pending[:],
+                [len(x) for x in (self.comments, self.substs, self.ticked, self.quotes)],
                 set(self.docs), self.sure)
 
     def again(self, tries: list, failed: set, stack: list, pending: list) -> int:
         """Back to the last `((`, which does not close with `))`: there it
         opens a subshell in a subshell (or in `$(`)."""
         start = next(f[4] for f in reversed(stack) if f[0] == "math")
-        i, stack[:], pending[:], k, self.docs, self.sure = tries.pop()
-        del self.comments[k:]
+        i, stack[:], pending[:], kept, self.docs, self.sure = tries.pop()
+        for x, k in zip((self.comments, self.substs, self.ticked, self.quotes), kept):
+            del x[k:]
         failed.add(i)
-        stack.append(["cmd", 1, [], 0, start])
+        stack.append(["cmd", 1, [], 0, start, *([i] if start == "$" else [])])
         return i + 1
 
     def ticks(self, s: str, idx, i: int, j: int, quoted: bool) -> None:
@@ -2748,9 +2781,82 @@ class ShellText:
 
 
 @functools.lru_cache(maxsize=64)
-def shell_text(s: str, bodies: bool = True) -> ShellText:
-    """ShellText(s, bodies), remembered: a call is read several times."""
-    return ShellText(s, bodies)
+def shell_text(s: str, bodies: bool = True, doc: bool = False) -> ShellText:
+    """ShellText(s, bodies, doc), remembered: a call is read several times."""
+    return ShellText(s, bodies, doc)
+
+
+# SUBST knows no quotes: in `echo '$('; ls; echo ')'` it takes the `ls` for a
+# part of a substitution, and `"$( (ls); date )"` for none. So placed_substs()
+# puts a mark in place of each parenthesis, backtick and (in `..`) backslash
+# pair that SUBST would misread. SHOWN has the characters again.
+SUBST_OPEN = re.compile(r"\$\(|`|[<>]\(")
+HIDDEN = {c: chr(0xE038 + i) for i, c in enumerate(("(", ")", "`", "\\`", "\\\\", "\\$", '\\"'))}
+SHOWN = {ord(v): k for k, v in HIDDEN.items()}
+# The shell takes these backslashes off before it runs what is in `..`.
+TICKS_SHOWN = {ord(v): k[-1] for k, v in HIDDEN.items()}
+HIDDEN_MARK = re.compile("[" + "".join(HIDDEN.values()) + "]")
+PARENS = re.compile(r"[()]")
+PARENS_TICKS = re.compile(r"[()`]")
+IN_TICKS = re.compile(r"\\[\\`$\"]|[()]")
+
+
+def text_substs(s: str, at: list, doc: bool) -> set:
+    """The offsets, of those in at, that make whole substitutions in one
+    quoted text (`'$(ls)'`). They stay as they are: a program may run its
+    argument. at: the offsets of the text's parentheses and backticks."""
+    stack: list = []
+    keep: set = set()
+    for p in at:
+        if s[p] == "`":
+            if doc and s[p - 1:p] == "\\":
+                continue
+            if stack and s[stack[-1][0]] == "`":
+                keep |= {stack.pop()[0], p}
+            elif any(s[q] == "`" for q, _ in stack):
+                return set()  # `..` that cuts a `( )` in two
+            else:
+                stack.append([p, False])
+        elif s[p] == "(":
+            stack.append([p, s[p - 1:p] in ("$", "<", ">") and not (doc and s[p - 2:p] == "\\$")])
+        elif stack:
+            q, subst = stack.pop()
+            if s[q] == "`":
+                return set()
+            if subst:
+                keep |= {q, p}
+            else:  # SUBST reads no substitution around other parentheses
+                stack = [[q, s[q] == "`"] for q, _ in stack]
+    return keep
+
+
+def placed_substs(s: str, doc: bool = False) -> str | None:
+    """s, a command without heredoc bodies and comments (or, with doc, a
+    heredoc's body), with marks (HIDDEN) so that SUBST finds the
+    substitutions where a shell does. None: only a shell can tell."""
+    t = shell_text(s, False, doc)
+    if not t.sure or HIDDEN_MARK.search(s):
+        return None
+    keep, hide, quotes, end = {p for ends in t.substs for p in ends}, set(), {}, -1
+    for at, a, b in t.quotes:
+        for m in PARENS_TICKS.finditer(s, a, b):
+            quotes.setdefault(at, []).append(m.start())
+    for at in quotes.values():
+        kept = text_substs(s, at, doc)
+        keep |= kept
+        hide.update(p for p in at if p not in kept)
+    for a, b in sorted(t.substs):
+        if a > end:  # not inside another one
+            hide.update(m.start() for m in PARENS.finditer(s, a, b) if m.start() not in keep)
+            end = b
+    out, i = [], 0
+    for a, b, quoted in [*t.ticked, (len(s), len(s), False)]:
+        out.append(PARENS_TICKS.sub(
+            lambda m, i=i: HIDDEN[m.group()] if i + m.start() in hide else m.group(), s[i:a + 1]))
+        out.append(IN_TICKS.sub(
+            lambda m: m.group() if m.group() == '\\"' and not quoted else HIDDEN[m.group()], s[a + 1:b]))
+        i = b
+    return "".join(out)
 
 
 def strip_comments(s: str) -> str:
@@ -2840,12 +2946,48 @@ SEG_MARKS = {**QUOTED_OP, "}": BRACE_MARK}
 SEG_UNMARK = {**UNQUOTED_OP, ord(BRACE_MARK): "}"}
 
 
+MARKED_PARENS = {ord(QUOTED_OP[c]): c for c in "()"}
+
+
+def mark_parens(command: str, opener: str = "") -> str:
+    """The parentheses that are text for the shell, with their QUOTED_OP
+    marks: those in quotes, after a backslash or in a `${X:-)}`. opener: only
+    those in what it opens."""
+    t = shell_text(command, False) if opener in command and PARENS.search(command) else None
+    if not t or not t.sure or command.translate(MARKED_PARENS) != command:
+        return command
+    out, i = [], 0
+    for at, a, b in t.quotes:
+        if command.startswith(opener, max(at, 0)):
+            out += [command[i:a], PARENS.sub(lambda m: QUOTED_OP[m.group()], command[a:b])]
+            i = b
+    return "".join([*out, command[i:]])
+
+
+def ansi_quotes(command: str, to) -> str:
+    """to(CHAT_ANSI match) in place of each `$'..'` the shell reads as one:
+    not the `$'` that ends `'a$'`."""
+    if "$'" not in command:
+        return command
+    t = shell_text(command, False)
+    if not t.sure:
+        return CHAT_ANSI.sub(to, command)
+    out, i = [], 0
+    for at, a, b in t.quotes:
+        m = CHAT_ANSI.match(command, at) if a == at + 2 else None
+        if m:
+            out += [command[i:at], to(m)]
+            i = m.end()
+    return "".join([*out, command[i:]])
+
+
 def segments(command: str) -> list[list[str]]:
     """The command's simple commands as token lists, cut on operator tokens from
     one shlex lex, so quoted text is never a separator. Redirections and their
     targets are dropped (an input one is kept on the Seg). GOO-903: an
     unquoted `}` after a command's first word ends the command too, as in
     zsh, and starts the next one. Raises ValueError on unbalanced quotes."""
+    command = mark_parens(command, "${")
     command = mark_quoted(command, SEG_MARKS)
     # A file-descriptor number glued to a redirection (2>&1) is not an argument.
     command = re.sub(r"(?<![^\s;&|(])\d+(?=[<>])", " ", command)
@@ -2881,7 +3023,7 @@ def segments(command: str) -> list[list[str]]:
                 w in ("if", "elif", "while", "until", "!", "then", "do", "else", "{", "(")
                 for w in cur):
             cases += 1
-        if t == "in" and redir is None and cases and len(cur) == 2 and cur[0] == "case":
+        if t == "in" and redir is None and cases and cur[-2:-1] == ["case"]:
             cur.append(t)
             emit()
             cur, casepat = Seg(), True
@@ -2907,10 +3049,7 @@ def segments(command: str) -> list[list[str]]:
             parts = OP_PARTS.findall(t)
             ctl = "".join(p for p in parts if "<" not in p and ">" not in p)
             if ctl:
-                # review round 1: a `)` that closes no group ends a case
-                # pattern (`--*)`), which runs nothing
-                pattern = ctl.startswith(")") and not groups
-                if (cur or cur.outs) and not pattern:  # review round 3: `(gh api x) > f`
+                if cur or cur.outs:  # review round 3: `(gh api x) > f`
                     emit()
                 cur = Seg()
                 for op in re.findall(r"\|\||\|&|[()|;&]", ctl):  # a newline keeps a pipe
@@ -3889,6 +4028,7 @@ def array_literals(command: str) -> str:
     are left as they are."""
     if "=(" not in command:
         return command
+    whole, command = command, mark_parens(command)
     quoted, q, esc = [], None, False
     for ch in command:
         quoted.append(q is not None)
@@ -3901,7 +4041,8 @@ def array_literals(command: str) -> str:
         elif ch == q:
             q = None
     return ARRAY_LIT.sub(lambda m: m.group(0) if quoted[m.start()] or "," in re.sub(
-        r"'[^']*'|\"[^\"]*\"", "", m.group(2)) else array_value(m), command)
+        r"'[^']*'|\"[^\"]*\"", "", m.group(2)) else array_value(m), command).translate(
+            {} if command == whole else MARKED_PARENS)
 ARRAY_ITEMS: dict = {}
 ARRAY_WORD = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)(?:\[[@*0]\])?\}?")
 
@@ -3934,7 +4075,7 @@ def array_functions(word: str, env: dict | None = None) -> list[str] | None:
 def array_value(m) -> str:
     """An array assignment, its items kept aside (ARRAY_ITEMS)."""
     name = m.group(1).rstrip("+")
-    ARRAY_ITEMS[name] = " ".join(m.group(2).split())
+    ARRAY_ITEMS[name] = " ".join(m.group(2).translate(MARKED_PARENS).split())
     CALL_STATE.setdefault("arrays", set()).add(name)
     return f"{m.group(1)}={OPAQUE}ARRAY__"
 
@@ -7047,22 +7188,35 @@ def _heredoc_split(command: str) -> tuple[list[str], list]:
                 body += lines[i:]
                 i = len(lines)
             i += 1  # the delimiter line
-            found.append((line, m, "\n".join(body), delim, delim != word, closed,
+            text = "\n".join(body)
+            for quoted in (q for a, b, q in t.ticked if a < start + m.start() < b):
+                text = re.sub(r"\\([\\`$%s])" % ('"' * quoted), r"\1", text)  # as in any `..`
+            found.append((line, m, text, delim, delim != word, closed,
                           "\n".join([*out[:-1], line[:m.start()]])))
     return out, found
+
+
+def subst_text(m, placed: bool) -> str:
+    """The command text of a SUBST match, in the text of placed_substs() if placed."""
+    text = next(g for g in m.groups() if g is not None)
+    return text if not placed else text.translate(SHOWN if m.group(2) is None else TICKS_SHOWN)
 
 
 def body_substs(body: str) -> list[str]:
     """GOO-903: the command texts of the substitutions in a heredoc body the
     shell expands (an unquoted delimiter), inner ones first, as verdict()
-    reads a call's. Past SUBST_LEVELS the rest is read as it is. The shell
-    keeps `\\$`, `\\`` and `\\\\` there as text, so they are dropped first."""
-    body = re.sub(r"\\[\\`$]", "", body)
+    reads a call's. Past SUBST_LEVELS, or where only a shell can tell them
+    from the text, the rest is read as it is. The shell keeps `\\$`, `\\``
+    and `\\\\` there as text."""
+    if not SUBST_OPEN.search(body):
+        return []
+    placed = placed_substs(body, doc=True)
+    body = re.sub(r"\\[\\`$]", "", body) if placed is None else placed
     out: list[str] = []
     for _ in range(SUBST_LEVELS):
-        found = [next(g for g in m.groups() if g is not None) for m in SUBST.finditer(body)]
+        found = [subst_text(m, placed is not None) for m in SUBST.finditer(body)]
         if not found:
-            return out
+            return out if placed is not None else [*out, body]
         out += found
         body = SUBST.sub(f" {OPAQUE} ", body)
     return out + [body]
@@ -12933,7 +13087,7 @@ def zsh_groups(command: str) -> str:
     (quoted text kept as it is)."""
     if "(" not in command:
         return command
-    masked = mark_quoted(command, QUOTED_OP)
+    masked = mark_quoted(ansi_quotes(command, lambda m: "$'" + "_" * len(m.group(1)) + "'"), QUOTED_OP)
     out, last = [], 0
     for m in GROUP_WORD.finditer(masked):
         word = m.group(0)
@@ -13141,6 +13295,11 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
     marks: dict = {}  # GOO-897: each substitution's placeholder (SUBST_MARK) and its text
     ticks: set = set()  # GOO-1073 (gap 5a): the placeholders of `...` (literal_ticks)
     quoted_ticks = literal_ticks(command)
+    placed = placed_substs(command) if SUBST_OPEN.search(command) else None
+    if placed is not None:
+        command = placed
+    elif SUBST_OPEN.search(command) and risky(command):
+        return deny("a command whose substitutions the guard cannot tell from its text", GENERIC_HINT)
 
     def mark(inner: str, tick: bool = False, m=None) -> str:
         key = f"{OPAQUE}{len(ALL_MARKS)}__"  # review round 1: unique in the hook call
@@ -13162,7 +13321,7 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
         if _ == SUBST_LEVELS:  # GOO-872: each level is one pass over the call
             return deny(f"substitutions nested more than {SUBST_LEVELS} deep", GENERIC_HINT)
         for m in found:
-            inner = next(g for g in m.groups() if g is not None)
+            inner = subst_text(m, placed is not None)
             if inner in allowed:  # the same text was read and allowed
                 continue
             out = m.group(0).startswith(">(")  # GOO-1073 review round 1: tee >(bash)
@@ -13181,10 +13340,12 @@ def verdict(command: str, cwd: str, depth: int = 0, dotglob: bool = False) -> Re
                                        else GH_PATH if m.group(3) is None  # GOO-1073
                                        and GH_LOOKUP_CMD.fullmatch(inner)
                                        else mark(inner, m.group(2) is not None, m))(
-            next(g for g in m.groups() if g is not None)), command)
+            subst_text(m, placed is not None)), command)
+    if placed is not None:
+        command = command.translate(SHOWN)
     CALL_STATE["pre"] = outer_pre
     # GOO-872 (finding 5): $'..' words decoded, as chat_verdict reads them
-    command = CHAT_ANSI.sub(_ansi_quoted, command)
+    command = ansi_quotes(command, _ansi_quoted)
     if not straight_line(command):  # GOO-897 review round 3: order_verdict
         CALL_STATE["crooked"] = True
     if git_dir_writes(command):  # GOO-897 review round 4: a ref move git_verdict does not see
