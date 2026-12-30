@@ -130,7 +130,7 @@
     {
       "src": "payload/factory/bin/factory-job-session",
       "dst": ".claude/factory/bin/factory-job-session",
-      "sha256": "0763961e0c8757b189b79ad7de620b3be4b2744f846bae1b39da608c973237e9",
+      "sha256": "d033eba00baa46ec965db745ce64735dad0b180df49f33e29cb425dc460a6274",
       "mode": 493
     },
     {
@@ -178,7 +178,7 @@
     {
       "src": "payload/factory/bin/helper/jobs.py",
       "dst": ".claude/factory/bin/helper/jobs.py",
-      "sha256": "1bbeb9807c0dd3bbbd0324a91c5abd59af26870bff79c73c93a52409989c0a42",
+      "sha256": "d1fed9b5c65260c2a89855c5f9978e1bfcf698ef1001041935216d84c74bbea0",
       "mode": 420
     },
     {

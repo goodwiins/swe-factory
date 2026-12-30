@@ -1356,8 +1356,9 @@ def test_gc_keeps_worktrees_outside_the_job_profile(fx, monkeypatch, apply):
         assert any(a.startswith(f"remove worktree {wt.name}") for a in acts), acts
 
 
-def gc_two_merged_jobs(fx, monkeypatch, apply):
-    """gc over merged jobs `open` and `plain`: (names removed, its lines)."""
+def gc_two_merged_jobs(fx, monkeypatch, apply, on_remove=lambda name: None):
+    """gc over merged jobs `open` and `plain`: (names removed, its lines).
+    `on_remove` runs while a worktree is being removed."""
     root = F.profile_values("swe-factory")["WORKTREES"]
     for name in ("open", "plain"):
         (root / name).mkdir(parents=True, exist_ok=True)
@@ -1368,6 +1369,7 @@ def gc_two_merged_jobs(fx, monkeypatch, apply):
     def run(argv, **kwargs):
         assert argv[:3] == ["git", "worktree", "remove"]
         removed.append(Path(argv[-1]).name)
+        on_remove(removed[-1])
         return subprocess.CompletedProcess(argv, 0)
 
     monkeypatch.setattr(F.subprocess, "run", run)
@@ -1393,6 +1395,40 @@ def test_gc_keeps_the_worktree_of_a_job_with_a_recorded_session(fx, monkeypatch,
     removed, acts = gc_two_merged_jobs(fx, monkeypatch, apply)
     assert removed == (["open", "plain"] if apply else [])
     assert any(a.startswith("remove worktree open") for a in acts), acts
+
+
+def test_gc_keeps_the_worktree_of_a_session_recorded_during_the_run(fx, monkeypatch):
+    """GOO-1067: `open` can record a session while gc removes an earlier
+    job's worktree. gc takes no session lock, so it reads the record again
+    before each removal."""
+    def record_the_other(name):
+        other = {"open": "plain", "plain": "open"}[name]
+        (fx / "job-sessions.json").write_text(json.dumps(
+            {"version": 1, "jobs": {other: {"agent": f"fjob-{other}"}}}))
+
+    removed, acts = gc_two_merged_jobs(fx, monkeypatch, True, record_the_other)
+    assert len(removed) == 1
+    kept = {"open": "plain", "plain": "open"}[removed[0]]
+    assert f"keep worktree {kept}: its session is still open" in acts
+
+
+def test_gc_reads_the_session_record_after_it_has_the_git_lock(fx, monkeypatch):
+    """The wait for the git lock is the long part: a session recorded during
+    it keeps its worktree, and the lock is given back."""
+    real, released = F.gc_git_soft.acquire, []
+
+    def acquire():
+        took = real()
+        (fx / "job-sessions.json").write_text(json.dumps(
+            {"version": 1, "jobs": {n: {"agent": f"fjob-{n}"} for n in ("open", "plain")}}))
+        return took
+
+    release = F._GIT_LOCK.release
+    monkeypatch.setattr(F.gc_git_soft, "acquire", acquire)
+    monkeypatch.setattr(F._GIT_LOCK, "release", lambda took: (released.append(took), release(took)))
+    removed, acts = gc_two_merged_jobs(fx, monkeypatch, True)
+    assert removed == [] and len(released) == 1
+    assert {f"keep worktree {n}: its session is still open" for n in ("open", "plain")} <= set(acts)
 
 
 @pytest.mark.parametrize("text", [

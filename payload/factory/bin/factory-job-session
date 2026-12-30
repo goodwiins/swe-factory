@@ -108,6 +108,7 @@ HERDR_TIMEOUT = 150       # seconds; `agent start` itself waits up to 120
 REPORT_TIMEOUT = 10       # seconds; a display-only report never holds the lock long
 START_TIMEOUT_MS = "120000"
 HELPER_TIMEOUT = 60
+GIT_TIMEOUT = 10          # seconds; each reads a few files of a local repo
 EXIT_WAIT = 10            # seconds to let an agent leave after `/exit`
 STUCK_AFTER = 30 * 60     # a job's agent busy this long while the loop holds the job
 PARKED_GRACE = 24 * 3600  # a parked job's session stays this long, then is closed
@@ -454,10 +455,38 @@ def plugin_on(folder: Path) -> bool:
     return any(v is True for k, v in flags.items() if k.startswith(PLUGIN_KEY))
 
 
+def git_out(folder: Path, *args: str):
+    """What a read-only git call prints in `folder`, or None when it fails.
+    No GIT_* variable of the caller is passed on: GIT_DIR (set in a Git hook)
+    would answer for another repo."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    try:
+        res = subprocess.run(["git", *args], cwd=str(folder), env=env, capture_output=True,
+                             text=True, timeout=GIT_TIMEOUT)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return res.stdout.rstrip("\n") if res.returncode == 0 else None
+
+
+def is_worktree_of(folder: Path, repo: Path, branch: str) -> bool:
+    """Is `folder` the top of a Git worktree of `repo`, on `branch`? The rule
+    of the helper's existing_worktree_problem(). May raise OSError or
+    RuntimeError, as Path.resolve() does."""
+    top = git_out(folder, "rev-parse", "--show-toplevel")
+    if not top or Path(top).resolve() != folder.resolve():
+        return False
+    if git_out(folder, "branch", "--show-current") != branch:
+        return False
+    common = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+    mine, its = git_out(repo, *common), git_out(folder, *common)
+    return bool(mine and its) and Path(mine).resolve() == Path(its).resolve()
+
+
 def job_worktree(job: str, repo: Path):
     """The job's recorded worktree, or None when it has no usable one: `show`
     fails, the path is not a folder inside `repo`'s own worktrees folder,
-    links resolved (GOO-899: never another repo's checkout), or the plugin
+    links resolved, it is not a worktree of `repo` on the job's branch
+    (GOO-899: never another repo's or another job's checkout), or the plugin
     is on in `repo` but not there (only `repo`'s untracked
     settings.local.json enables it): the session would have no hooks, and
     `F claim` would refuse it."""
@@ -465,8 +494,11 @@ def job_worktree(job: str, repo: Path):
     if rc != 0:
         return None
     try:
-        path = json.loads(out).get("worktree")
+        record = json.loads(out)
+        path, branch = record.get("worktree"), record.get("branch")
     except (ValueError, AttributeError):
+        return None
+    if not (isinstance(branch, str) and branch):
         return None
     if not (isinstance(path, str) and path.startswith("/") and ".." not in path.split("/")):
         return None
@@ -474,7 +506,8 @@ def job_worktree(job: str, repo: Path):
     try:
         root = (repo / ".claude" / "worktrees").resolve(strict=True)
         usable = (got.is_dir() and root in got.resolve(strict=True).parents
-                  and repo.resolve(strict=True) in root.parents)
+                  and repo.resolve(strict=True) in root.parents
+                  and is_worktree_of(got, repo, branch))
     except (OSError, RuntimeError, ValueError):   # Python 3.9: a link loop is a RuntimeError
         return None
     return got if usable and (plugin_on(got) or not plugin_on(repo)) else None

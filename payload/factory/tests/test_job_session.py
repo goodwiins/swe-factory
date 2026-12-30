@@ -88,6 +88,8 @@ class World:
         assert kw.get("timeout"), f"no timeout on {argv}"
         if argv[0] == "herdr":
             return self.herdr(argv[1:])
+        if argv[0] == "git":   # GOO-1067: the worktree checks ask real Git
+            return subprocess.run(argv, **kw)
         # GOO-911: the helper's file is run itself (its first line pins the
         # interpreter), never with this script's python.
         assert argv[0] == str(JS_PATH.resolve().parent / "factory"), argv
@@ -190,7 +192,7 @@ class World:
             ["workspace", "create"], ["workspace", "close"], ["agent", "start"], ["agent", "prompt"])]
 
     def helper_calls(self):
-        return [c[1:] for c in self.calls if c[0] != "herdr"]
+        return [c[1:] for c in self.calls if c[0] not in ("herdr", "git")]
 
     def prompts(self):
         return [c[2:] for c in self.herdr_calls() if c[:2] == ["agent", "prompt"]]
@@ -427,19 +429,34 @@ def test_a_new_session_opens_in_the_jobs_repo(js, monkeypatch, capsys):
     assert code == 0 and w.acts()[0][5] == nous_dir(js) == str(js.HOME / "development" / "RAG_system")
 
 
+def git_in(folder, *args):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                   cwd=folder, check=True, capture_output=True, timeout=60)
+
+
+def add_worktree(repo: Path, wt: Path, branch: str) -> str:
+    """A real worktree of `repo` (made a Git repo first) at `wt` on
+    `branch`; what `factory show` prints for its job."""
+    if not (repo / ".git").exists():
+        repo.mkdir(parents=True, exist_ok=True)
+        git_in(repo, "init", "-q", "-b", "main")
+        git_in(repo, "commit", "-q", "--allow-empty", "-m", "base")
+    git_in(repo, "worktree", "add", "-q", "-b", branch, str(wt))
+    return json.dumps({"worktree": str(wt), "branch": branch})
+
+
 def test_a_new_session_opens_in_the_jobs_worktree(js, monkeypatch, capsys):
     """GOO-1067: herdr's branch row then shows the job's branch."""
     wt = Path(nous_dir(js)) / ".claude" / "worktrees" / f"factory-{JOB}"
-    wt.mkdir(parents=True)
     w = World()
-    w.show_out = json.dumps({"worktree": str(wt)})
+    w.show_out = add_worktree(Path(nous_dir(js)), wt, f"factory/{JOB}")
     code, got = opened(js, w, monkeypatch, capsys)
     assert code == 0 and got["action"] == "started"
     assert w.acts()[0][:6] == ["workspace", "create", "--label", name_of(js), "--cwd", str(wt)]
 
 
 @pytest.mark.parametrize("case", [
-    "null", "missing", "relative", "dots", "number", "root", "other repo", "link", "too long",
+    "null", "missing", "relative", "dots", "number", "root", "outside", "link", "too long",
     "bad json", "not an object", "exit 4", "timeout"])
 def test_no_usable_worktree_opens_in_the_jobs_repo(js, monkeypatch, capsys, case):
     """GOO-1067: a worktree that is not a folder inside the repo's own
@@ -447,15 +464,16 @@ def test_no_usable_worktree_opens_in_the_jobs_repo(js, monkeypatch, capsys, case
     a failed `show` does not stop the session."""
     root = Path(nous_dir(js)) / ".claude" / "worktrees"
     good, other = root / "good", js.HOME / "development" / "other"
-    good.mkdir(parents=True)
-    other.mkdir()
+    # Both are worktrees of the job's repo, so only the case itself is wrong.
+    add_worktree(Path(nous_dir(js)), good, "good")
+    add_worktree(Path(nous_dir(js)), other, "other")
     (root / "link").symlink_to(other)
     w = World()
     path = {"null": None, "missing": str(root / "gone"), "relative": "good",
-            "dots": f"{root}/x/../good", "number": 7, "root": str(root), "other repo": str(other),
+            "dots": f"{root}/x/../good", "number": 7, "root": str(root), "outside": str(other),
             "link": str(root / "link"), "too long": str(root / ("x" * 300))}.get(case, str(good))
     w.show_out = {"bad json": "{", "not an object": "[]", "timeout": None}.get(
-        case, json.dumps({"worktree": path}))
+        case, json.dumps({"worktree": path, "branch": "other" if case in ("outside", "link") else "good"}))
     w.show_rc = 4 if case == "exit 4" else 0
     code, got = opened(js, w, monkeypatch, capsys)
     assert code == 0 and got["action"] == "started"
@@ -463,30 +481,80 @@ def test_no_usable_worktree_opens_in_the_jobs_repo(js, monkeypatch, capsys, case
     assert w.acts()[0][5] == nous_dir(js)
 
 
+@pytest.mark.parametrize("case", [
+    "sibling link", "other checkout", "other repo's worktree", "plain folder", "subfolder",
+    "other branch", "detached", "no branch"])
+def test_a_folder_that_is_not_the_jobs_own_worktree_is_not_used(js, monkeypatch, capsys, case):
+    """GOO-1067: the right place is not enough. The folder must be the top of
+    a worktree of the job's repo, on the job's branch."""
+    repo = Path(nous_dir(js))
+    root = repo / ".claude" / "worktrees"
+    add_worktree(repo, root / "sibling", "factory/sibling")
+    path, branch = root / "job", "factory/job"
+    if case == "sibling link":
+        path.symlink_to(root / "sibling")
+    elif case == "other checkout":
+        path.mkdir()
+        git_in(path, "init", "-q", "-b", branch)
+    elif case == "other repo's worktree":
+        add_worktree(js.HOME / "development" / "other", path, branch)
+    elif case == "plain folder":   # Git sees the repo's own checkout around it
+        path.mkdir()
+        branch = "main"
+    elif case == "subfolder":
+        add_worktree(repo, path, branch)
+        path = path / "sub"
+        path.mkdir()
+    else:
+        add_worktree(repo, path, branch)
+        if case == "other branch":
+            branch = "factory/else"
+        elif case == "detached":
+            git_in(path, "checkout", "-q", "--detach")
+        else:
+            branch = None
+    w = World()
+    w.show_out = json.dumps({"worktree": str(path), "branch": branch})
+    code, got = opened(js, w, monkeypatch, capsys)
+    assert code == 0 and got["action"] == "started" and w.acts()[0][5] == str(repo)
+
+
+def test_a_callers_git_dir_does_not_answer_for_the_worktree(js, monkeypatch, capsys):
+    """A GIT_DIR in the caller's environment (a Git hook) names another repo."""
+    repo = Path(nous_dir(js))
+    wt = repo / ".claude" / "worktrees" / "job"
+    w = World()
+    w.show_out = add_worktree(repo, wt, "factory/job")
+    monkeypatch.setenv("GIT_DIR", str(js.HOME / "gone"))
+    code, got = opened(js, w, monkeypatch, capsys)
+    assert code == 0 and w.acts()[0][5] == str(wt)
+
+
 @pytest.mark.parametrize("linked", [".claude", "worktrees"])
 def test_a_worktrees_folder_linked_to_another_repo_is_not_used(js, monkeypatch, capsys, linked):
     """GOO-1067: a link on the way to the worktrees folder must not lead the
     session into another repo (GOO-899)."""
     repo, other = Path(nous_dir(js)), js.HOME / "development" / "other"
-    (other / ".claude" / "worktrees" / "job").mkdir(parents=True)
+    add_worktree(other, other / ".claude" / "worktrees" / "job", "factory/job")
     if linked == ".claude":
         (repo / ".claude").symlink_to(other / ".claude")
     else:
         (repo / ".claude").mkdir()
         (repo / ".claude" / "worktrees").symlink_to(other / ".claude" / "worktrees")
     w = World()
-    w.show_out = json.dumps({"worktree": str(repo / ".claude" / "worktrees" / "job")})
+    w.show_out = json.dumps({"worktree": str(repo / ".claude" / "worktrees" / "job"),
+                             "branch": "factory/job"})
     code, got = opened(js, w, monkeypatch, capsys)
     assert code == 0 and got["action"] == "started" and w.acts()[0][5] == nous_dir(js)
 
 
 def test_a_repo_reached_through_a_link_still_uses_its_worktree(js, monkeypatch, capsys):
     real = js.HOME / "disk" / "repo"
-    (real / ".claude" / "worktrees" / "job").mkdir(parents=True)
+    add_worktree(real, real / ".claude" / "worktrees" / "job", "factory/job")
     (js.HOME / "development" / "linked").symlink_to(real)
     wt = js.HOME / "development" / "linked" / ".claude" / "worktrees" / "job"
     w = World(profile="~/development/linked")
-    w.show_out = json.dumps({"worktree": str(wt)})
+    w.show_out = json.dumps({"worktree": str(wt), "branch": "factory/job"})
     code, got = opened(js, w, monkeypatch, capsys)
     assert code == 0 and w.acts()[0][5] == str(wt)
 
@@ -512,14 +580,14 @@ def test_a_worktree_without_the_plugin_is_not_used(js, monkeypatch, capsys, user
         if value is not None:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps({"enabledPlugins": {"swe-factory@swe-factory": value}}))
-    wt.mkdir(parents=True)
+    out = add_worktree(repo, wt, "factory/job")
     put(js.HOME / ".claude" / "settings.json", user)
     put(repo / ".claude" / "settings.json", tracked)
     put(wt / ".claude" / "settings.json", tracked)
     put(repo / ".claude" / "settings.local.json", local)
     put(js.MANAGED_SETTINGS, managed)
     w = World()
-    w.show_out = json.dumps({"worktree": str(wt)})
+    w.show_out = out
     code, got = opened(js, w, monkeypatch, capsys)
     assert code == 0 and got["action"] == "started"
     assert w.acts()[0][5] == str(wt if in_worktree else repo)
@@ -528,10 +596,9 @@ def test_a_worktree_without_the_plugin_is_not_used(js, monkeypatch, capsys, user
 @pytest.mark.parametrize("text", ["{", "[]", '{"enabledPlugins": []}'])
 def test_odd_settings_do_not_stop_a_session(js, monkeypatch, capsys, text):
     wt = Path(nous_dir(js)) / ".claude" / "worktrees" / "job"
-    wt.mkdir(parents=True)
-    (Path(nous_dir(js)) / ".claude" / "settings.local.json").write_text(text)
     w = World()
-    w.show_out = json.dumps({"worktree": str(wt)})
+    w.show_out = add_worktree(Path(nous_dir(js)), wt, "factory/job")
+    (Path(nous_dir(js)) / ".claude" / "settings.local.json").write_text(text)
     code, got = opened(js, w, monkeypatch, capsys)
     assert code == 0 and w.acts()[0][5] == str(wt)
 

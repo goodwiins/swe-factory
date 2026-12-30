@@ -2364,12 +2364,13 @@ def gc_worktrees(jobs: list[dict], by_id: dict, apply: bool, acts: list[str]) ->
     (a `keep ...: lock busy` line), never an exit 5, and only the first
     busy lock is waited for. GOO-1067: a finished job's session may still be
     open in its worktree, because the watchdog closes sessions after gc; the
-    worktree stays until the session's record is gone."""
-    open_sessions = recorded_sessions()
+    worktree stays until the session's record is gone. gc takes no session
+    lock, so the record is read again for each job, and once more under
+    git.lock just before the removal."""
     for d in jobs:
         wt = Path(d.get("worktree") or "/nonexistent")
         if d.get("phase") in DONE and wt.is_dir():
-            if d.get("id") in open_sessions:
+            if d.get("id") in recorded_sessions():
                 acts.append(f"keep worktree {wt.name}: its session is still open")
                 continue
             _gc_job_worktree(d, wt, apply, acts)
@@ -2403,6 +2404,9 @@ def _gc_job_worktree(d: dict, wt: Path, apply: bool, acts: list[str]) -> None:
         acts.append(f"keep worktree {wt.name}: lock busy")
         return
     try:
+        if d.get("id") in recorded_sessions():   # recorded while gc waited for the lock
+            acts.append(f"keep worktree {wt.name}: its session is still open")
+            return
         res = subprocess.run(["git", "worktree", "remove", str(resolved)], cwd=CTX.REPO,
                              capture_output=True, text=True)
     finally:
