@@ -70,7 +70,8 @@ Rules:
   name, it has one pane and no agent but the job's own, and that agent is
   idle. It asks the agent to leave (`/exit`) and closes the workspace
   (`herdr workspace close`) only once the agent has left. Nothing else is
-  ever closed, and no process is signalled.
+  ever closed, and no process is signalled. A renamed workspace is left
+  alone, and its record stays while the job's agent runs in it.
 - An agent with no name (a pane the owner opened by hand; herdr leaves the
   key out, GOO-1027) does not stop `open` or `close-finished`. It is never
   looked up, prompted or reused, and a workspace that holds one is left
@@ -118,6 +119,9 @@ LIST_REUSE = 600
 # GOO-911: the helper's own refusal prefix (its files are not what
 # factory-sync installed, so it answered nothing).
 REFUSED = "factory: refused: "
+# As in bin/factory: the plugin's key, and the settings that outrank all others.
+PLUGIN_KEY = "swe-factory@"
+MANAGED_SETTINGS = Path("/Library/Application Support/ClaudeCode/managed-settings.json")
 META_SOURCE = "swe-factory"            # herdr's `--source` for the tokens this script reports
 META_TTL_MS = str(2 * 3600 * 1000)     # they lapse two hours after the last report
 
@@ -432,10 +436,31 @@ def shown(path) -> str:
     return repr(text if len(text) <= PATH_SHOWN else text[:PATH_SHOWN - 3] + "...")
 
 
+def plugin_on(folder: Path) -> bool:
+    """Would Claude Code load the swe-factory plugin in `folder`? For each
+    plugin key the last of these files that lists it decides. A file that is
+    missing or cannot be read lists nothing."""
+    user = Path(os.environ.get("CLAUDE_CONFIG_DIR") or HOME / ".claude")
+    flags: dict = {}
+    for path in (user / "settings.json", folder / ".claude" / "settings.json",
+                 folder / ".claude" / "settings.local.json", MANAGED_SETTINGS):
+        try:
+            got = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        plugins = got.get("enabledPlugins") if isinstance(got, dict) else None
+        if isinstance(plugins, dict):
+            flags.update(plugins)
+    return any(v is True for k, v in flags.items() if k.startswith(PLUGIN_KEY))
+
+
 def job_worktree(job: str, repo: Path):
     """The job's recorded worktree, or None when it has no usable one: `show`
-    fails, or the path is not a folder inside `repo`'s own worktrees folder,
-    links resolved (GOO-899: never another repo's checkout)."""
+    fails, the path is not a folder inside `repo`'s own worktrees folder,
+    links resolved (GOO-899: never another repo's checkout), or the plugin
+    is on in `repo` but not there (only `repo`'s untracked
+    settings.local.json enables it): the session would have no hooks, and
+    `F claim` would refuse it."""
     rc, out = helper("--read-only", "show", job)
     if rc != 0:
         return None
@@ -448,10 +473,11 @@ def job_worktree(job: str, repo: Path):
     got = Path(path)
     try:
         root = (repo / ".claude" / "worktrees").resolve(strict=True)
-        usable = got.is_dir() and root in got.resolve(strict=True).parents
+        usable = (got.is_dir() and root in got.resolve(strict=True).parents
+                  and repo.resolve(strict=True) in root.parents)
     except (OSError, RuntimeError, ValueError):   # Python 3.9: a link loop is a RuntimeError
         return None
-    return got if usable else None
+    return got if usable and (plugin_on(got) or not plugin_on(repo)) else None
 
 
 def job_cwd(job: str):
@@ -796,14 +822,19 @@ def cmd_close_finished(dry: bool) -> None:
                     changed = True
                 continue
             ws = next((w for w in spaces if w.get("workspace_id") == wid), None) if wid else None
+            inside = [a for a in agents if a.get("workspace_id") == wid]
+            own = next((a for a in inside if a.get("name") == name), None)
+            if name.startswith(PREFIX) and ws and ws.get("label") != name and own:
+                # GOO-1067: the record stays while the agent runs there, so
+                # that gc keeps the worktree under it.
+                print(f"left alone {name} (job {job}, {phase}): its workspace was renamed")
+                continue
             if not name.startswith(PREFIX) or not ws or ws.get("label") != name:
                 # Not there, or no longer the workspace `open` made: forget it.
                 if not dry:
                     del jobs[job]
                     changed = True
                 continue
-            inside = [a for a in agents if a.get("workspace_id") == wid]
-            own = next((a for a in inside if a.get("name") == name), None)
             if any(a.get("name") != name for a in inside):
                 print(f"left alone {name} (job {job}, {phase}): another agent runs in its workspace")
                 continue

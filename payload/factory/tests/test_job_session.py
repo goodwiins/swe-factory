@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 
 import sandbox_guard
-from test_factory import BIN, load_module
+from test_factory import BIN, F, load_module
 from test_guard import G
 
 JS_PATH = BIN / "factory-job-session"
@@ -212,6 +212,8 @@ def js(tmp_path, tmp_path_factory, monkeypatch):
     # names (GOO-899).
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setattr(mod, "HOME", home)
+    monkeypatch.setattr(mod, "MANAGED_SETTINGS", home / "managed-settings.json")
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     (home / "development" / "RAG_system").mkdir(parents=True)
     monkeypatch.setattr(mod, "time", types.SimpleNamespace(sleep=lambda s: None, time=lambda: CLOCK[0]))
     assert _off_live(mod.STATE) and _off_live(mod.LOCK)
@@ -459,6 +461,79 @@ def test_no_usable_worktree_opens_in_the_jobs_repo(js, monkeypatch, capsys, case
     assert code == 0 and got["action"] == "started"
     assert ["--read-only", "show", JOB] in w.helper_calls()
     assert w.acts()[0][5] == nous_dir(js)
+
+
+@pytest.mark.parametrize("linked", [".claude", "worktrees"])
+def test_a_worktrees_folder_linked_to_another_repo_is_not_used(js, monkeypatch, capsys, linked):
+    """GOO-1067: a link on the way to the worktrees folder must not lead the
+    session into another repo (GOO-899)."""
+    repo, other = Path(nous_dir(js)), js.HOME / "development" / "other"
+    (other / ".claude" / "worktrees" / "job").mkdir(parents=True)
+    if linked == ".claude":
+        (repo / ".claude").symlink_to(other / ".claude")
+    else:
+        (repo / ".claude").mkdir()
+        (repo / ".claude" / "worktrees").symlink_to(other / ".claude" / "worktrees")
+    w = World()
+    w.show_out = json.dumps({"worktree": str(repo / ".claude" / "worktrees" / "job")})
+    code, got = opened(js, w, monkeypatch, capsys)
+    assert code == 0 and got["action"] == "started" and w.acts()[0][5] == nous_dir(js)
+
+
+def test_a_repo_reached_through_a_link_still_uses_its_worktree(js, monkeypatch, capsys):
+    real = js.HOME / "disk" / "repo"
+    (real / ".claude" / "worktrees" / "job").mkdir(parents=True)
+    (js.HOME / "development" / "linked").symlink_to(real)
+    wt = js.HOME / "development" / "linked" / ".claude" / "worktrees" / "job"
+    w = World(profile="~/development/linked")
+    w.show_out = json.dumps({"worktree": str(wt)})
+    code, got = opened(js, w, monkeypatch, capsys)
+    assert code == 0 and w.acts()[0][5] == str(wt)
+
+
+@pytest.mark.parametrize("user, tracked, local, managed, in_worktree", [
+    (False, None, True, None, False),    # only the checkout's untracked file turns it on
+    (True, False, True, None, False),    # ... over tracked settings that turn it off
+    (False, True, None, None, True),     # the tracked file is in the worktree too
+    (True, None, None, None, True),
+    (False, None, None, None, True),     # off in both: the worktree loses nothing
+    (False, None, True, True, True),     # managed settings decide everywhere
+    (None, None, None, None, True),      # no settings at all
+])
+def test_a_worktree_without_the_plugin_is_not_used(js, monkeypatch, capsys, user, tracked, local,
+                                                   managed, in_worktree):
+    """GOO-1067: `settings.local.json` is untracked, so a worktree does not
+    have it. Where only that file enables the plugin, a session in the
+    worktree has no hooks and `factory claim` refuses it."""
+    repo = Path(nous_dir(js))
+    wt = repo / ".claude" / "worktrees" / "job"
+
+    def put(path, value):
+        if value is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"enabledPlugins": {"swe-factory@swe-factory": value}}))
+    wt.mkdir(parents=True)
+    put(js.HOME / ".claude" / "settings.json", user)
+    put(repo / ".claude" / "settings.json", tracked)
+    put(wt / ".claude" / "settings.json", tracked)
+    put(repo / ".claude" / "settings.local.json", local)
+    put(js.MANAGED_SETTINGS, managed)
+    w = World()
+    w.show_out = json.dumps({"worktree": str(wt)})
+    code, got = opened(js, w, monkeypatch, capsys)
+    assert code == 0 and got["action"] == "started"
+    assert w.acts()[0][5] == str(wt if in_worktree else repo)
+
+
+@pytest.mark.parametrize("text", ["{", "[]", '{"enabledPlugins": []}'])
+def test_odd_settings_do_not_stop_a_session(js, monkeypatch, capsys, text):
+    wt = Path(nous_dir(js)) / ".claude" / "worktrees" / "job"
+    wt.mkdir(parents=True)
+    (Path(nous_dir(js)) / ".claude" / "settings.local.json").write_text(text)
+    w = World()
+    w.show_out = json.dumps({"worktree": str(wt)})
+    code, got = opened(js, w, monkeypatch, capsys)
+    assert code == 0 and w.acts()[0][5] == str(wt)
 
 
 @pytest.mark.parametrize("profile, why", [
@@ -958,11 +1033,33 @@ def test_close_finished_leaves_a_workspace_the_owner_also_uses(js, monkeypatch, 
     assert w.acts() == [] and len(record(js)) == 2
 
 
-def test_close_finished_closes_no_workspace_whose_label_changed(js, monkeypatch, capsys):
-    """The recorded workspace id now carries another label (the owner
-    renamed it, or herdr gave the id to another workspace): it is not the
-    one `open` made. Left open; the record forgets it."""
+@pytest.mark.parametrize("status", ["idle", "working"])
+def test_close_finished_keeps_the_record_of_a_renamed_live_session(js, monkeypatch, capsys, status):
+    """GOO-1067: the owner renamed the workspace and the job's agent still
+    runs in it. It is never closed, and its record stays, so that gc keeps
+    the worktree the agent runs in. Once the agent left, the record goes."""
+    monkeypatch.setattr(F, "FACTORY", js.STATE.parent)
     w, (n1, _) = finished_world(js, monkeypatch, capsys, {JOB: ("merged", "-")})
+    w.agents[n1]["agent_status"] = status
+    w.workspaces[0]["label"] = "mine now"
+    before = js.STATE.read_text()
+    for dry in (("--dry-run",), ()):
+        code, out = run(js, w, monkeypatch, capsys, "close-finished", *dry)
+        assert code == 0 and w.acts() == []
+        assert out.splitlines() == [f"left alone {n1} (job {JOB}, merged): its workspace was renamed"]
+        assert js.STATE.read_text() == before and JOB in F.recorded_sessions()
+    del w.agents[n1]
+    code, out = run(js, w, monkeypatch, capsys, "close-finished")
+    assert code == 0 and out == "" and w.acts() == []
+    assert len(w.workspaces) == 2 and JOB not in F.recorded_sessions()
+
+
+def test_close_finished_forgets_a_workspace_id_another_agent_uses(js, monkeypatch, capsys):
+    """The recorded id now carries another label and the job's agent is not
+    in it (herdr gave the id to another workspace): left open, forgotten."""
+    w, (n1, _) = finished_world(js, monkeypatch, capsys, {JOB: ("merged", "-")})
+    del w.agents[n1]
+    w.agents["scratch"] = {"agent_status": "idle", "workspace_id": "w1"}
     w.workspaces[0]["label"] = "mine now"
     code, out = run(js, w, monkeypatch, capsys, "close-finished")
     assert code == 0 and out == "" and w.acts() == []

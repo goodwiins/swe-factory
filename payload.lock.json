@@ -130,7 +130,7 @@
     {
       "src": "payload/factory/bin/factory-job-session",
       "dst": ".claude/factory/bin/factory-job-session",
-      "sha256": "948d6b0a325295904008cc0cf8c23cebff0d5a46cab6e0fad887bf06379b81bd",
+      "sha256": "0763961e0c8757b189b79ad7de620b3be4b2744f846bae1b39da608c973237e9",
       "mode": 493
     },
     {
